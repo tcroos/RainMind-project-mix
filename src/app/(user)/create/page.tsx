@@ -1025,14 +1025,14 @@ export default function CreatePage() {
                             <div className="relative isolate min-h-full">
                                 <CreateHomeHeroBackdrop dimmed={homeDocked} />
                                 <div
-                                    className="relative mx-auto flex w-full min-w-0 max-w-[1360px] flex-col items-center px-2.5 pb-3 pt-5 sm:px-8 sm:pb-6 sm:pt-12 lg:pt-[clamp(36px,11vh,112px)]"
+                                    className="relative mx-auto flex w-full min-w-0 max-w-[1920px] flex-col items-center px-2 pb-3 pt-4 sm:px-8 sm:pb-6 sm:pt-7 lg:pt-[clamp(24px,5vh,52px)]"
                                     style={homeDocked ? { paddingBottom: 104 } : undefined}
                                 >
-                                    {/* 首屏标题（参照 Seko）：语义 h1 保留「{siteTitle} 创作 Agent」，视觉上换成一句轮播的引导语 */}
+                                    {/* 首屏标题：语义 h1 保留「{siteTitle} 创作 Agent」，视觉上是一句每 4 秒轮播的引导语 */}
                                     <div className="relative z-10 text-center">
                                         <h1 className="sr-only">{siteTitle} 创作 Agent</h1>
                                         <CreateHeroHeadline />
-                                        <div role="tablist" aria-label="创作方式" data-testid="create-home-tabs" className="mx-auto mt-4 inline-flex rounded-full bg-[var(--surface-inset)] p-1 sm:mt-5">
+                                        <div role="tablist" aria-label="创作方式" data-testid="create-home-tabs" className="mx-auto mt-3 inline-flex rounded-full bg-white/15 p-1 backdrop-blur-xl dark:bg-white/10 sm:mt-3.5">
                                             {([
                                                 { key: "generate", label: "生成" },
                                                 { key: "canvas", label: "Agent 画布" },
@@ -1059,7 +1059,7 @@ export default function CreatePage() {
                                         ref={composerHostRef}
                                         data-testid="creative-composer-dock"
                                         data-compact={homeDocked ? "true" : "false"}
-                                        className={cn("w-full", homeDocked ? "pointer-events-none absolute inset-x-0 bottom-0 z-30 px-2.5 pb-3 sm:px-8 sm:pb-5" : "relative z-20 mt-4 sm:mt-6")}
+                                        className={cn("w-full", homeDocked ? "pointer-events-none absolute inset-x-0 bottom-0 z-30 px-2.5 pb-3 sm:px-8 sm:pb-5" : "relative z-20 mt-3 sm:mt-4")}
                                     >
                                         <div ref={composerMeasureRef} className={cn("relative", homeDocked && "pointer-events-auto mx-auto w-full max-w-[620px]")}>
                                             {composer}
@@ -1068,7 +1068,7 @@ export default function CreatePage() {
                                     {/* 占位锚点：任何时候都留在输入区原位，既托住滚动位置，也作为“输入框底边”的测量基准 */}
                                     <div ref={dockAnchorRef} aria-hidden data-testid="creative-composer-dock-anchor" className={cn("w-full shrink-0", homeDocked && "mt-5 sm:mt-8")} style={{ height: homeDocked ? dockSpacerHeight : 0 }} />
                                     {/* 快捷 Skill（参照 Seko）：带缩略图的胶囊卡片，选中高亮；末尾「更多 Skill」打开完整选择器 */}
-                                    <div data-testid="create-skill-shortcuts" className="hide-scrollbar mt-3 flex w-full max-w-[900px] min-w-0 items-center justify-start gap-2 overflow-x-auto py-1 sm:mt-4 sm:justify-center">
+                                    <div data-testid="create-skill-shortcuts" className="hide-scrollbar mt-3 flex w-full max-w-[1200px] min-w-0 items-center justify-start gap-2 overflow-x-auto py-1 sm:mt-4 sm:justify-center">
                                         {skillsLoading
                                             ? Array.from({ length: 4 }, (_, index) => <span key={index} className="h-11 w-36 shrink-0 animate-pulse rounded-xl bg-[var(--surface-inset)]" />)
                                             : skills.slice(0, 5).map((skill) => {
@@ -1083,7 +1083,7 @@ export default function CreatePage() {
                                                           title={skill.description}
                                                           onClick={() => (active ? setSelectedSkillId(undefined) : selectSkill(skill))}
                                                           className={cn(
-                                                              "group inline-flex h-11 shrink-0 items-center gap-2.5 rounded-xl bg-[var(--surface-panel)]/85 py-1 pl-1 pr-3.5 text-[13.5px] font-medium text-[var(--ink-1)] shadow-[0_1px_2px_rgba(17,17,19,0.05),inset_0_0_0_1px_var(--hairline)] backdrop-blur-md transition hover:-translate-y-px hover:shadow-[0_6px_16px_-8px_rgba(17,17,19,0.25),inset_0_0_0_1px_var(--hairline)]",
+                                                              "group inline-flex h-11 shrink-0 items-center gap-2.5 rounded-xl bg-white/55 py-1 pl-1 pr-3.5 text-[13.5px] font-medium text-[var(--ink-1)] shadow-[0_1px_2px_rgba(17,17,19,0.05),inset_0_0_0_1px_var(--hairline)] backdrop-blur-xl transition hover:-translate-y-px hover:bg-white/70 hover:shadow-[0_6px_16px_-8px_rgba(17,17,19,0.25),inset_0_0_0_1px_var(--hairline)] dark:bg-white/10 dark:hover:bg-white/20",
                                                               active && "shadow-[inset_0_0_0_1.5px_var(--ink-1)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-1)]",
                                                           )}
                                                       >
@@ -1104,17 +1104,18 @@ export default function CreatePage() {
                                                     setSkillPickerSignal((value) => value + 1);
                                                 }}
                                                 style={{ color: "var(--brand-600)" }}
-                                                className="inline-flex h-11 shrink-0 items-center gap-0.5 rounded-xl bg-[var(--surface-panel)]/85 px-3.5 text-[13.5px] font-medium text-[var(--brand-600)] shadow-[inset_0_0_0_1px_var(--hairline)] backdrop-blur-md transition hover:bg-[var(--surface-inset)]"
+                                                className="inline-flex h-11 shrink-0 items-center gap-0.5 rounded-xl bg-white/55 px-3.5 text-[13.5px] font-medium text-[var(--brand-600)] shadow-[inset_0_0_0_1px_var(--hairline)] backdrop-blur-xl transition hover:bg-white/70 dark:bg-white/10 dark:hover:bg-white/20"
                                             >
                                                 更多 Skill <ChevronRight className="size-4" />
                                             </button>
                                         ) : null}
                                     </div>
                                     <CreateFeatureRow />
+                                    {/* 活动与运营轮播（折叠式）：紧跟特色功能，首屏可见 */}
                                     <CreateBannerCarousel />
                                 </div>
                                 {/* 社区作品区：纯文字 tab + 分类（吸顶）、瀑布流、悬停播视频、滚动自动续页 */}
-                                <div className="mx-auto w-full max-w-[1360px] px-2.5 pb-24 sm:px-8">
+                                <div className="mx-auto w-full max-w-[1600px] px-2.5 pb-24 sm:px-8">
                                     <CreateInspirationGallery
                                         onUsePrompt={usePublicPrompt}
                                         onUseImage={usePublicImage}
@@ -1204,11 +1205,6 @@ type FrameRole = Extract<VideoReferenceRole, "first_frame" | "last_frame">;
 const HERO_HEADLINES = ["有什么新的创作灵感？", "今天想拍一部什么样的短剧？", "把一个想法，变成一支视频"] as const;
 
 /** 首屏引导语：每 4 秒淡入淡出换一句，减少动态偏好时只显示第一句 */
-function canvasTitleFromPrompt(text: string) {
-    const firstLine = text.split(/\n/)[0].trim();
-    return firstLine.length > 18 ? `${firstLine.slice(0, 18)}…` : firstLine || "未命名画布";
-}
-
 function CreateHeroHeadline() {
     const [index, setIndex] = useState(0);
     useEffect(() => {
@@ -1219,7 +1215,6 @@ function CreateHeroHeadline() {
     return (
         <p aria-hidden className="relative h-9 text-[24px] font-medium leading-9 tracking-[-0.01em] text-[var(--ink-1)]/85 sm:h-11 sm:text-[30px] sm:leading-[44px]">
             {HERO_HEADLINES.map((text, i) => (
-                /* 旧句先淡出（无延迟），新句等旧句走完再淡入，避免两句叠在一起 */
                 <span
                     key={text}
                     className={cn("absolute inset-x-0 whitespace-nowrap transition-[opacity,transform] duration-500", i === index ? "translate-y-0 opacity-100 delay-500" : "-translate-y-1 opacity-0 delay-0")}
@@ -1230,6 +1225,11 @@ function CreateHeroHeadline() {
             <span className="invisible">{HERO_HEADLINES[0]}</span>
         </p>
     );
+}
+
+function canvasTitleFromPrompt(text: string) {
+    const firstLine = text.split(/\n/)[0].trim();
+    return firstLine.length > 18 ? `${firstLine.slice(0, 18)}…` : firstLine || "未命名画布";
 }
 
 /** 对话页顶部标题：点一下就地改名，回车保存，Esc 取消 */

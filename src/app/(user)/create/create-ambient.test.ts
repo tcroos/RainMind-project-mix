@@ -61,6 +61,6 @@ describe("create page background", () => {
         // 卡面暖光与背景无关，属面板质感，仍收窄在左上角一小团
         const surfaces = await readFile(resolve(process.cwd(), "src/app/styles/global-surfaces.css"), "utf8");
         expect(surfaces).toContain("radial-gradient(72% 110% at 6% -24%");
-        expect(surfaces).toContain("rgba(240, 128, 58, 0.045)");
+        expect(surfaces).toContain("rgba(240, 128, 58, 0.05)");
     });
 });

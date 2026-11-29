@@ -109,7 +109,9 @@ describe("announcement panels open from the right, like Jimeng's 消息中心", 
         }
         expect(tsx).toContain("AnnouncementGlyph");
         expect(popupTsx).toContain("AnnouncementGlyph");
-        expect(marqueeTsx).toContain("AnnouncementChipGlyph");
+        // 顶部公告条已取消所有装饰图标：只留倒计时 + 公告标题
+        expect(marqueeTsx).not.toContain("AnnouncementChipGlyph");
+        expect(marqueeTsx).not.toContain("Megaphone");
         // 渐变 id 必须唯一，列表里每条一枚才不会互相抢 defs
         expect(glyphTsx).toContain("useId()");
         expect(glyphTsx).toContain("linearGradient");

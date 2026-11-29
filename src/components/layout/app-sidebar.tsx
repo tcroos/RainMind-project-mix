@@ -81,9 +81,8 @@ export function AppSidebar({
             className={cn("relative hidden h-full shrink-0 flex-col overflow-x-clip bg-[var(--surface-rail)] text-[var(--ink-1)] lg:flex", dragging ? "select-none" : "transition-[width] duration-300 ease-[cubic-bezier(0.2,0,0,1)]")}
         >
             {expanded ? (
-                <div className="flex h-14 shrink-0 items-center justify-between gap-2 pl-5 pr-3">
+                <div className="flex h-14 shrink-0 items-center justify-between gap-2 pl-[17px] pr-3">
                     <Link href="/create" className="flex min-w-0 items-center" aria-label={siteTitle}>
-                        <SiteLogo logoUrl={site.logoUrl} className="size-8 shrink-0" />
                         <span className="ml-2.5 min-w-0 truncate text-[15px] font-semibold">{siteTitle}</span>
                     </Link>
                     <SidebarToggle expanded onToggle={onToggleExpanded} className="size-8" />
@@ -103,7 +102,7 @@ export function AppSidebar({
             )}
 
             {/* 收起 / 完全展开：左边缘钉在 16px，动画中「+」不动；紧凑档导航是居中的纵排，按钮跟着实时宽度居中 */}
-            <div className={cn("shrink-0 pb-3 pt-1", mode === "compact" ? "flex justify-center px-2" : "px-4")}>
+            <div className={cn("shrink-0 pb-3 pt-2", mode === "compact" ? "flex justify-center px-2" : "px-4")}>
                 <SidebarNewProject expanded={expanded} />
             </div>
 

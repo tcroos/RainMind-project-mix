@@ -11,7 +11,6 @@ import { CreditSymbol, formatCreditAmount } from "@/constant/credits";
 import type { CreativeModelCapabilityProfile } from "@/lib/creative-model-capabilities";
 import { creativeAssetReferenceAliases } from "@/lib/creative-asset-references";
 import { clipboardImageFiles } from "@/lib/clipboard-image-files";
-import { creativeReferenceCounts } from "@/lib/creative-reference-capabilities";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import type { VideoReferenceRole } from "@/lib/video-reference-contract";
 import { cn } from "@/lib/utils";
@@ -194,7 +193,6 @@ export function CreativeComposer({
     const referenceAliases = useMemo(() => creativeAssetReferenceAliases(referenceAliasAssets, selectedAssetIds), [referenceAliasAssets, selectedAssetIds]);
     const mentionSegments = useMemo(() => creativeAssetMentionSegments(value, referenceAliases), [referenceAliases, value]);
     const hasMentionReferences = mentionSegments.some((segment) => segment.referenced);
-    const referenceCounts = creativeReferenceCounts(attachments);
     const visibleAttachments = attachments.filter((asset) => !showVideoFrames || !frameAssetIds.has(asset.id));
     const mediaAttachments = visibleAttachments.filter((asset) => asset.type !== "text");
     const otherAttachments = visibleAttachments.filter((asset) => asset.type === "text");
@@ -399,7 +397,7 @@ export function CreativeComposer({
                 value={value}
                 maxLength={4000}
                 spellCheck={false}
-                autoSize={compactMode ? { minRows: 1, maxRows: 1 } : { minRows: centered ? 4 : 2, maxRows: 8 }}
+                autoSize={compactMode ? { minRows: 1, maxRows: 1 } : { minRows: centered ? 3 : 2, maxRows: 8 }}
                 variant="borderless"
                 className={cn("creative-composer-input relative z-[1] min-w-0 [text-indent:var(--skill-indent,0px)] !border-0 !bg-transparent !py-1 !pl-1 !pr-3 !text-[15px] !leading-7 !shadow-none !outline-none sm:!pl-2", "caret-[#20242a] dark:caret-[#f3f5f7]")}
                 placeholder={compactMode ? "输入你的创作想法" : showSkillHint ? "" : inputHint}
@@ -502,7 +500,7 @@ export function CreativeComposer({
             className={cn(
                 "pointer-events-auto mx-auto w-full",
                 floating ? "overflow-visible" : "overflow-hidden",
-                compact ? "max-w-[1036px] px-3 pb-3 sm:px-6 sm:pb-4" : centered ? "max-w-[900px]" : "mb-3 max-w-[1120px] px-3 sm:mb-5 sm:px-6",
+                compact ? "max-w-[1036px] px-3 pb-3 sm:px-6 sm:pb-4" : centered ? "max-w-[800px]" : "mb-3 max-w-[1120px] px-3 sm:mb-5 sm:px-6",
             )}
         >
             <div
@@ -510,7 +508,7 @@ export function CreativeComposer({
                 data-compact={compact ? "true" : "false"}
                 data-floating={floating ? "true" : "false"}
                 className={cn(
-                    "creative-composer [background-image:var(--surface-panel-gradient)] transition-[border-radius,padding,box-shadow] duration-200",
+                    "creative-composer [background-image:var(--surface-panel-gradient)] backdrop-blur-xl transition-[border-radius,padding,box-shadow] duration-200",
                     floating
                         ? "shadow-[0_1px_2px_rgba(17,17,19,0.05),0_12px_28px_-12px_rgba(17,17,19,0.20),0_28px_48px_-26px_rgba(17,17,19,0.16)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_2px_6px_rgba(0,0,0,0.5),0_16px_32px_-12px_rgba(0,0,0,0.62)]"
                         : "shadow-[0_1px_2px_rgba(17,17,19,0.04),0_18px_40px_-30px_rgba(17,17,19,0.20)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_40px_-30px_rgba(0,0,0,0.65)]",
@@ -542,13 +540,6 @@ export function CreativeComposer({
                         })}
                     </div>
                 ) : null}
-                {referenceProfile && !compact && !showVideoFrames ? (
-                    <div data-testid="video-reference-counts" className="flex flex-wrap gap-x-3 gap-y-1 px-2 pb-2 text-[10px] text-[#77828e] dark:text-[#9ca6b2]">
-                        <span>图片 {referenceCountLabel(referenceCounts.image, referenceProfile.maxReferenceImages)}</span>
-                        <span>视频 {referenceCountLabel(referenceCounts.video, referenceProfile.maxReferenceVideos)}</span>
-                        <span>音频 {referenceCountLabel(referenceCounts.audio, referenceProfile.maxReferenceAudios)}</span>
-                    </div>
-                ) : null}
                 {!compact && (showVideoFrames || mediaAttachments.length > 0) ? (
                     <div data-testid="creative-reference-media-row" aria-label="本轮参考素材" className="relative z-[3] mb-1 flex min-w-0 items-center gap-1.5 overflow-hidden bg-white px-1 dark:bg-[#181b20]">
                         {showVideoFrames ? (
@@ -574,7 +565,7 @@ export function CreativeComposer({
                         )}
                     </div>
                 ) : null}
-                <div data-testid="creative-composer-input-row" className={cn("flex min-w-0 items-center gap-2 sm:gap-3", compact ? "h-11 min-h-11 max-h-11" : centered ? "min-h-[112px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4" : "min-h-[64px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4")}>
+                <div data-testid="creative-composer-input-row" className={cn("flex min-w-0 items-center gap-2 sm:gap-3", compact ? "h-11 min-h-11 max-h-11" : centered ? "min-h-[100px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4" : "min-h-[64px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4")}>
                     {composerInput(compact)}
                     {compact ? (
                         <div className="flex shrink-0 items-center gap-1">
@@ -589,20 +580,6 @@ export function CreativeComposer({
                                         openAssetMention();
                                     }}
                                     aria-label="引用当前对话资产"
-                                />
-                            </Tooltip>
-                            <Tooltip title="优化提示词">
-                                <Button
-                                    type="text"
-                                    className={creativeComposerCompactIconButtonClass(false)}
-                                    icon={<WandSparkles className="size-[18px]" />}
-                                    loading={optimizing}
-                                    disabled={busy || !value.trim()}
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        onOptimize();
-                                    }}
-                                    aria-label={optimizing ? "正在优化提示词" : "优化提示词"}
                                 />
                             </Tooltip>
                             {estimatedCostSummary}
@@ -634,7 +611,7 @@ export function CreativeComposer({
                     <div className="hide-scrollbar scroll-fade-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
                         {visibleModeOptions.length === 2 && modeOptions && !modeOptions.includes("agent") ? (
                             /* 首页「生成」只有图片 / 视频两种：直接给分段切换，少点一次弹窗 */
-                            <div role="radiogroup" aria-label="创作类型" data-testid="creative-mode-segmented" className="inline-flex h-8 shrink-0 items-center rounded-[10px] bg-[var(--surface-inset)] p-0.5">
+                            <div role="radiogroup" aria-label="创作类型" data-testid="creative-mode-segmented" className="inline-flex h-8 shrink-0 items-center rounded-[10px] bg-white/15 p-0.5 backdrop-blur-xl dark:bg-white/10">
                                 {visibleModeOptions.map((option) => {
                                     const selected = option.value === creationMode;
                                     return (
@@ -644,9 +621,11 @@ export function CreativeComposer({
                                             role="radio"
                                             aria-checked={selected}
                                             onClick={() => onChangeCreationMode(option.value)}
+                                            /* 全局 .workspace-shell button 的文字色带 !important，选中态反色只能写行内 */
+                                            style={selected ? { color: "#18181b", backgroundColor: "#fff" } : undefined}
                                             className={cn(
                                                 "inline-flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors",
-                                                selected ? "bg-[var(--surface-panel)] text-[var(--ink-1)] shadow-[0_1px_3px_rgba(17,17,19,0.1)]" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]",
+                                                selected ? "shadow-[0_1px_3px_rgba(17,17,19,0.15)]" : "text-[var(--ink-1)] opacity-80 hover:opacity-100",
                                             )}
                                         >
                                             <CreativeModeIcon mode={option.value} />
@@ -837,19 +816,6 @@ export function CreativeComposer({
                             {/* 不再显示「使用 Skill」按钮：用 / 或首页「更多 Skill」唤起，这里只留一个定位锚点 */}
                             <span aria-hidden data-testid="creative-skill-picker-anchor" className="inline-block h-8 w-0 shrink-0" />
                         </Popover>
-                        <Tooltip title="优化提示词">
-                            <Button
-                                type="text"
-                                className={creativeComposerToolButtonClass(false)}
-                                icon={<WandSparkles className="size-4" />}
-                                loading={optimizing}
-                                disabled={busy || !value.trim()}
-                                onClick={onOptimize}
-                                aria-label={optimizing ? "正在优化提示词" : "优化提示词"}
-                            >
-                                <span className="hidden text-[13px] font-medium sm:inline">优化</span>
-                            </Button>
-                        </Tooltip>
                     </div>
                     {!compact && value.trim() ? <span data-testid="composer-keyboard-hint" className="hidden shrink-0 text-[11px] text-[var(--ink-3)] lg:inline">↵ 发送 · ⇧↵ 换行</span> : null}
                     {estimatedCostSummary}
@@ -949,10 +915,6 @@ function ComposerMentionPreview({ segments, assetsById, previewRef, scrollTop, o
             })}
         </div>
     );
-}
-
-function referenceCountLabel(count: number, max: number | undefined) {
-    return max === undefined ? String(count) : `${count}/${max}`;
 }
 
 function ComposerMediaThumbnail({ asset, compact = false, onRemove }: { asset: CreativeAsset; compact?: boolean; onRemove: (id: string) => void }) {

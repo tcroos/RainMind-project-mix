@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 
 type NavVariant = "rail" | "drawer";
 
-const RAIL_ITEM_BASE = "group relative flex h-10 items-center rounded-lg px-2 text-[14px] font-medium transition-colors duration-150";
+const RAIL_ITEM_BASE = "group relative flex h-9 items-center rounded-lg px-2 text-[14px] font-medium transition-colors duration-150";
 const DRAWER_ITEM_BASE = "flex min-h-11 items-center gap-3 rounded-lg px-3 py-2.5 text-[14px] transition";
 
 const VARIANTS = {
@@ -35,9 +35,9 @@ const VARIANTS = {
         nav: (_expanded: boolean) => "hide-scrollbar min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-1",
         items: "space-y-0.5",
         item: (_expanded: boolean) => cn(RAIL_ITEM_BASE, "justify-start gap-3 overflow-hidden whitespace-nowrap pl-[19px] pr-3"),
-        /* 侧栏选中态只用一层极浅底 + 字重，不再加圆点或色条 */
-        activeItem: "bg-[var(--surface-inset)] text-[var(--ink-1)]",
-        idleItem: "text-[var(--ink-2)] hover:bg-[var(--surface-inset)] hover:text-[var(--ink-1)]",
+        /* 侧栏选中态：比底色亮一档的灰底 + 明亮文字（Lovart 式干净对比） */
+        activeItem: "bg-[var(--rail-active-bg)] text-[var(--ink-1)]",
+        idleItem: "text-[var(--rail-text)] hover:bg-[var(--rail-hover-bg)] hover:text-[var(--ink-1)]",
     },
     drawer: {
         nav: () => undefined,
@@ -45,7 +45,7 @@ const VARIANTS = {
         item: () => DRAWER_ITEM_BASE,
         /* 抽屉选中态更轻：只把图标和文字染成品牌色并加粗，去掉整块灰底与右侧圆点 */
         activeItem: "font-semibold text-[var(--brand-600)]",
-        idleItem: "text-[var(--ink-2)] hover:bg-[var(--surface-inset)] hover:text-[var(--ink-1)]",
+        idleItem: "text-[var(--rail-text)] hover:bg-[var(--rail-hover-bg)] hover:text-[var(--ink-1)]",
     },
 } as const;
 

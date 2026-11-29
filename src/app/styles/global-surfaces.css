@@ -17,6 +17,10 @@
     --surface-panel: #ffffff;
     --surface-soft: #f4f5f6;
     --surface-inset: #eceef0;
+    /* 侧栏导航：选中/悬浮底色与文字（参照 Lovart 的干净对比） */
+    --rail-active-bg: #e5e7eb;
+    --rail-hover-bg: #eceef0;
+    --rail-text: #4b5563;
     --surface-hover: #e6e8eb;
     /* 输入区卡面：不是纯白，左上角一小团极淡的品牌暖光渗进来（即梦的输入框里有一层 shader 光），
      * 卡片因此看起来「有厚度」，而不是一张压在浅灰上的白纸。
@@ -24,10 +28,11 @@
      * 底色那一层原本是 #ffffff → #fdfdff（几乎全白），那是在 #f8f9fa 画布上标定的；
      * 画布改纯白后卡面和页面同色，输入框等于没有边界，所以把竖向下端压到 #f7f9fb，
      * 让卡面自己带一点体量，不完全依赖描边。 */
+    /* 微微透的输入区卡面：底层渐变带 alpha，配合 composer 的 backdrop-blur 透出后面的创作页环境光（参照 Doubao / Seko 的玻璃输入框）。 */
     --surface-panel-gradient:
-        radial-gradient(72% 110% at 6% -24%, rgba(226, 103, 31, 0.06) 0%, rgba(255, 255, 255, 0) 60%),
+        radial-gradient(72% 110% at 6% -24%, rgba(226, 103, 31, 0.08) 0%, rgba(255, 255, 255, 0) 60%),
         radial-gradient(70% 120% at 96% -10%, rgba(148, 163, 184, 0.16) 0%, rgba(255, 255, 255, 0) 66%),
-        linear-gradient(180deg, #ffffff 0%, #f7f9fb 100%);
+        linear-gradient(180deg, rgba(255, 255, 255, 0.8) 0%, rgba(247, 249, 251, 0.72) 100%);
     --hairline: rgba(17, 17, 19, 0.07);
     --ink-1: #18181b;
     --ink-2: #5b5b64;
@@ -59,7 +64,7 @@
      * 否则抽屉会压在那条栏上。 */
     --shell-header-h: 0px;
     --shell-gap: 16px;
-    --announcement-bar-h: 36px;
+    --announcement-bar-h: 40px;
     /* 面板顶边落在页头下沿之下：既不盖住顶部通知栏和页头右侧图标，
      * 也和通知栏拉开一段可见的距离。 */
     --announcement-drawer-top: calc(var(--announcement-bar-h) + var(--shell-header-h) + var(--shell-gap));
@@ -95,11 +100,15 @@ html.announcement-bar-dismissed {
     --surface-panel: #131315;
     --surface-soft: #171719;
     --surface-inset: #1d1d20;
+    /* 深色侧栏：选中 #262629 / 悬浮 #1d1d20，比底色 #101012 亮一档（Lovart 式对比） */
+    --rail-active-bg: #2a2a2e;
+    --rail-hover-bg: #1e1e22;
+    --rail-text: #d4d4d8;
     --surface-hover: #242428;
     --surface-panel-gradient:
-        radial-gradient(72% 110% at 6% -24%, rgba(240, 128, 58, 0.045) 0%, rgba(19, 19, 21, 0) 60%),
-        radial-gradient(70% 120% at 96% -10%, rgba(96, 122, 152, 0.18) 0%, rgba(19, 19, 21, 0) 66%),
-        linear-gradient(180deg, #131315 0%, #1a1a1d 100%);
+        radial-gradient(72% 110% at 6% -24%, rgba(240, 128, 58, 0.05) 0%, rgba(255, 255, 255, 0) 60%),
+        radial-gradient(70% 120% at 96% -10%, rgba(96, 122, 152, 0.1) 0%, rgba(255, 255, 255, 0) 66%),
+        linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.1) 100%);
     --hairline: rgba(255, 255, 255, 0.07);
     --ink-1: #f4f4f5;
     --ink-2: #a1a1aa;
@@ -145,11 +154,15 @@ html.announcement-bar-dismissed {
  * keyframes 由组件按公告条数动态生成（末尾接一份第一条副本，滚到底无缝回到起点）。
  */
 .announcement-marquee {
-    color: var(--ink-1);
-    background-image: linear-gradient(90deg, #f5823c 0%, #ffd9bd 32%, #e6f4f9 62%, #66b9dc 100%);
-    border-bottom: 1px solid rgba(226, 103, 31, 0.16);
+    color: #fff;
+    /* 顶部活动条：背景图由组件按当前公告行内切换（两张交替），这里只定铺法 */
+    background-position: center;
+    /* 原图 36:1（2880×80 / 4320×120），条高 40px 时按容器铺满不裁剪 */
+    background-size: 100% 100%;
+    background-repeat: no-repeat;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
     text-decoration: none;
-    transition: filter 0.18s ease;
+    transition: background-image 0.35s ease, filter 0.18s ease;
 }
 
 .announcement-marquee:hover,
@@ -159,8 +172,7 @@ html.announcement-bar-dismissed {
 }
 
 .dark .announcement-marquee {
-    background-image: linear-gradient(90deg, #8c3f18 0%, #6d4a3a 34%, #244a5c 70%, #1d6d8c 100%);
-    border-bottom-color: rgba(240, 128, 58, 0.22);
+    border-bottom-color: rgba(255, 255, 255, 0.12);
 }
 
 @layer utilities {
@@ -193,11 +205,13 @@ html.announcement-bar-dismissed {
         justify-content: center;
         gap: 8px;
         overflow: hidden;
-        font-size: 14px;
-        font-weight: 500;
+        font-size: 15px;
+        font-weight: 600;
         line-height: 1;
         text-align: center;
         white-space: nowrap;
+        color: #fff;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
     }
 
     .announcement-marquee:hover .announcement-marquee-track,
@@ -242,7 +256,7 @@ html.announcement-bar-dismissed {
     border-radius: 6px;
     border: 1px solid rgba(255, 255, 255, 0.82);
     background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.97) 0%, rgba(255, 255, 255, 0.74) 100%);
-    color: var(--brand-600);
+    color: #4a49c4;
     box-shadow:
         inset 0 1px 0 rgba(255, 255, 255, 0.95),
         0 2px 6px -3px rgba(17, 17, 19, 0.38);
@@ -250,19 +264,19 @@ html.announcement-bar-dismissed {
 
 /* 冷色调那一套模板：和渐变右端的青蓝呼应，轮播时两套交替出现 */
 .announcement-marquee-chips--cool .announcement-marquee-chip {
-    color: #1d6d8c;
+    color: #7a3a9c;
 }
 
 /* 深色带上白块要稍微透出底色，纯黑块会读成三个洞 */
 .dark .announcement-marquee-chip {
-    border-color: rgba(255, 255, 255, 0.16);
-    background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.1));
-    color: var(--brand-600);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.2);
+    background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.12));
+    color: #b9b6ff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 .dark .announcement-marquee-chips--cool .announcement-marquee-chip {
-    color: #8fd3ee;
+    color: #e0a8f0;
 }
 
 /* 消息列表 / 公告弹窗的圆形徽记：渐变玻璃底 + 内高光，星芒自带品牌橙→青蓝渐变 */
@@ -339,6 +353,53 @@ html.announcement-bar-dismissed {
  * 相对整条横幅居中，不会被挤到左边。渐变右端是青蓝，纯白细线配一层极淡的
  * 深色投影才读得清；hover 时才浮出一点点圆形底，平时几乎看不见。
  */
+/* 左侧活动位：倒计时数字块 + 文案（即梦 / Lovart 式），绝不随中间公告轮播位移 */
+.announcement-campaign {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+.announcement-countdown {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.announcement-countdown-digit {
+    display: grid;
+    min-width: 20px;
+    height: 24px;
+    place-items: center;
+    border-radius: 4px;
+    background: #fff;
+    color: #111827;
+    font-size: 14px;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    box-shadow: none;
+}
+
+.announcement-countdown-colon {
+    color: #fff;
+    font-size: 14px;
+    font-weight: 400;
+}
+
+@media (max-width: 720px) {
+    .announcement-campaign-text {
+        display: none;
+    }
+}
+
 .announcement-marquee-close {
     position: absolute;
     top: 50%;
@@ -476,7 +537,7 @@ html.announcement-bar-dismissed {
  * 只剩图标。所以必须放在 @layer 之外，按侧栏自己的 ink 令牌重新指定。
  */
 .workspace-shell aside a {
-    color: var(--ink-2);
+    color: var(--rail-text);
 }
 
 .workspace-shell aside a:hover,
@@ -490,10 +551,13 @@ html.announcement-bar-dismissed {
  * 只有文字变深、没有灰底，肉眼几乎判断不出选中。悬停态同样失效。
  * 只挑导航条目与底部账号入口，顶部的 logo 链接不能跟着出现灰块。 */
 .workspace-shell aside nav a:hover,
+.workspace-shell aside > div a:hover {
+    background-color: var(--rail-hover-bg);
+}
+
 .workspace-shell aside nav a[aria-current="page"],
-.workspace-shell aside > div a:hover,
 .workspace-shell aside > div a[aria-current="page"] {
-    background-color: var(--surface-inset);
+    background-color: var(--rail-active-bg);
 }
 
 /* 侧栏「新建项目」和「最近项目」：antd 无层级的 button{color:inherit} 与

@@ -1,3 +1,12 @@
+/* 侧栏站点标题字体：本地 Courgette（避免 Google Fonts 网络不可达导致回退成默认字体） */
+@font-face {
+    font-family: "Courgette";
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url("/fonts/courgette-latin.woff2") format("woff2");
+}
+
 @layer utilities {
     .landing-site-header {
         background: rgba(255, 255, 255, 0.96);
@@ -416,9 +425,10 @@
         outline-offset: -1px;
     }
 
-    /* 深色态反过来：黑线压在近黑卡面上等于没有，换成一层浅色内描边 */
+    /* 深色态反过来：黑线压在近黑卡面上等于没有，换成一层浅色内描边。
+     * 玻璃态卡面本身是半透明白，描边再抬一档，边界在近黑画布上才清楚。 */
     .dark .creative-composer {
-        outline-color: rgba(255, 255, 255, 0.08);
+        outline-color: rgba(255, 255, 255, 0.18);
     }
 
     .dark .app-shell-mobile-nav-link:hover,
@@ -504,4 +514,19 @@
 .dark .account-menu-popover .ant-popover-inner {
     border-color: rgba(255, 255, 255, 0.1);
     box-shadow: none !important;
+}
+
+/* 侧栏站点标题：Courgette 手写体强调（用户指定），收紧到侧栏内避免误伤 */
+aside[data-sidebar-mode] span.ml-2\.5 {
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.2;
+    text-align: left;
+    font-family: Courgette;
+    color: #4b87d8;
+}
+
+/* 创作输入框行底部留白（用户指定） */
+div[data-testid="creative-composer-input-row"] {
+    padding-bottom: 16px;
 }

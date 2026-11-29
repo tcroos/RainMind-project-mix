@@ -13,15 +13,20 @@ describe("site announcement bar", () => {
     it("paints a brand gradient in both themes instead of a flat black band", async () => {
         const [tsx, css] = await Promise.all([component(), styles()]);
 
-        // 即梦那条：左端品牌橙 → 中间近白 → 右端青蓝
-        expect(css).toContain("linear-gradient(90deg, #f5823c 0%, #ffd9bd 32%, #e6f4f9 62%, #66b9dc 100%)");
-        expect(css).toContain(".dark .announcement-marquee {");
-        expect(css).toContain("linear-gradient(90deg, #8c3f18 0%, #6d4a3a 34%");
+        // 顶部活动条：背景图由组件按当前公告行内切换（两张交替），居中铺开
+        expect(tsx).toContain('style={{ backgroundImage: `url(${background})` }}');
+        expect(tsx).toContain('"/announcement-banner.webp" : "/announcement-banner-2.webp"');
+        expect(css).toContain("background-position: center");
+        expect(css).toContain("background-size: 100% 100%");
         // 纯黑带不许回来
         expect(tsx).not.toContain("bg-[#18181b]");
         expect(tsx).not.toContain("dark:bg-[#1c1c1c]");
-        expect(css).toContain("color: var(--ink-1);");
-        // 字号放大后条高跟着从 28px 抬到 36px；条高统一取令牌，不再写 h-9
+        expect(css).toContain("color: #fff;");
+        // 左侧 10 小时活动倒计时（即梦 / Lovart 式数字块）
+        expect(tsx).toContain("AnnouncementCountdown");
+        expect(tsx).toContain("<AnnouncementCountdown endsAt={item.endsAt} />");
+        expect(css).toContain(".announcement-countdown-digit {");
+        // 条高取令牌（40px，匹配背景图 36:1 比例不裁剪），不再写 h-9
         expect(tsx).toContain("h-[var(--announcement-bar-h)]");
     });
 
@@ -31,7 +36,7 @@ describe("site announcement bar", () => {
         // keyframes 按条数动态生成：每条先停留再上滑一格，末尾接第一条副本做无缝回绕
         expect(tsx).toContain("announcement-vertical-scroll");
         expect(tsx).toContain("translateY(-${(index + 1) * ITEM_HEIGHT}px)");
-        expect(tsx).toContain("const ITEM_HEIGHT = 36;");
+        expect(tsx).toContain("const ITEM_HEIGHT = 40;");
         expect(tsx).toContain("const items = rotating ? [...messages, messages[0]] : messages;");
         expect(tsx).toContain("announcement-marquee-track--rotating");
         // 一条公告时不轮播
@@ -51,7 +56,7 @@ describe("site announcement bar", () => {
 
         // 横幅是容器，里面一枚铺满的 Link：点渐变空白处、文字、模板块都能跳；
         // 右端那枚 × 是 Link 的同级兄弟，不能嵌进 <a> 里造成非法交互嵌套
-        expect(tsx).toContain('<div className="announcement-marquee relative z-40 flex h-[var(--announcement-bar-h)]');
+        expect(tsx).toContain('className="announcement-marquee relative z-40 flex h-[var(--announcement-bar-h)]');
         expect(tsx).toContain('href="/announcements"');
         expect(tsx).toContain('aria-label="站点公告，点击进入公告中心"');
         expect(tsx).toContain('className="relative flex min-w-0 flex-1 items-center"');
@@ -68,7 +73,7 @@ describe("site announcement bar", () => {
     it("lets the user close the bar with a small white × until new announcements arrive", async () => {
         const [tsx, css] = await Promise.all([component(), styles()]);
 
-        expect(tsx).toContain('import { ChevronRight, X } from "lucide-react";');
+        expect(tsx).toContain('import { X } from "lucide-react";');
         expect(tsx).toContain('aria-label="关闭顶部公告"');
         expect(tsx).toContain('className="announcement-marquee-close"');
         expect(tsx).toContain('title="关闭公告"');
@@ -99,31 +104,23 @@ describe("site announcement bar", () => {
 
         expect(css).toContain("justify-content: center;");
         expect(css).toContain("text-align: center;");
-        expect(css).toContain("font-size: 14px;");
+        expect(css).toContain("font-size: 15px;");
         expect(css).not.toContain("announcement-marquee-dot");
         expect(tsx).not.toContain("announcement-marquee-dot");
         expect(tsx).not.toContain("rounded-full bg-white/45");
     });
 
-    it("scrolls several template chips together with each line", async () => {
-        const [tsx, css] = await Promise.all([component(), styles()]);
+    it("shows each announcement title with a backend-driven countdown and no decorative chips", async () => {
+        const [tsx] = await Promise.all([component()]);
 
-        // 三/四套模板按序轮换，方块挂在 .announcement-marquee-item 里随轨道一起位移
-        expect(tsx).toContain("const TEMPLATES:");
-        expect(tsx).toContain("TEMPLATES[index % TEMPLATES.length]");
-        expect(tsx).toContain("announcement-marquee-chips");
-        expect(tsx).toContain("announcement-marquee-chip");
-        expect(tsx).toContain("announcement-marquee-arrow");
+        // 活动区只有：后端 endsAt 驱动的倒计时 + 公告标题；取消之前的抽象图标与箭头
         expect(tsx).toContain("className=\"announcement-marquee-item\"");
-        expect(css).toContain(".announcement-marquee-chip {");
-        expect(css).toContain(".announcement-marquee-chips--cool");
-        expect(css).toContain(".dark .announcement-marquee-chip");
-        // 方块里换成统一的抽象几何，不许再塞默认线性小喇叭
-        expect(tsx).toContain("AnnouncementChipGlyph");
-        expect(tsx).toContain("template.variants.map");
-        expect(tsx).not.toContain("template.icons");
-        expect(tsx).not.toContain("Megaphone");
-        expect(css).toContain("linear-gradient(160deg, rgba(255, 255, 255, 0.97)");
+        expect(tsx).toContain("<AnnouncementCountdown endsAt={item.endsAt} />");
+        expect(tsx).toContain("{item.text}");
+        expect(tsx).not.toContain("TEMPLATES");
+        expect(tsx).not.toContain("announcement-marquee-chip");
+        expect(tsx).not.toContain("AnnouncementChipGlyph");
+        expect(tsx).not.toContain("ChevronRight");
     });
 
     it("keeps the close state only for the current tab and resets it on every login", async () => {
@@ -155,7 +152,7 @@ describe("site announcement bar", () => {
         // 条高只在一处声明：--announcement-bar-h。外壳、视口、每行都取它，
         // 抽屉顶边再由「条 + 页头 + 呼吸」算出来 —— 原先写死 116px 是手工加出来的，
         // 改条高的人不会知道要去同步，抽屉就会被压到页头上面或下面。
-        expect(css).toContain("--announcement-bar-h: 36px;");
+        expect(css).toContain("--announcement-bar-h: 40px;");
         expect(css).toContain("--announcement-drawer-top: calc(var(--announcement-bar-h) + var(--shell-header-h) + var(--shell-gap));");
         expect(css).not.toContain("--announcement-drawer-top: 116px;");
         expect(css).not.toContain("--announcement-drawer-top: 80px;");

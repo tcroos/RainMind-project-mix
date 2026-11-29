@@ -1,34 +1,21 @@
 "use client";
 
-import { ChevronRight, X } from "lucide-react";
+import { X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import { useAnnouncements } from "@/hooks/use-announcements";
 import { readBarDismissSignature, writeBarDismissSignature } from "@/lib/announcement-dismiss";
 import { cn } from "@/lib/utils";
-import { AnnouncementChipGlyph, type ChipGlyphVariant } from "./announcement-glyph";
+import { AnnouncementCountdown } from "./announcement-countdown";
 
 /** 每条公告「停留 + 上滑」占用的秒数 */
 const SECONDS_PER_ITEM = 4.5;
-/** 单条行高，必须和 global-surfaces.css 里 --announcement-bar-h 的 36px 一致（单测锁死两者相等） */
-const ITEM_HEIGHT = 36;
+/** 单条行高，必须和 global-surfaces.css 里 --announcement-bar-h 的 40px 一致（单测锁死两者相等） */
+const ITEM_HEIGHT = 40;
 /** 一条周期里停留的比例，剩下的时间用来向上滑一格。
  * 停留占大头：滑动时才不会长时间露出上下两行半截字 */
 const HOLD_RATIO = 0.86;
-
-/**
- * 即梦那条横幅不是一行裸文字：文字前有几枚白色圆角小方块（倒计时/活动图标），
- * 整组连同文字、末尾箭头一起上下切换。这里准备四套「模板」按序轮换，
- * 每条公告的方块组合都不同，切换时才读得出「好几条」而不是同一行反复闪。
- * 方块里用同一组抽象几何符号 + 一套色，不再堆四五个不同颜色的默认线性图标。
- */
-const TEMPLATES: { variants: ChipGlyphVariant[]; tone: "warm" | "cool" }[] = [
-    { variants: ["star", "pulse", "diamond"], tone: "warm" },
-    { variants: ["pulse", "diamond", "star"], tone: "cool" },
-    { variants: ["diamond", "star", "pulse"], tone: "warm" },
-    { variants: ["star", "diamond", "pulse"], tone: "cool" },
-];
 
 function isLive(start?: string, end?: string, now = Date.now()) {
     const from = start ? Date.parse(start) : Number.NaN;
@@ -68,7 +55,7 @@ export function AnnouncementMarquee() {
     const messages = useMemo(() => {
         return (data ?? [])
             .filter((item) => item.enabled && isLive(item.startsAt, item.endsAt))
-            .map((item) => ({ id: item.id, text: item.title.trim() }))
+            .map((item) => ({ id: item.id, text: item.title.trim(), endsAt: item.endsAt }))
             .filter((item) => item.text.length > 0);
     }, [data]);
 
@@ -88,6 +75,16 @@ export function AnnouncementMarquee() {
         return () => document.documentElement.classList.remove("announcement-bar-dismissed");
     }, [dismissed, messages.length]);
 
+    /* 背景图跟着当前公告切换：定时器与 CSS 竖向轮播同频（每条 SECONDS_PER_ITEM 秒）。
+     * 悬停时 CSS 动画暂停，这里也暂停计数，两者不会走偏。 */
+    const [activeIndex, setActiveIndex] = useState(0);
+    const [paused, setPaused] = useState(false);
+    useEffect(() => {
+        if (messages.length <= 1 || paused) return;
+        const timer = window.setInterval(() => setActiveIndex((current) => (current + 1) % messages.length), SECONDS_PER_ITEM * 1000);
+        return () => window.clearInterval(timer);
+    }, [messages.length, paused]);
+
     if (!messages.length || dismissed) return null;
 
     const dismiss = () => {
@@ -99,8 +96,15 @@ export function AnnouncementMarquee() {
     const duration = messages.length * SECONDS_PER_ITEM;
     const items = rotating ? [...messages, messages[0]] : messages;
 
+    const background = activeIndex % 2 === 0 ? "/announcement-banner.webp" : "/announcement-banner-2.webp";
+
     return (
-        <div className="announcement-marquee relative z-40 flex h-[var(--announcement-bar-h)] shrink-0 items-center px-3 sm:px-4">
+        <div
+            className="announcement-marquee relative z-40 flex h-[var(--announcement-bar-h)] shrink-0 items-center px-3 sm:px-4"
+            style={{ backgroundImage: `url(${background})` }}
+            onMouseEnter={() => setPaused(true)}
+            onMouseLeave={() => setPaused(false)}
+        >
             {rotating ? <style>{verticalKeyframes(messages.length)}</style> : null}
             <Link
                 href="/announcements"
@@ -112,34 +116,18 @@ export function AnnouncementMarquee() {
                     style={{ "--announcement-duration": `${duration}s` } as CSSProperties}
                 >
                     <div className={cn("announcement-marquee-track", rotating && "announcement-marquee-track--rotating")}>
-                        {items.map((item, index) => {
-                            const template = TEMPLATES[index % TEMPLATES.length];
-                            return (
-                                <span
-                                    key={`${item.id}-${index}`}
-                                    className="announcement-marquee-item"
-                                    aria-hidden={index >= messages.length || undefined}
-                                    title={item.text}
-                                >
-                                    {/* 模板小方块挂在行内，所以会跟着文字一起上下切换 */}
-                                    <span
-                                        className={cn(
-                                            "announcement-marquee-chips",
-                                            `announcement-marquee-chips--${template.tone}`,
-                                        )}
-                                        aria-hidden
-                                    >
-                                        {template.variants.map((variant, iconIndex) => (
-                                            <span className="announcement-marquee-chip" key={`${variant}-${iconIndex}`}>
-                                                <AnnouncementChipGlyph variant={variant} className="size-3" />
-                                            </span>
-                                        ))}
-                                    </span>
-                                    <span className="min-w-0 truncate px-1">{item.text}</span>
-                                    <ChevronRight className="announcement-marquee-arrow size-3.5" aria-hidden />
-                                </span>
-                            );
-                        })}
+                        {items.map((item, index) => (
+                            <span
+                                key={`${item.id}-${index}`}
+                                className="announcement-marquee-item"
+                                aria-hidden={index >= messages.length || undefined}
+                                title={item.text}
+                            >
+                                {/* 活动区：后端结束时间驱动的倒计时 + 公告标题（不再用抽象图标） */}
+                                {item.endsAt ? <AnnouncementCountdown endsAt={item.endsAt} /> : null}
+                                <span className="min-w-0 truncate px-1">{item.text}</span>
+                            </span>
+                        ))}
                     </div>
                 </div>
             </Link>

@@ -17,6 +17,9 @@ describe("create Agent home layout", () => {
         ]);
 
         expect(page).toContain("创作 Agent");
+        // 首屏标题为 3 句轮播（用户要求恢复）
+        expect(page).toContain("HERO_HEADLINES");
+        expect(page).toContain("<CreateHeroHeadline />");
         expect(page).toContain("createAgentDraftFromHash");
         expect(page).toContain("setCreationMode(incomingDraft.mode)");
         expect(page).toContain('data-testid="creative-conversation-scroll"');
@@ -60,7 +63,7 @@ describe("create Agent home layout", () => {
         expect(page).toContain("<CreativeEmptyChat");
         // 侧栏点 Agent（/create 无参数）回主页：清掉当前会话，首屏内容回来
         expect(page).toContain("if (searchKey || !previous) return;");
-        // 首页顺序照 Seko：首屏输入 → 特色功能 → Banner 轮播 → 灵感发现
+        // 首屏顺序：输入 → 特色功能 → 折叠式运营 Banner → 灵感发现
         expect(page.indexOf("<CreateFeatureRow")).toBeLessThan(page.indexOf("<CreateBannerCarousel"));
         expect(page.indexOf("<CreateBannerCarousel")).toBeLessThan(page.indexOf("<CreateInspirationGallery"));
         expect(page).toContain("<CreateHomeHeroBackdrop dimmed={homeDocked} />");
@@ -82,7 +85,7 @@ describe("create Agent home layout", () => {
         expect(page).toContain("<CreateDotField />");
         expect(page).not.toContain("onUseAsset");
         expect(page).toContain("usePublicImage");
-        expect(composer).toContain('centered ? "max-w-[900px]"');
+        expect(composer).toContain('centered ? "max-w-[800px]"');
         expect(composer).toContain('data-compact={compact ? "true" : "false"}');
         expect(composer).toContain('const mediaAttachments = visibleAttachments.filter((asset) => asset.type !== "text")');
         expect(composer).toContain("<ComposerMediaThumbnail key={asset.id} asset={asset} onRemove={onRemoveAttachment} />");
@@ -92,7 +95,8 @@ describe("create Agent home layout", () => {
         expect(composer).toContain("autoSize={compactMode ? { minRows: 1, maxRows: 1 }");
         expect(composer).toContain("<CreativeGenerationControls");
         expect(composer).toContain("使用 Skill");
-        expect(composer).toContain('aria-label={optimizing ? "正在优化提示词" : "优化提示词"}');
+        // 「优化提示词」按钮已移除，不出现在 composer 里
+        expect(composer).not.toContain('aria-label={optimizing ? "正在优化提示词" : "优化提示词"}');
         expect(composer).toContain("disabled:!bg-none");
         expect(page).toContain("optimizePrompt");
         expect(page).toContain("mode: creationMode");

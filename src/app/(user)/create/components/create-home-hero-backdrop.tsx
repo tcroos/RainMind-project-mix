@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * 首页首屏氛围层，结构照 seko.sensetime.com 首页拆出来的四层：
- * 1. 一段 408px 高、静音自动循环的背景视频（Seko 用的是 2880×816、15 秒、24fps 的柔焦人物视频）；
+ * 1. 一段 520px 高、静音自动循环的背景视频（Seko 用的是 2880×816、15 秒、24fps 的柔焦人物视频）；
  *    我们用自己生成的 15 秒循环（public/create/hero-loop.mp4，约 190KB），可直接换成品牌视频，保持 ≈3.5:1 即可；
  * 2. 视频上叠一层静态点阵：约 20px 间距、2.5px 圆点，青色 #72F3FF，以顶部中心为圆心径向渐隐（70% 处透明），整体 30% 不透明度；
  * 3. 底部 70% 高度从透明渐变到页面底色，下方再接一块实色，让视频「溶」进页面；
@@ -39,7 +39,7 @@ export function CreateHomeHeroBackdrop({ dimmed = false }: { dimmed?: boolean })
                 ref={lightRef}
                 src="/create/hero-loop-light.mp4"
                 poster="/create/hero-poster-light.jpg"
-                className="block h-[408px] w-full bg-white object-cover dark:hidden"
+                className="block h-[520px] w-full bg-white object-cover dark:hidden"
                 muted
                 loop
                 playsInline
@@ -49,15 +49,15 @@ export function CreateHomeHeroBackdrop({ dimmed = false }: { dimmed?: boolean })
                 ref={darkRef}
                 src="/create/hero-loop.mp4"
                 poster="/create/hero-poster.jpg"
-                className="hidden h-[408px] w-full bg-[#0c0c0d] object-cover dark:block"
+                className="hidden h-[520px] w-full bg-[#0c0c0d] object-cover dark:block"
                 muted
                 loop
                 playsInline
                 preload="none"
             />
-            <div className="create-hero-backdrop__particles absolute inset-x-0 top-0 h-[408px]" />
-            <div className="create-hero-backdrop__fade absolute inset-x-0 top-0 h-[408px]" />
-            <div className={cn("absolute inset-x-0 top-0 h-[408px] bg-[var(--surface-canvas)] transition-opacity duration-300 ease-linear", dimmed ? "opacity-100" : "opacity-0")} />
+            <div className="create-hero-backdrop__particles absolute inset-x-0 top-0 h-[520px]" />
+            <div className="create-hero-backdrop__fade absolute inset-x-0 top-0 h-[520px]" />
+            <div className={cn("absolute inset-x-0 top-0 h-[520px] bg-[var(--surface-canvas)] transition-opacity duration-300 ease-linear", dimmed ? "opacity-100" : "opacity-0")} />
         </div>
     );
 }

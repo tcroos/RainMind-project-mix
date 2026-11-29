@@ -39,26 +39,31 @@ export function CreateBannerCarousel() {
     }, [count]);
 
     return (
-        <section className="mt-8 w-full" aria-roledescription="carousel" aria-label="活动与推荐" data-testid="create-banner-carousel">
+        <section className="mt-5 w-full" aria-roledescription="carousel" aria-label="活动与推荐" data-testid="create-banner-carousel">
             <div
                 className="relative overflow-hidden"
                 onMouseEnter={() => (pausedRef.current = true)}
                 onMouseLeave={() => (pausedRef.current = false)}
             >
-                <div className="relative mx-auto aspect-[16/7] w-full sm:aspect-[5/1]">
+                <div className="relative mx-auto aspect-[16/7] w-full [perspective:1200px] sm:aspect-[5/1]">
                     {slides.map((slide, index) => {
                         let offset = index - active;
                         if (offset > count / 2) offset -= count;
                         if (offset < -count / 2) offset += count;
                         const visible = Math.abs(offset) <= 1;
+                        /* 折叠式（参照 Seko）：中间卡正对，左右卡沿 Y 轴向外翻开、缩小后退，形成三折页效果。
+                         * 先 scale 再 rotateY 最后 translateX，保证位移量不受旋转影响。 */
+                        const shift = offset * 86;
+                        const rotate = -offset * 34;
+                        const scale = offset === 0 ? 1 : 0.94;
                         return (
                             <div
                                 key={slide.key}
                                 className={cn(
-                                    "absolute top-0 h-full w-[78%] overflow-hidden rounded-[14px] border border-black/5 transition-[transform,opacity] duration-500 ease-[cubic-bezier(.22,.61,.36,1)] sm:w-[41.3%] dark:border-white/5",
+                                    "absolute top-0 h-full w-[78%] origin-center overflow-hidden rounded-[14px] border border-black/5 [backface-visibility:hidden] [transform-style:preserve-3d] transition-[transform,opacity] duration-500 ease-[cubic-bezier(.22,.61,.36,1)] sm:w-[46%] dark:border-white/5",
                                     visible ? "opacity-100" : "pointer-events-none opacity-0",
                                 )}
-                                style={{ left: "50%", transform: `translateX(calc(-50% + ${offset} * (100% + 12px))) scale(${offset === 0 ? 1 : 0.94})`, zIndex: offset === 0 ? 2 : 1 }}
+                                style={{ left: "50%", transform: `translateX(calc(-50% + ${shift}%)) rotateY(${rotate}deg) scale(${scale})`, zIndex: offset === 0 ? 2 : 1 }}
                                 aria-hidden={offset !== 0}
                             >
                                 <Link href={slide.href || "#"} tabIndex={offset === 0 ? 0 : -1} className="relative block size-full" onClick={(event) => offset !== 0 && (event.preventDefault(), go(index))}>

@@ -54,7 +54,7 @@ describe("workspace sidebar", () => {
         expect(sidebar).toContain('data-testid="sidebar-resize-handle"');
         expect(sidebar).not.toContain('"w-52"');
         // 分组标题取消后不需要 16px 大字：条目 14px / 行高 40px / 图标 18px
-        expect(nav).toContain("h-10 items-center rounded-lg px-2 text-[14px]");
+        expect(nav).toContain("h-9 items-center rounded-lg px-2 text-[14px]");
         expect(nav).toContain("size-[18px] shrink-0");
         expect(nav).not.toContain("groupLabel");
         expect(sidebar).toContain("text-[15px] font-semibold");
@@ -94,7 +94,7 @@ describe("workspace sidebar", () => {
         expect(mobile).not.toContain("navigationGroups");
         // 有意的差异集中在一张表里，想对齐就改一处；选中态只用浅底不再加圆点
         expect(nav).toContain('items: "space-y-0.5"');
-        expect(nav).toContain("activeItem: \"bg-[var(--surface-inset)] text-[var(--ink-1)]\"");
+        expect(nav).toContain("activeItem: \"bg-[var(--rail-active-bg)] text-[var(--ink-1)]\"");
         expect(nav).toContain("activeItem: \"font-semibold text-[var(--brand-600)]\"");
         // 抽屉底部的非导航条目（个人中心 / 官网首页）复用同一套条目样式
         expect(mobile).toContain("drawerNavItemClass");
@@ -110,7 +110,7 @@ describe("workspace sidebar", () => {
 
         // 开关在侧栏品牌行右侧；收起态不再占一行，折叠图标平时透明、悬停品牌图标才换出来
         expect(sidebar).toContain("SidebarToggle");
-        expect(sidebar).toContain("justify-between gap-2 pl-5 pr-3");
+        expect(sidebar).toContain("justify-between gap-2 pl-[17px] pr-3");
         expect(sidebar).toContain("group-hover:opacity-0");
         expect(sidebar).toContain("group-hover:opacity-100");
         expect(sidebar).not.toContain("self-center");
@@ -129,7 +129,7 @@ describe("workspace sidebar", () => {
         expect(shellCss).toContain("outline: 1px solid rgba(17, 17, 19, 0.09);");
         expect(shellCss).toContain("outline-offset: -1px;");
         // 深色态黑线等于没有，要换浅色
-        expect(shellCss).toContain("outline-color: rgba(255, 255, 255, 0.08);");
+        expect(shellCss).toContain("outline-color: rgba(255, 255, 255, 0.18);");
         expect(surfacesCss).toContain("inset 0 0 0 1px rgba(17, 17, 19, 0.095)");
     });
 
@@ -181,8 +181,8 @@ describe("workspace sidebar", () => {
         expect(css).toContain(".workspace-mobile-nav .ant-drawer-title a {");
         expect(css).toContain("background-color: var(--surface-inset);");
         // 条目配色改用令牌，不再手抄灰阶（头像渐变由页面域统一维护，不在此断言范围）
-        expect(nav).toContain("bg-[var(--surface-inset)]");
-        expect(nav).toContain("text-[var(--ink-2)]");
+        expect(nav).toContain("bg-[var(--rail-active-bg)]");
+        expect(nav).toContain("text-[var(--rail-text)]");
         expect(nav).not.toContain("#697381");
         expect(nav).not.toContain("#9aa2ad");
     });

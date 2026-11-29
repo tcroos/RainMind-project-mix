@@ -17,8 +17,11 @@
     background-image: radial-gradient(circle at center, #72f3ff 0 1.23px, transparent 1.6px);
     opacity: 0.3;
 }
+/* 背景视频的淡出：延后到输入区下沿才开始，让输入框背后保留可见的彩色，
+     * 这样通透玻璃才有东西可透（参照 Seko 输入框透出背景视频）；
+     * 背景层高 520px，彩色一直延续到特色功能顶部才淡出为纯色。 */
 .create-hero-backdrop__fade {
-    background: linear-gradient(180deg, transparent 0%, transparent 30%, var(--surface-canvas) 100%);
+    background: linear-gradient(180deg, transparent 0%, transparent 72%, var(--surface-canvas) 100%);
 }
 
 /* 特色功能卡：1px 渐变描边（只描左上/右下两个角），hover 时内发光 */
