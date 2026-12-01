@@ -6,6 +6,7 @@ import { resolveSiteTitle } from "@/lib/site-brand";
 import { usePublicSessionStore } from "@/stores/use-public-session-store";
 import { useCanvasStore } from "../stores/use-canvas-store";
 import { autoLayoutCanvas, isAgentInternalNode } from "../utils/canvas-auto-layout";
+import { fitViewportToRects, nodeRect } from "../utils/canvas-node-placement";
 import { CANVAS_MIN_ZOOM } from "../utils/canvas-zoom";
 
 import { CanvasHistoryEntry } from "./canvas-page-elements";
@@ -47,10 +48,16 @@ export function useCanvasNavigationActions({ state }: { state: CanvasPageState }
         viewportRef,
     } = state;
 
-    const resetViewport = useCallback(() => {
-        setViewport({ x: size.width / 2, y: size.height / 2, k: 1 });
+    /** 缩放到全部内容（Shift+1）：带留白、最大 100%；空画布回到原点 100%。 */
+    const fitCanvasToContent = useCallback(() => {
+        const measured = containerRef.current?.getBoundingClientRect();
+        const canvasSize = { width: measured?.width || size.width, height: measured?.height || size.height };
+        const visible = nodesRef.current.filter((node) => !isAgentInternalNode(node));
+        setViewport(fitViewportToRects(visible.map(nodeRect), canvasSize));
         setContextMenu(null);
-    }, [size.height, size.width]);
+    }, [containerRef, size.height, size.width]);
+    /* 缩放条左侧按钮沿用 resetViewport 这个名字接线，行为已改为「缩放到全部内容」。 */
+    const resetViewport = fitCanvasToContent;
 
     const locateCanvasNode = useCallback(
         (nodeId: string) => {
@@ -75,6 +82,9 @@ export function useCanvasNavigationActions({ state }: { state: CanvasPageState }
         },
         [size.height, size.width],
     );
+
+    /** 以视口中心为锚点缩放到 100%（Shift+0 / 点击缩放百分比）。 */
+    const resetZoom = useCallback(() => setZoomScale(1), [setZoomScale]);
 
     const applyHistory = useCallback((entry: CanvasHistoryEntry) => {
         if (historyCommitTimerRef.current) {
@@ -168,6 +178,8 @@ export function useCanvasNavigationActions({ state }: { state: CanvasPageState }
     }, [deleteProjects, message, projectId, router]);
     return {
         resetViewport,
+        fitCanvasToContent,
+        resetZoom,
         locateCanvasNode,
         setZoomScale,
         applyHistory,
