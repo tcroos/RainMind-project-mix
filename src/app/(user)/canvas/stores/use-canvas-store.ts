@@ -11,7 +11,16 @@ import { useUserStore } from "@/stores/use-user-store";
 export type { CanvasProject, CanvasProjectSummary } from "@/lib/canvas-project-contract";
 
 type CanvasProjectPatch = Partial<Pick<CanvasProject, "creativeConversationId" | "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo" | "viewport">>;
-export type CanvasProjectSaveState = { status: "saving" | "saved" | "error" | "conflict"; message?: string };
+/**
+ * 保存状态：顶栏据此常驻展示「已保存 / 保存中 / 保存失败·重试 / 版本冲突」。
+ * - nextRetryAt：error 时下一次自动重试的时间戳（指数退避；断网时为空，等 online 事件）
+ * - offline：失败发生时浏览器处于离线状态
+ * - phase：saving 时这一轮在做什么，只决定顶栏文案。缺省 = 普通保存（「保存中…」，含首次保存里
+ *   网络抖动的静默重试）；retry = 已经失败过、由用户点「重试」或自动重试发起（「重试中…」）；
+ *   reload / overwrite = 冲突处理里的「载入最新版本」「用我的版本覆盖」。
+ */
+export type CanvasProjectSavePhase = "retry" | "reload" | "overwrite";
+export type CanvasProjectSaveState = { status: "saving" | "saved" | "error" | "conflict"; message?: string; nextRetryAt?: number; offline?: boolean; phase?: CanvasProjectSavePhase };
 
 type CanvasStore = {
     hydrated: boolean;
@@ -27,6 +36,8 @@ type CanvasStore = {
     summaryBusy: boolean;
     projects: CanvasProject[];
     saveStateByProject: Record<string, CanvasProjectSaveState>;
+    /** 项目被「载入最新版本 / 恢复本地草稿」整体替换时自增，详情页据此重新灌入本地状态 */
+    projectRevisionById: Record<string, number>;
     hydrate: (force?: boolean, page?: number, keyword?: string) => Promise<void>;
     searchProjects: (keyword: string) => Promise<void>;
     loadProject: (id: string, force?: boolean) => Promise<CanvasProject>;
@@ -37,6 +48,16 @@ type CanvasStore = {
     updateProject: (id: string, patch: CanvasProjectPatch) => void;
     flushProjectSave: (id: string, keepalive?: boolean) => Promise<void>;
     retryProjectSave: (id: string) => void;
+    /** 409 冲突处理：丢弃本地未保存改动，载入服务端最新版本 */
+    reloadProjectFromServer: (id: string) => Promise<void>;
+    /** 409 冲突处理：以服务端最新版本为基线，把本地当前内容整体写回（用我的版本覆盖） */
+    overwriteProjectWithLocal: (id: string) => Promise<void>;
+    /** 409 冲突处理：把本地当前内容另存为一个新画布，返回新画布 id */
+    saveProjectAsCopy: (id: string) => Promise<string>;
+    /** 把上次未同步的本地草稿套到当前（服务端）版本上并保存 */
+    restoreProjectDraft: (id: string, draft: CanvasProjectDraft) => void;
+    /** 是否还有没落到服务端的改动（防抖中、请求中、失败或冲突） */
+    hasPendingProjectSave: (id: string) => boolean;
     reset: () => void;
 };
 
@@ -62,6 +83,7 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
     summaryBusy: false,
     projects: [],
     saveStateByProject: {},
+    projectRevisionById: {},
     hydrate: async (force = false, requestedPage, requestedKeyword) => {
         const userId = useUserStore.getState().user?.id || "";
         const keyword = requestedKeyword === undefined ? get().summaryKeyword : requestedKeyword.trim();
@@ -219,15 +241,93 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
     retryProjectSave: (id) => {
         const session = sessionEpoch.capture();
         const project = get().projects.find((item) => item.id === id);
-        if (session.userId && project) queueSave(session, project);
+        if (!session.userId || !project) return;
+        clearAutoRetry(session, id);
+        queueSave(session, project, "retry");
+    },
+    reloadProjectFromServer: async (id) => {
+        const session = requireSession();
+        const key = sessionEpoch.key(session, id);
+        clearProjectSave(session, id);
+        clearAutoRetry(session, id);
+        cancelProjectSaveRetry(session, id);
+        await saveQueues.get(key)?.catch(() => undefined);
+        assertCurrent(session);
+        setProjectSaveState(id, { status: "saving", message: "正在载入最新版本", phase: "reload" });
+        try {
+            await get().loadProject(id, true);
+        } catch (error) {
+            setProjectSaveState(id, { status: "conflict", message: error instanceof Error ? error.message : "载入最新版本失败" });
+            throw error;
+        }
+        autoRetryAttempts.delete(key);
+        clearCanvasProjectDraft(session.userId, id);
+        bumpProjectRevision(id);
+    },
+    overwriteProjectWithLocal: async (id) => {
+        const session = requireSession();
+        const key = sessionEpoch.key(session, id);
+        clearProjectSave(session, id);
+        clearAutoRetry(session, id);
+        cancelProjectSaveRetry(session, id);
+        await saveQueues.get(key)?.catch(() => undefined);
+        assertCurrent(session);
+        setProjectSaveState(id, { status: "saving", message: "正在用本地版本覆盖", phase: "overwrite" });
+        let latest: CanvasProject;
+        try {
+            latest = await getCanvasProject(id);
+        } catch (error) {
+            setProjectSaveState(id, { status: "conflict", message: error instanceof Error ? error.message : "获取服务端版本失败" });
+            throw error;
+        }
+        assertCurrent(session);
+        /* 基线换成服务端最新版本：diff 出来的 mutation 会把本地内容整体写回（含删除服务端多出来的节点）。
+         * 视口不参与：沿用服务端的值，避免把只属于本标签页的平移缩放写回去。 */
+        persistedProjectSnapshots.set(key, latest);
+        latestProjectTimes.set(key, Math.max(latestProjectTimes.get(key) || 0, Date.parse(latest.updatedAt) || 0));
+        const local = get().projects.find((item) => item.id === id);
+        if (!local) return;
+        /* 上一次 409 的请求已为这个版本登记过 mutationId；覆盖写的内容不同，必须换新 id，否则会命中服务端幂等去重 */
+        mutationIdsByVersion.delete(`${id}:${local.updatedAt}`);
+        await startProjectSave(session, { ...local, viewport: latest.viewport });
+    },
+    saveProjectAsCopy: async (id) => {
+        const local = get().projects.find((item) => item.id === id);
+        if (!local) throw new Error("画布项目尚未加载");
+        const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, creativeConversationId: _conversationId, sourceHandoffId: _handoff, ...content } = local;
+        void _id;
+        void _createdAt;
+        void _updatedAt;
+        void _conversationId;
+        void _handoff;
+        return get().importProject({ ...content, title: `${local.title || "未命名画布"}（副本）` });
+    },
+    restoreProjectDraft: (id, draft) => {
+        const session = sessionEpoch.capture();
+        if (!session.userId) return;
+        clearCanvasProjectDraft(session.userId, id);
+        clearAutoRetry(session, id);
+        mutateProject(id, (project) => ({ ...project, ...draft.project }), { force: true });
+        bumpProjectRevision(id);
+    },
+    hasPendingProjectSave: (id) => {
+        const session = sessionEpoch.capture();
+        if (!session.userId) return false;
+        const key = sessionEpoch.key(session, id);
+        const status = get().saveStateByProject[id]?.status;
+        return saveTimers.has(key) || saveQueues.has(key) || (status !== undefined && status !== "saved");
     },
     reset: () => {
         invalidateSession();
-        set({ hydrated: false, hydratedUserId: "", summaries: [], summaryTotal: 0, summaryPage: 1, summaryKeyword: "", summaryBusy: false, projects: [], saveStateByProject: {}, syncError: undefined });
+        set({ hydrated: false, hydratedUserId: "", summaries: [], summaryTotal: 0, summaryPage: 1, summaryKeyword: "", summaryBusy: false, projects: [], saveStateByProject: {}, projectRevisionById: {}, syncError: undefined });
     },
 }));
 
-function mutateProject(projectId: string, updater: (project: CanvasProject) => CanvasProject) {
+function bumpProjectRevision(projectId: string) {
+    useCanvasStore.setState((state) => ({ projectRevisionById: { ...state.projectRevisionById, [projectId]: (state.projectRevisionById[projectId] || 0) + 1 } }));
+}
+
+function mutateProject(projectId: string, updater: (project: CanvasProject) => CanvasProject, options?: { force?: boolean }) {
     const session = sessionEpoch.capture();
     if (!session.userId) return;
     let nextProject: CanvasProject | undefined;
@@ -241,13 +341,17 @@ function mutateProject(projectId: string, updater: (project: CanvasProject) => C
         });
         return { projects, summaries: nextProject ? upsertSummary(state.summaries, nextProject) : state.summaries };
     });
-    if (nextProject) queueSave(session, nextProject);
+    if (!nextProject) return;
+    /* 冲突未处理前不再往服务端发：每次都会同样 409，还会把顶栏的「冲突」闪成「保存中」。
+     * 改动留在本地，等用户在顶栏选择「载入最新 / 覆盖 / 另存副本」。 */
+    if (!options?.force && useCanvasStore.getState().saveStateByProject[projectId]?.status === "conflict") return;
+    queueSave(session, nextProject);
 }
 
-function queueSave(session: ClientSessionStamp, project: CanvasProject) {
+function queueSave(session: ClientSessionStamp, project: CanvasProject, phase?: CanvasProjectSavePhase) {
     const key = sessionEpoch.key(session, project.id);
     clearProjectSave(session, project.id);
-    setProjectSaveState(project.id, { status: "saving" });
+    setProjectSaveState(project.id, phase ? { status: "saving", phase } : { status: "saving" });
     saveTimers.set(
         key,
         setTimeout(() => {
@@ -275,7 +379,14 @@ function startProjectSave(session: ClientSessionStamp, project: CanvasProject, k
                 acknowledgeProjectSnapshot(project, base);
                 return;
             }
-            const saved = await saveProjectMutationWithRetry(session, project.id, mutation, keepalive);
+            let useKeepalive = keepalive;
+            if (keepalive) {
+                /* 页面即将卸载：先同步写一份本地草稿兜底（下次打开时若服务端已一致会静默清掉）。
+                 * 浏览器对 keepalive 请求体有 64KB 上限，超限会直接失败且不重试，这时降级为普通 fetch 尽力发送。 */
+                writeCanvasProjectDraft(session.userId, project, base.updatedAt);
+                if (estimateMutationBodyBytes(mutation) > KEEPALIVE_BODY_LIMIT) useKeepalive = false;
+            }
+            const saved = await saveProjectMutationWithRetry(session, project.id, mutation, useKeepalive, keepalive);
             if (!saved) return;
             if (!sessionEpoch.isCurrent(session)) return;
             const acknowledged = applyCanvasProjectMutation(base, mutation, saved.updatedAt);
@@ -286,9 +397,15 @@ function startProjectSave(session: ClientSessionStamp, project: CanvasProject, k
             if (!sessionEpoch.isCurrent(session)) return;
             const latest = useCanvasStore.getState().projects.find((item) => item.id === project.id);
             if (latest?.updatedAt === project.updatedAt) {
-                const message = error instanceof Error ? error.message : "画布项目保存失败";
-                const status = error instanceof CanvasProjectRequestError && error.status === 409 ? "conflict" : "error";
-                useCanvasStore.setState((state) => ({ syncError: message, saveStateByProject: { ...state.saveStateByProject, [project.id]: { status, message } } }));
+                const isConflict = error instanceof CanvasProjectRequestError && error.status === 409;
+                const offline = isBrowserOffline();
+                const message = isConflict ? (error as Error).message || "画布已在其他页面或设备上更新" : offline ? "网络已断开，恢复连接后会自动保存" : saveErrorMessage(error);
+                /* 失败的改动先落一份本地草稿：就算用户直接关掉页面，下次打开也能提示恢复，不会静默丢失 */
+                const base = persistedProjectSnapshots.get(key);
+                if (base) writeCanvasProjectDraft(session.userId, project, base.updatedAt);
+                const nextRetryAt = !isConflict && isRetryableSaveError(error) ? scheduleAutoRetry(session, project.id) : undefined;
+                const saveState: CanvasProjectSaveState = isConflict ? { status: "conflict", message } : { status: "error", message, ...(nextRetryAt ? { nextRetryAt } : {}), ...(offline ? { offline } : {}) };
+                useCanvasStore.setState((state) => ({ syncError: message, saveStateByProject: { ...state.saveStateByProject, [project.id]: saveState } }));
             }
         }
     });
@@ -300,6 +417,7 @@ function startProjectSave(session: ClientSessionStamp, project: CanvasProject, k
 }
 
 function acknowledgeProjectSnapshot(requested: CanvasProject, acknowledged: CanvasProject) {
+    if (useCanvasStore.getState().projects.find((item) => item.id === acknowledged.id)?.updatedAt === requested.updatedAt) onProjectFullySaved(acknowledged.id);
     useCanvasStore.setState((state) => {
         const current = state.projects.find((item) => item.id === acknowledged.id);
         const isLatest = current?.updatedAt === requested.updatedAt;
@@ -332,13 +450,15 @@ function clearProjectSave(session: ClientSessionStamp, projectId: string) {
     saveTimers.delete(key);
 }
 
-async function saveProjectMutationWithRetry(session: ClientSessionStamp, projectId: string, mutation: ReturnType<typeof createCanvasProjectMutation>, keepalive: boolean) {
+async function saveProjectMutationWithRetry(session: ClientSessionStamp, projectId: string, mutation: ReturnType<typeof createCanvasProjectMutation>, keepalive: boolean, leaving = keepalive) {
     for (let attempt = 0; ; attempt += 1) {
         try {
             return keepalive ? await saveCanvasProjectMutation(projectId, mutation, { keepalive: true }) : await saveCanvasProjectMutation(projectId, mutation);
         } catch (error) {
-            if (keepalive || !isRetryableSaveError(error) || attempt >= SAVE_RETRY_DELAYS.length) throw error;
-            setProjectSaveState(projectId, { status: "saving", message: "网络波动，正在重新保存" });
+            if (leaving || !isRetryableSaveError(error) || attempt >= SAVE_RETRY_DELAYS.length) throw error;
+            /* 静默重试不改顶栏主文案：首次保存仍显示「保存中…」，用户发起的重试仍是「重试中…」 */
+            const phase = useCanvasStore.getState().saveStateByProject[projectId]?.phase;
+            setProjectSaveState(projectId, { status: "saving", message: "网络波动，正在重新保存", ...(phase ? { phase } : {}) });
             if (!(await waitForProjectSaveRetry(session, projectId, SAVE_RETRY_DELAYS[attempt]))) return null;
             if (!sessionEpoch.isCurrent(session)) return null;
         }
@@ -394,6 +514,9 @@ function invalidateSession() {
     saveTimers.clear();
     saveRetryCancellations.forEach((cancel) => cancel());
     saveRetryCancellations.clear();
+    autoRetryTimers.forEach((timer) => clearTimeout(timer));
+    autoRetryTimers.clear();
+    autoRetryAttempts.clear();
     latestProjectTimes.clear();
     persistedProjectSnapshots.clear();
     mutationIdsByVersion.clear();
@@ -401,6 +524,172 @@ function invalidateSession() {
 }
 
 const SAVE_RETRY_DELAYS = [1_000, 2_500, 5_000] as const;
+
+/* ---------- 失败后的自动重试（指数退避） ---------- */
+
+const autoRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const autoRetryAttempts = new Map<string, number>();
+/** 自动重试的退避：5s → 10s → 20s → 40s → 60s 封顶 */
+export const SAVE_AUTO_RETRY_BASE_MS = 5_000;
+export const SAVE_AUTO_RETRY_MAX_MS = 60_000;
+
+export function saveAutoRetryDelay(attempt: number) {
+    return Math.min(SAVE_AUTO_RETRY_MAX_MS, SAVE_AUTO_RETRY_BASE_MS * 2 ** Math.max(0, attempt));
+}
+
+function scheduleAutoRetry(session: ClientSessionStamp, projectId: string) {
+    const key = sessionEpoch.key(session, projectId);
+    const existing = autoRetryTimers.get(key);
+    if (existing) clearTimeout(existing);
+    autoRetryTimers.delete(key);
+    /* 离线时不空转：等 online 事件（详情页监听）再立即重试 */
+    if (isBrowserOffline()) return undefined;
+    const attempt = autoRetryAttempts.get(key) || 0;
+    const delay = saveAutoRetryDelay(attempt);
+    autoRetryAttempts.set(key, attempt + 1);
+    autoRetryTimers.set(
+        key,
+        setTimeout(() => {
+            autoRetryTimers.delete(key);
+            if (!sessionEpoch.isCurrent(session)) return;
+            if (useCanvasStore.getState().saveStateByProject[projectId]?.status !== "error") return;
+            const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
+            if (project) queueSave(session, project, "retry");
+        }, delay),
+    );
+    return Date.now() + delay;
+}
+
+function clearAutoRetry(session: ClientSessionStamp, projectId: string) {
+    const key = sessionEpoch.key(session, projectId);
+    const timer = autoRetryTimers.get(key);
+    if (timer) clearTimeout(timer);
+    autoRetryTimers.delete(key);
+}
+
+function onProjectFullySaved(projectId: string) {
+    const session = sessionEpoch.capture();
+    if (!session.userId) return;
+    clearAutoRetry(session, projectId);
+    autoRetryAttempts.delete(sessionEpoch.key(session, projectId));
+    clearCanvasProjectDraft(session.userId, projectId);
+}
+
+function isBrowserOffline() {
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+function saveErrorMessage(error: unknown) {
+    if (error instanceof CanvasProjectRequestError) {
+        if (error.status === 401) return "登录已失效，请重新登录后重试";
+        if (error.status === 413) return "画布内容过大，保存失败";
+        return error.message || "画布保存失败";
+    }
+    /* fetch 抛的 TypeError（Failed to fetch 等）对用户没意义 */
+    if (error instanceof TypeError) return "网络异常，画布保存失败";
+    return error instanceof Error && error.message ? error.message : "画布保存失败";
+}
+
+/* ---------- 页面卸载兜底：keepalive 体积估算 + 本地草稿 ---------- */
+
+/** 浏览器对所有在途 keepalive 请求体合计 64KiB 上限，留出余量 */
+export const KEEPALIVE_BODY_LIMIT = 60 * 1024;
+
+export function estimateMutationBodyBytes(mutation: unknown) {
+    const body = JSON.stringify({ mutation });
+    return typeof TextEncoder === "undefined" ? body.length * 3 : new TextEncoder().encode(body).length;
+}
+
+const DRAFT_STORAGE_PREFIX = "rainmind:canvas-draft:";
+const VIEWPORT_STORAGE_PREFIX = "rainmind:canvas-viewport:";
+
+type CanvasProjectDraftContent = Pick<CanvasProject, "title" | "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo">;
+export type CanvasProjectDraft = { version: 1; projectId: string; userId: string; savedAt: number; baseUpdatedAt: string; project: CanvasProjectDraftContent };
+
+function safeStorage(): Storage | null {
+    try {
+        return typeof window !== "undefined" && window.localStorage ? window.localStorage : null;
+    } catch {
+        return null;
+    }
+}
+
+function draftStorageKey(userId: string, projectId: string) {
+    return `${DRAFT_STORAGE_PREFIX}${userId}:${projectId}`;
+}
+
+/** 同步写本地草稿（页面卸载时也能完成）；超出配额等失败返回 false */
+export function writeCanvasProjectDraft(userId: string, project: CanvasProject, baseUpdatedAt: string) {
+    const storage = safeStorage();
+    if (!storage || !userId) return false;
+    const draft: CanvasProjectDraft = {
+        version: 1,
+        projectId: project.id,
+        userId,
+        savedAt: Date.now(),
+        baseUpdatedAt,
+        project: { title: project.title, nodes: project.nodes, connections: project.connections, chatSessions: project.chatSessions, activeChatId: project.activeChatId, backgroundMode: project.backgroundMode, showImageInfo: project.showImageInfo },
+    };
+    try {
+        storage.setItem(draftStorageKey(userId, project.id), JSON.stringify(draft));
+        return true;
+    } catch (error) {
+        console.warn("[canvas] 本地草稿写入失败（可能超出存储配额）", error);
+        return false;
+    }
+}
+
+export function readCanvasProjectDraft(userId: string, projectId: string): CanvasProjectDraft | null {
+    const storage = safeStorage();
+    if (!storage || !userId) return null;
+    try {
+        const raw = storage.getItem(draftStorageKey(userId, projectId));
+        if (!raw) return null;
+        const draft = JSON.parse(raw) as CanvasProjectDraft;
+        if (draft?.version !== 1 || draft.projectId !== projectId || draft.userId !== userId || !draft.project || !Array.isArray(draft.project.nodes)) return null;
+        return draft;
+    } catch {
+        return null;
+    }
+}
+
+export function clearCanvasProjectDraft(userId: string, projectId: string) {
+    try {
+        safeStorage()?.removeItem(draftStorageKey(userId, projectId));
+    } catch {
+        /* ignore */
+    }
+}
+
+/** 草稿相对服务端版本是否还有没保存的内容（keepalive 其实已成功时，这里会是 false） */
+export function canvasDraftHasChanges(draft: CanvasProjectDraft, server: CanvasProject) {
+    const mutation = createCanvasProjectMutation(server, { ...server, ...draft.project }, "draft-check");
+    return hasCanvasProjectMutationChanges(mutation);
+}
+
+/* ---------- 视口只存本地（按画布 id），不再写服务端，避免多标签页互相 409 ---------- */
+
+export function readCanvasViewport(projectId: string): CanvasProject["viewport"] | null {
+    const storage = safeStorage();
+    if (!storage) return null;
+    try {
+        const raw = storage.getItem(`${VIEWPORT_STORAGE_PREFIX}${projectId}`);
+        if (!raw) return null;
+        const value = JSON.parse(raw) as Partial<CanvasProject["viewport"]>;
+        if (![value?.x, value?.y, value?.k].every((item) => typeof item === "number" && Number.isFinite(item)) || (value.k as number) <= 0) return null;
+        return { x: value.x as number, y: value.y as number, k: value.k as number };
+    } catch {
+        return null;
+    }
+}
+
+export function writeCanvasViewport(projectId: string, viewport: CanvasProject["viewport"]) {
+    try {
+        safeStorage()?.setItem(`${VIEWPORT_STORAGE_PREFIX}${projectId}`, JSON.stringify({ x: viewport.x, y: viewport.y, k: viewport.k }));
+    } catch {
+        /* ignore */
+    }
+}
 
 function upsertSummary(summaries: CanvasProjectSummary[], project: CanvasProject) {
     const summary = summarizeCanvasProjectRecord(project);
