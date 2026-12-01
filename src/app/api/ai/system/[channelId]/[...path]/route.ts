@@ -126,7 +126,10 @@ async function proxySystemRequestCore(request: Request, context: RouteContext) {
             settings.logicalModels,
             settings.generationPointMultipliers,
         ) || classifyPointsRequest(request.method, apiFormat, path, contentType, requestBody.pointsPayload, settings.generationPointMultipliers);
-    if (pointsRequest?.model && !channelHasModel(channel.models, pointsRequest.model)) return NextResponse.json({ error: "该模型未在后台渠道中启用" }, { status: 403 });
+    if (pointsRequest?.model && !channelHasModel(channel.models, pointsRequest.model)) {
+        console.warn("System API proxy model not enabled on channel", { channelId, model: pointsRequest.model });
+        return NextResponse.json({ error: "该模型暂不可用，请换一个模型或联系管理员" }, { status: 403 });
+    }
     const access = authorizeSystemAiProxyRequest({
         method: request.method,
         path: globalAdaptation?.path || path,
@@ -284,7 +287,8 @@ async function proxySystemRequestCore(request: Request, context: RouteContext) {
     }
     if (upstream.status === 400) console.error("System API proxy upstream 400", { channelId, path: path.join("/"), target, upstreamModel });
     if (isRedirectStatus(upstream.status)) {
-        return NextResponse.json({ error: "上游接口不允许重定向，请检查后台渠道地址" }, { status: 502, headers: responseHeaders(upstream.headers, pointsResult, refundedPointsRemaining, target, settlementStatus || "unknown") });
+        console.error("System API proxy upstream redirect: 上游接口不允许重定向，请检查后台渠道地址", { channelId, target, status: upstream.status });
+        return NextResponse.json({ error: "模型服务暂时不可用，请稍后再试或联系管理员" }, { status: 502, headers: responseHeaders(upstream.headers, pointsResult, refundedPointsRemaining, target, settlementStatus || "unknown") });
     }
     if (globalAdaptation && upstream.ok) {
         const payload = await upstream.json().catch(() => null);

@@ -26,6 +26,7 @@ import { agentSurfaceImageSize, canvasReferenceContext, canvasReferenceSupportsT
 import { hasSystemAiCharge, readSystemAiBilling, systemAiBillingHeaders } from "./system-ai-billing";
 import { acceptsMediaReference, agentTaskExecutionAttempt, agentTaskHasResumableSubmission, mergeTaskReferences, taskImageUrls, taskReferences, textConstraintInstruction } from "./agent-run-execution-helpers";
 import { agentRunVideoQuoteDigest, quoteAgentVideoTasks } from "./agent-run-video-quotes";
+import { ModelUnavailableError } from "@/lib/model-availability";
 
 export { planToOps, taskResultOps } from "./agent-run-canvas-ops";
 export { acceptsMediaReference, mergeTaskReferences, requestedTextLimit, reviewCorrection, taskImageUrls, taskReferences, taskResultItems, textConstraintInstruction } from "./agent-run-execution-helpers";
@@ -754,7 +755,7 @@ export async function dispatchTask(task: AgentRunTask, origin: string, cookie: s
     const model = resolvePlannedModel(settings, task.type, task.model);
     const resolved = resolveLogicalModel(settings, task.type, model || "");
     const channel = resolved?.channel;
-    if (!model || !channel || !resolved) throw new Error(`后台尚未配置可用的默认${task.type === "image" ? "图片" : task.type === "video" ? "视频" : task.type === "audio" ? "音频" : "文本"}模型`);
+    if (!model || !channel || !resolved) throw new ModelUnavailableError(task.type, `后台尚未配置可用的默认${task.type === "image" ? "图片" : task.type === "video" ? "视频" : task.type === "audio" ? "音频" : "文本"}模型（task=${task.id}, model=${model || "空"}）`);
     const config = {
         apiSource: "system",
         baseUrl: `/api/ai/system/${encodeURIComponent(channel.id)}`,

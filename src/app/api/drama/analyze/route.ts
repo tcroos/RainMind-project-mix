@@ -14,6 +14,7 @@ import { isStructuredTextFailure, rankTextPlanningCandidates, requestStructuredT
 import { dramaAnalysisText, normalizeDramaVisualInput, type DramaAnalyzeBody, type NormalizedDramaVisualInput } from "@/lib/server/drama-analysis-input";
 import { dramaShotDurationInstruction, resolveDramaVideoDurationPolicy } from "@/lib/server/drama-shot-config";
 import { analyzeDramaVisualBatches } from "@/lib/server/drama-visual-analysis-runtime";
+import { logModelUnavailable, modelUnavailableMessage } from "@/lib/model-availability";
 
 export const runtime = "nodejs";
 
@@ -40,7 +41,10 @@ export async function POST(request: Request) {
     const settings = await getAuthSettings();
     const model = settings.defaultModels.textModel;
     const candidates = resolveLogicalModelCandidates(settings, "text", model);
-    if (!model || !candidates.length) return NextResponse.json({ code: 400, data: null, msg: "后台尚未配置可用的默认文本模型" }, { status: 400 });
+    if (!model || !candidates.length) {
+        logModelUnavailable("短剧分析：后台尚未配置可用的默认文本模型");
+        return NextResponse.json({ code: 400, data: null, msg: modelUnavailableMessage("text") }, { status: 400 });
+    }
     const requestedVideoModel = dramaAnalysisText(body.videoModel);
     const defaultVideoModel = settings.defaultModels.videoModel;
     const requestedVideoCandidates = phase === "content" && (requestedVideoModel || defaultVideoModel) ? resolveLogicalModelCandidates(settings, "video", requestedVideoModel || defaultVideoModel) : [];

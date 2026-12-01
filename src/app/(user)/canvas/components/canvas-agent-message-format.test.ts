@@ -23,7 +23,7 @@ describe("Canvas Agent 消息清理", () => {
     });
 
     it("shows a safe fix for protocol mismatches", () => {
-        expect(formatAgentMessageText('{"error":{"message":"MetaJing video requests must use application/json"}}')).toBe("当前视频渠道要求 application/json，请在后台选择匹配的内置协议，或使用自定义协议配置请求模板。");
+        expect(formatAgentMessageText('{"error":{"message":"MetaJing video requests must use application/json"}}')).toBe("当前视频模型的接口配置有误，暂时无法生成，请换一个模型或联系管理员。");
     });
 
     it("replaces legacy task internals", () => {

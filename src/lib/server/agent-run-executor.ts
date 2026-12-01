@@ -19,6 +19,7 @@ import { orderCreativeAssetsByIds } from "@/lib/creative-asset-references";
 import { withDirectAgentExecutionContext } from "./agent-run-direct-context";
 import { quoteAgentVideoTasks } from "./agent-run-video-quotes";
 import { scheduleGenerationTask } from "@/lib/server/generation-task-scheduler";
+import { ModelUnavailableError } from "@/lib/model-availability";
 
 const globalAgentExecutors = globalThis as typeof globalThis & { __vozebProAgentRunControllers?: Map<string, AbortController> };
 const controllers = (globalAgentExecutors.__vozebProAgentRunControllers ??= new Map<string, AbortController>());
@@ -112,7 +113,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         const referenceSource = claimed.referencedAssetIds.length ? "current-turn-explicit" : usesMemoryCandidates && referencedAssets.length ? "conversation-memory-candidates" : "none";
         const model = settings.defaultModels.textModel;
         const candidates = resolveLogicalModelCandidates(settings, "text", model);
-        if (!model || !candidates.length) throw new Error("后台尚未配置可用的默认文本模型");
+        if (!model || !candidates.length) throw new ModelUnavailableError("text", "后台尚未配置可用的默认文本模型（defaultModels.textModel 为空或没有可用渠道）");
         const fallbackExample = agentPlanFallbackExample(availableModels);
         const plannerContext = buildAgentPlannerInput(claimed, conversationContext, referencedAssets, referenceSource, skillOptions, availableModels, settings);
         if (!(await updateAgentRunById(run.id, { plannerContext: plannerContext.summary }, { type: "skills.selected", data: { skills: skills.map((skill) => ({ id: skill.id, name: skill.name })) } }, ["running"], executionId))) return;

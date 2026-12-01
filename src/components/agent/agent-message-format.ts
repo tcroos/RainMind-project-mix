@@ -1,5 +1,6 @@
 const TECHNICAL_ERROR_PATTERN = /\{\s*"error"|request id|new_api_error|convert_request_failed|not available|backend-(?:anon|api)\/conversation failed|<!doctype\s+html|<html\b|\bnginx\b/i;
 const ACTIONABLE_ERROR_PATTERN = /积分不足|余额不足|请先登录|登录(?:状态)?(?:已)?失效|没有权限|无权访问|请求过于频繁|内容(?:不符合|未通过).*审核|当前渠道无法读取站内参考素材|参考素材暂时无法提交/;
+import { isModelUnavailableMessage, userFacingModelMessage } from "@/lib/model-availability";
 import { relayRequestBodyError } from "@/lib/relay-request-error";
 
 export function friendlyAgentError(value: unknown, fallback = "Agent 暂时无法完成这次任务，请切换模型或稍后重试。") {
@@ -11,6 +12,7 @@ export function friendlyAgentError(value: unknown, fallback = "Agent 暂时无�
     const classified = classifiedTechnicalError(message);
     if (classified) return classified;
     if (!message) return fallback;
+    if (isModelUnavailableMessage(message)) return userFacingModelMessage(message);
     if (/任务依赖无法继续执行/.test(message)) return "部分创作任务未能完成，请调整需求后重试。";
     return message;
 }
@@ -27,6 +29,7 @@ export function formatAgentMessageText(text: string) {
     if (/^正在执行任务 task-[^（]+（第 \d+ 次）…?$/.test(text.trim())) return "正在执行创作任务…";
     if (text.trim() === "任务依赖无法继续执行") return "部分创作任务未能完成，请调整需求后重试。";
     if (text.trim() === "创作计划与后台生成任务已全部完成。") return "创作任务已完成。";
+    if (isModelUnavailableMessage(text) && text.length <= 80) return userFacingModelMessage(text.trim());
     const planningBoundary = ["\n\n我的选择：", "\n\n已安排 "].map((value) => text.indexOf(value)).filter((index) => index >= 0);
     const visibleText = planningBoundary.length ? text.slice(0, Math.min(...planningBoundary)) : text;
     return formatAgentArtifactText(visibleText)
@@ -104,7 +107,7 @@ function objectMessage(value: unknown) {
 
 function normalizeActionableError(message: string) {
     if (/积分不足|余额不足/.test(message)) return "积分不足";
-    if (/must use application\/json|requires? application\/json|content[- ]type[^\n]*application\/json/i.test(message)) return "当前视频渠道要求 application/json，请在后台选择匹配的内置协议，或使用自定义协议配置请求模板。";
+    if (/must use application\/json|requires? application\/json|content[- ]type[^\n]*application\/json/i.test(message)) return "当前视频模型的接口配置有误，暂时无法生成，请换一个模型或联系管理员。";
     if (/\b(?:unauthorized|forbidden|permission denied)\b|未授权|权限不足|无权调用/i.test(message)) return "当前渠道拒绝了请求，请管理员检查 API Key 和模型权限。";
     if (/\b(?:invalid|unsupported) (?:request|parameter|field|argument)\b|参数(?:错误|无效|不支持)|不支持的参数/i.test(message)) return "当前渠道拒绝了请求参数，请管理员核对所选协议与模型能力。";
     return ACTIONABLE_ERROR_PATTERN.test(message) ? message : "";

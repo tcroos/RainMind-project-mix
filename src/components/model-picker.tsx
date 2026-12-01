@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState, useRef } from "react";
-import { Cpu, Check as CheckIcon } from "lucide-react";
+import { Cpu, Check as CheckIcon, ChevronDown } from "lucide-react";
 import { Popover, Tooltip } from "antd";
 
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { MODEL_EMPTY_TRIGGER_LABEL, ModelEmptyState } from "@/components/model-empty-state";
+import { modelUnavailableMessage } from "@/lib/model-availability";
 import { cn } from "@/lib/utils";
 import { modelOptionLabel, modelOptionName, modelUserNote, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
@@ -65,6 +67,9 @@ export function ModelPicker({ config, value, onChange, capability, allowedModels
         return () => window.removeEventListener("model-picker-open", closeOtherPicker);
     }, [pickerId]);
 
+    const isEmpty = !current && options.length === 0;
+    const triggerLabel = current ? modelOptionLabel(config, current) : isEmpty ? MODEL_EMPTY_TRIGGER_LABEL : placeholder;
+
     if (controlledOpen !== undefined)
         return (
             <Popover
@@ -76,6 +81,7 @@ export function ModelPicker({ config, value, onChange, capability, allowedModels
                 onOpenChange={setOpen}
                 content={
                     <div data-model-picker-menu role="listbox" className="max-h-64 min-w-40 overflow-y-auto">
+                        {options.length === 0 ? <ModelEmptyState /> : null}
                         {options.map((model) => {
                             const note = modelUserNote(config, model);
                             const option = (
@@ -112,13 +118,15 @@ export function ModelPicker({ config, value, onChange, capability, allowedModels
                     ref={triggerRef}
                     type="button"
                     role="combobox"
-                    aria-label={current ? `模型：${modelOptionLabel(config, current)}` : placeholder}
+                    aria-label={current ? `模型：${triggerLabel}` : isEmpty ? `${MODEL_EMPTY_TRIGGER_LABEL}，${modelUnavailableMessage()}` : placeholder}
                     aria-expanded={open}
-                    className={cn("canvas-composer-model-picker inline-flex items-center gap-2 text-sm text-foreground", className)}
+                    data-empty={isEmpty ? "true" : undefined}
+                    title={isEmpty ? modelUnavailableMessage() : current ? triggerLabel : undefined}
+                    className={cn("canvas-composer-model-picker inline-flex min-w-0 max-w-full items-center gap-1 text-sm text-foreground", className)}
                     style={{ background: open ? "var(--canvas-control-active)" : undefined }}
                 >
-                    <span className="font-medium">{current ? modelOptionLabel(config, current) : placeholder}</span>
-                    <span aria-hidden>⌄</span>
+                    <span className="canvas-model-picker-text min-w-0 truncate font-medium">{triggerLabel}</span>
+                    <ChevronDown className="canvas-select-chevron size-3.5 shrink-0" aria-hidden />
                 </button>
             </Popover>
         );
@@ -182,7 +190,7 @@ export function ModelPicker({ config, value, onChange, capability, allowedModels
 function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
     const label = capability === "image" ? "生图" : capability === "video" ? "视频" : capability === "text" ? "文本" : capability === "audio" ? "音频" : "";
     if (capability && config.models.length) return `暂无匹配的${label}模型`;
-    return config.models.length ? `暂无匹配的${label}模型` : "请联系管理员在后台配置渠道和模型";
+    return config.models.length ? `暂无匹配的${label}模型` : modelUnavailableMessage();
 }
 
 function ModelLabel({ config, model }: { config: AiConfig; model: string }) {
