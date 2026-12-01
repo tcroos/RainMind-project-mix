@@ -38,6 +38,13 @@ export type CanvasNodeGenerationMode = CanvasGenerationMode;
 const stopCanvasInteraction = (event: SyntheticEvent) => event.stopPropagation();
 const VIDEO_TIER_STORAGE_KEY = "vozeb-pro:canvas-video-tier";
 const IMAGE_TIER_STORAGE_KEY = "vozeb-pro:canvas-image-tier";
+/** 面板工具行里的模型触发按钮：可收窄到容器宽度，文字溢出用省略号（不再 text-clip 切半字）；
+ *  没有可用模型时（data-empty）改用画布主题的 warningText。 */
+const COMPOSER_MODEL_PICKER_CLASS =
+    "canvas-composer-control !h-8 !w-auto !min-w-0 !max-w-[min(100%,12rem)] !flex-none !gap-1 !rounded-lg !border-0 !px-3 !shadow-none !text-[var(--canvas-control-idle-text)] data-[empty=true]:!text-[var(--canvas-control-warning-text)] data-[state=open]:!bg-[var(--canvas-control-active)] data-[state=open]:!text-[var(--canvas-control-active-text)] data-[state=open]:!ring-0 [&_.canvas-model-picker-text]:truncate";
+/** 比例 / 参数设置按钮：同样允许收窄，文字用省略号。 */
+const COMPOSER_SETTINGS_BUTTON_CLASS =
+    "canvas-composer-control canvas-composer-settings !h-8 !w-auto !min-w-0 !max-w-full !flex-none !justify-start !rounded-lg !px-3 !text-[var(--canvas-control-idle-text)] aria-expanded:!bg-[var(--canvas-control-active)] aria-expanded:!text-[var(--canvas-control-active-text)] [&>span:not(.ant-btn-icon)]:min-w-0 [&_span.truncate]:!overflow-hidden [&_span.truncate]:!text-ellipsis";
 
 function readStoredImageTier(): string | undefined {
     if (typeof window === "undefined") return undefined;
@@ -282,7 +289,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     return (
         <div
             className={`${expandedMode ? "flex h-full min-h-0 flex-col rounded-3xl p-5" : "flex min-h-0 flex-1 flex-col rounded-[20px] p-2"} ${expandedMode ? "shadow-[0_24px_80px_rgba(0,0,0,.24)]" : "border shadow-2xl"} backdrop-blur`}
-            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text, "--canvas-control-idle-text": theme.node.text, "--canvas-control-active": controlPalette.activeBg, "--canvas-control-active-text": controlPalette.activeText } as React.CSSProperties}
+            style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text, "--canvas-control-idle-text": theme.node.text, "--canvas-control-warning-text": theme.node.warningText, "--canvas-control-active": controlPalette.activeBg, "--canvas-control-active-text": controlPalette.activeText } as React.CSSProperties}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
@@ -382,9 +389,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 ) : null}
             </div>
 
-            <div className={`${expandedMode ? "mt-2 gap-3 [&_button:not(.canvas-send-circle)]:!h-12 [&_button]:!text-sm [&_button_span]:!text-sm" : "mt-auto flex-nowrap gap-2 overflow-x-auto pt-2.5 [scrollbar-width:thin] [&_button:not(.canvas-send-circle)]:!text-sm [&_button_span]:!text-sm"} flex min-w-0 items-center ${expandedMode ? "flex-wrap" : ""}`}>
+            <div className={`${expandedMode ? "mt-2 items-center gap-3 [&_button:not(.canvas-send-circle)]:!h-12 [&_button]:!text-sm [&_button_span]:!text-sm" : "mt-auto items-end gap-x-2 gap-y-1 pt-2.5 [&_button:not(.canvas-send-circle)]:!text-sm [&_button_span]:!text-sm"} flex min-w-0 flex-wrap`} data-canvas-composer-row>
                 {referenceQuote ? <div className="w-full text-xs" role="status">{referenceQuote.quote ? `输出 ${referenceQuote.quote.outputSeconds} 秒 + 参考 ${referenceQuote.quote.referenceSeconds} 秒 = 计费 ${referenceQuote.quote.totalSeconds} 秒` : referenceQuote.error || "正在核实参考视频计费…"}</div> : null}
-                <div className={`canvas-composer-tools flex min-w-0 flex-1 items-center gap-2 ${expandedMode ? "flex-wrap" : "flex-nowrap"}`}>
+                {/* 面板宽度会按视口收窄（400~560px）。工具区不再横向滚动（滚动条隐藏时用户不知道右边还有按钮）：
+                    放不下就换行成两行——左上档位/模型，次要控件折到第二行；积分与发送键是独立的一组，钉在右下角永远可见。
+                    这里故意不用 .canvas-composer-tools 类：global-canvas-controls.css 对它有 <440px 容器查询，
+                    会把模型按钮压成 32px、隐藏文字和下拉箭头，和换行方案冲突。 */}
+                <div className="flex min-w-0 flex-[1_1_0%] flex-wrap items-center gap-1.5" data-canvas-composer-tools>
                     {mode === "image" ? (
                         <>
                             {imageTierOptions.length ? (
@@ -400,14 +411,11 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                     }}
                                 />
                             ) : null}
-                            {imageTierModelIds && imageTierModelIds.length === 0 ? (
-                                <span className="shrink-0 text-[11px] text-muted-foreground">该档位暂无模型，可在后台 → 逻辑模型挂载</span>
-                            ) : null}
                             <ModelPicker placement="topLeft"
                                 open={activeControl === "model"}
                                 onOpenChange={(open) => setActiveControl(open ? "model" : null)}
                                 showIcon={false}
-                                className="canvas-composer-control !h-8 !w-auto !min-w-0 !flex-none !rounded-lg !border-0 !shadow-none !text-[var(--canvas-control-idle-text)] data-[state=open]:!bg-[var(--canvas-control-active)] data-[state=open]:!text-[var(--canvas-control-active-text)] data-[state=open]:!ring-0 [&_.canvas-model-picker-text]:!overflow-visible [&_.canvas-model-picker-text]:!text-clip"
+                                className={COMPOSER_MODEL_PICKER_CLASS}
                                 config={config}
                                 value={config.model}
                                 allowedModels={imageTierModelIds}
@@ -419,7 +427,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                 open={activeControl === "settings"}
                                 config={config}
                                 placement="topLeft"
-                                buttonClassName="canvas-composer-control canvas-composer-settings !h-8 !w-auto !min-w-0 !max-w-full !flex-none !justify-start !rounded-lg !px-3 !text-[var(--canvas-control-idle-text)] aria-expanded:!bg-[var(--canvas-control-active)] aria-expanded:!text-[var(--canvas-control-active-text)]"
+                                buttonClassName={COMPOSER_SETTINGS_BUTTON_CLASS}
                                 onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })}
                                 onOpenChange={(open) => {
                                     setActiveControl(open ? "settings" : null);
@@ -442,7 +450,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                     open={activeControl === "model"}
                                     onOpenChange={(open) => setActiveControl(open ? "model" : null)}
                                     showIcon={false}
-                                    className="canvas-composer-control !h-8 !w-auto !min-w-0 !flex-none !rounded-lg !border-0 !shadow-none !text-[var(--canvas-control-idle-text)] data-[state=open]:!bg-[var(--canvas-control-active)] data-[state=open]:!text-[var(--canvas-control-active-text)] data-[state=open]:!ring-0 [&_.canvas-model-picker-text]:!overflow-visible [&_.canvas-model-picker-text]:!text-clip"
+                                    className={COMPOSER_MODEL_PICKER_CLASS}
                                     config={config}
                                     value={config.model}
                                     allowedModels={videoTierModelIds}
@@ -479,7 +487,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                             >
                                 <button
                                     type="button"
-                                    className="canvas-composer-control inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-3 text-sm font-medium !text-[var(--canvas-control-idle-text)] aria-expanded:!bg-[var(--canvas-control-active)] aria-expanded:!text-[var(--canvas-control-active-text)]"
+                                    className="canvas-composer-control inline-flex h-8 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium !text-[var(--canvas-control-idle-text)] aria-expanded:!bg-[var(--canvas-control-active)] aria-expanded:!text-[var(--canvas-control-active-text)]"
                                     aria-label="视频参考方式"
                                     aria-expanded={activeControl === "reference"}
                                 >
@@ -495,7 +503,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                 config={config}
                                 metadata={node.metadata}
                                 references={mentionReferences}
-                                buttonClassName="canvas-composer-control canvas-composer-settings !h-8 !w-auto !min-w-0 !max-w-full !flex-none !justify-start !rounded-lg !px-3 !text-[var(--canvas-control-idle-text)] aria-expanded:!bg-[var(--canvas-control-active)] aria-expanded:!text-[var(--canvas-control-active-text)]"
+                                buttonClassName={COMPOSER_SETTINGS_BUTTON_CLASS}
                                 onConfigChange={(key, value) => onConfigChange(node.id, canvasVideoConfigPatch(key, value))}
                                 onMetadataChange={(patch) => onConfigChange(node.id, patch)}
                             />
@@ -513,6 +521,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                         <ModelPicker placement="topLeft" showIcon={false} className="min-w-[9rem] flex-1" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="text" onMissingConfig={() => openConfigDialog(true)} />
                     )}
                 </div>
+                <div className="ml-auto flex shrink-0 items-center gap-1" data-canvas-composer-actions>
                 {/* 积分从生成键里拆出来，单独一列放在左侧：和侧栏底部的积分同一套写法（图标 + 数字）。
                     生成键只负责「生成 / 停止」，不再承载金额，空提示词时也不会出现「灰色按钮里带数字」的怪样子。 */}
                 <span className="inline-flex h-8 shrink-0 items-center gap-1 pl-1 text-xs font-semibold tabular-nums" style={{ color: theme.node.muted }} title="本次生成预计消耗积分">
@@ -538,6 +547,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 >
                     {isRunning ? <Square className="size-3.5 fill-current" aria-hidden /> : <ArrowUp className="size-[18px]" strokeWidth={2.4} aria-hidden />}
                 </button>
+                </div>
             </div>
 
             {!expandedMode ? <div className="contents" onClick={stopCanvasInteraction} onDoubleClick={stopCanvasInteraction} onMouseDown={stopCanvasInteraction} onPointerDown={stopCanvasInteraction} onWheel={stopCanvasInteraction} onContextMenu={stopCanvasInteraction}>

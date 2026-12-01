@@ -13,6 +13,10 @@ import { CanvasNodeType, isCanvasImageNodeType, type CanvasNodeData, type Positi
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import { isCanvasVideoControlPoint } from "../utils/canvas-surface-geometry";
 import { shouldStartCanvasNodeResize } from "../utils/canvas-node-resize";
+import { computePromptPanelPosition, promptPanelWidth, PROMPT_PANEL_MIN_WIDTH, type PromptPanelPlacement, type PromptPanelRect } from "../utils/canvas-prompt-panel-position";
+
+/** 生成面板需要避开的屏幕层控件：底部工具栏、Agent 球、缩放控件、顶栏两侧、悬浮 Agent 对话框 */
+const PROMPT_PANEL_OBSTACLE_SELECTOR = ".canvas-toolbar-dock, .canvas-agent-orb-shell, .canvas-zoom-dock, .canvas-topbar-left, .canvas-topbar-actions, .canvas-agent-popover";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 const selectionBlue = "#ffffff";
@@ -142,6 +146,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     const [panelMounted, setPanelMounted] = useState(false);
     const nodeRef = useRef<HTMLDivElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
+    const panelPlacementRef = useRef<PromptPanelPlacement | null>(null);
     const hasImageContent = isCanvasImageNodeType(data.type) && Boolean(data.metadata?.content);
     const hasVideoContent = data.type === CanvasNodeType.Video && Boolean(data.metadata?.content);
     const hasAudioContent = data.type === CanvasNodeType.Audio && Boolean(data.metadata?.content);
@@ -362,16 +367,46 @@ export const CanvasNode = React.memo(function CanvasNode({
         const surfaceElement = nodeElement?.closest<HTMLElement>("[data-canvas-surface]");
         if (!showPanel || !nodeElement || !panelElement || !surfaceElement) return;
         const nodeRect = nodeElement.getBoundingClientRect();
-        const panelRect = panelElement.getBoundingClientRect();
         const surfaceRect = surfaceElement.getBoundingClientRect();
-        const nextLeft = nodeRect.left + nodeRect.width / 2 - panelRect.width / 2 - surfaceRect.left;
-        const nextTop = nodeRect.bottom + 12 - surfaceRect.top;
+        const toSurface = (rect: DOMRect): PromptPanelRect => ({ left: rect.left - surfaceRect.left, top: rect.top - surfaceRect.top, right: rect.right - surfaceRect.left, bottom: rect.bottom - surfaceRect.top });
+        const anchor = toSurface(nodeRect);
+        // 节点上方的悬浮工具栏属于节点本身：翻到上方时要整体让开它，而不是盖住它
+        const hoverToolbar = document.querySelector<HTMLElement>("[data-canvas-hover-toolbar]");
+        if (hoverToolbar) {
+            const toolbarRect = toSurface(hoverToolbar.getBoundingClientRect());
+            if (toolbarRect.right > anchor.left && toolbarRect.left < anchor.right && toolbarRect.bottom <= anchor.top + 4 && anchor.top - toolbarRect.bottom < 48) anchor.top = Math.min(anchor.top, toolbarRect.top);
+        }
+        const obstacles: PromptPanelRect[] = [];
+        document.querySelectorAll<HTMLElement>(PROMPT_PANEL_OBSTACLE_SELECTOR).forEach((element) => {
+            const rect = element.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) obstacles.push(toSurface(rect));
+        });
         const style = panelElement.style;
-        style.transform = `translate3d(${Math.round(nextLeft)}px, ${Math.round(nextTop)}px, 0)`;
+        const width = promptPanelWidth(nodeRect.width, surfaceRect.width);
+        const widthValue = `${Math.round(width)}px`;
+        if (style.width !== widthValue) style.width = widthValue;
+        // scrollHeight 是内容自然高度，不受上一帧 maxHeight 压缩影响，避免高度和摆放互相拉扯
+        const naturalHeight = Math.max(panelElement.scrollHeight, panelElement.getBoundingClientRect().height);
+        const next = computePromptPanelPosition({
+            container: { width: surfaceRect.width, height: surfaceRect.height },
+            anchor,
+            panel: { width, height: naturalHeight },
+            obstacles,
+            previous: panelPlacementRef.current,
+        });
+        panelPlacementRef.current = next.placement;
+        const maxHeightValue = `${next.maxHeight}px`;
+        if (style.maxHeight !== maxHeightValue) style.maxHeight = maxHeightValue;
+        const minHeightValue = `${Math.min(238, next.maxHeight)}px`;
+        if (style.minHeight !== minHeightValue) style.minHeight = minHeightValue;
+        if (panelElement.dataset.canvasNodePanelPlacement !== next.placement) panelElement.dataset.canvasNodePanelPlacement = next.placement;
+        const transform = `translate3d(${next.left}px, ${next.top}px, 0)`;
+        if (style.transform !== transform) style.transform = transform;
     }, [showPanel]);
 
     useLayoutEffect(() => {
         if (!showPanel) {
+            panelPlacementRef.current = null;
             setPanelMounted(false);
             return;
         }
@@ -529,11 +564,12 @@ export const CanvasNode = React.memo(function CanvasNode({
                           onClick={(event) => event.stopPropagation()}
                           onDoubleClick={(event) => event.stopPropagation()}
                           onContextMenu={(event) => event.stopPropagation()}
-                          className="pointer-events-auto absolute left-0 top-0 z-[40] flex max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overscroll-contain rounded-[20px] will-change-transform"
+                          className="canvas-node-prompt-panel-frame pointer-events-auto absolute left-0 top-0 z-[40] flex max-w-[calc(100vw-2rem)] flex-col overflow-y-auto overscroll-contain rounded-[20px] will-change-transform"
                           style={{
-                              width: `${Math.max(685, Math.min(760, data.width))}px`,
+                              /* 初始值；实际宽度/高度上限/位置由 applyPanelFrame 按视口逐帧收敛（见 utils/canvas-prompt-panel-position.ts） */
+                              width: `${PROMPT_PANEL_MIN_WIDTH}px`,
                               minHeight: "238px",
-                              maxHeight: "calc(100dvh - 2rem)",
+                              maxHeight: "calc(100% - 2rem)",
                               maxWidth: "calc(100% - 2rem)",
                           }}
                       >
