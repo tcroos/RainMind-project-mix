@@ -14,17 +14,19 @@ VOZEB PRO 主应用：Next.js 16 App Router + React 19 + antd 6 + Tailwind 4 + z
 
 ## 2. 仓库与分支 —— 接手第一坑，务必看懂
 
-远端：`https://github.com/tcroos/RainMind_new.git`（public，2026-11-27 首次推送）
+远端：`https://github.com/tcroos/RainMind-project.git`（public，2026-12-01 现状）
 
-> 注意：仓库最初叫 `RainMind_old`，GitHub 上已改名为 `RainMind_new`。旧地址会 301 跳转但仍可用；一律用上面的新地址，避免同事 clone 时收到迁移提示。
+> 仓库几经改名：`RainMind_old` → `RainMind_new` → `RainMind-project`，三者指向同一 repo（main SHA 一致）。**一律用上面的 `RainMind-project` 地址**，旧地址会收到迁移提示。
 
 | 分支 | 远端指向 | 说明 |
 | --- | --- | --- |
-| `main` | `47ed916` | **默认分支 = 最新代码**，clone 后直接用这条 |
-| `feat/3034-assets-redesign-1795521040` | `47ed916` | 与 main 内容相同，改造期工作分支 |
-| `feat/3034-frontend-local-dev` | `a244bf1` | 改造前快照，落后 45 个 commit，只读参考 |
+| `main` | `7bb810c` | **默认分支 = 最新代码**，含协作者两条已合并 PR（首页/创作/钱包/Skill 广场 + 画布 P0 修复）；clone 用这条 |
+| `feat/3034-assets-redesign-1795521040` | `7bb810c` | 改造期工作分支，12/01 已快进到与 main 一致 |
+| `feat/3034-frontend-local-dev` | `a244bf1` | 改造前快照，只读参考 |
+| `fix/1130-canvas-p0-style` | `4c47288` | 画布 P0 修复分支，已并入 main |
+| `release/ops052-b460525` | `ecd7faa` | 协作者发布分支，**尚未并入 main**，动它之前先确认 |
 
-⚠️ **本地 `main` 分支 ≠ 远端 `main`**：本地 main 还停在旧基线 `65b62bb`，远端 main 是从当前工作分支推上去的 `47ed916`。**不要在本地 main 上开发，也不要 `git push --all`**（会把旧 main 覆盖远端）。开工前先 `git status --short` + `git branch -vv` 看清自己在哪。
+⚠️ **本地 `main` 分支 ≠ 远端 `main`**：本地 main 还停在旧基线 `65b62bb`，远端 main 已到 `7bb810c`。**不要在本地 main 上开发，也不要 `git push --all`**（会把旧 main 覆盖远端）。开工前先 `git status --short` + `git branch -vv` 看清自己在哪。
 
 `VERSION.md` 里写的 tag / remote（`tcroos/rainmind-vozeb`）是上游信息，**与本仓库不一致**，判断版本一律以 `git log` 为准。
 
@@ -33,8 +35,8 @@ VOZEB PRO 主应用：Next.js 16 App Router + React 19 + antd 6 + Tailwind 4 + z
 ### 3.1 依赖与代码
 
 ```bash
-git clone https://github.com/tcroos/RainMind_new.git
-cd RainMind_old
+git clone https://github.com/tcroos/RainMind-project.git
+cd RainMind-project
 pnpm install
 ```
 
@@ -66,6 +68,7 @@ pnpm dev        # 端口 3001，Turbopack
 - **提示词**：删分类筛选与分类字段，补编辑入口（PATCH），卡片去冗余信息。
 - **短剧 / 广场 / 画布**：去线条硬框、统一品牌橙；画布支持框选打组/解组、缩放手柄降敏、组名跟随缩放。
 - **视频计费**：`src/constant/credits.tsx` 中 `generationParameterMultiplier` 对 `videoBilling.mode === "fixed"` 直接返回 1，固定按次收费不再受全局清晰度/秒数倍率影响；实际每次收多少分由 admin「模型基础扣费」决定。
+- **协作者改动（12/01 合并进 main，PR #1 / #2）**：重做 `/create` 首屏与侧栏、公告栏；钱包概览/会员卡/结账页改造 + 积分不足弹窗；作品详情预览、瀑布流栅格、举报入口；新增 `/skills` Skill 广场并接入导航；创作对话失败卡片/等待骨架/结果悬停操作；侧栏支持拖拽调宽；共享层新增 `model-availability`（模型不可用用户语言）、`model-empty-state`、`canvas-layers`（画布 z-index 层级表）；画布 P0 修复（新节点不重叠、复制粘贴清理、剪贴板图片优先、Shift+1 缩放到全部、生成面板避让、底栏避让缩放控件与呼吸球、Agent 面板/右键菜单层级、工具条不出界）；antd reset.css 改 `layer(base)` 引入。
 
 ## 5. 还没做完 / 需要你决定的
 
