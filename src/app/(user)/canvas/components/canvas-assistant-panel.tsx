@@ -5,6 +5,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, Bot, Files, History, ImagePlus, Layer
 import { App, Button, Modal, Tooltip } from "antd";
 import { motion } from "motion/react";
 
+import { canvasZ } from "@/lib/canvas-layers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { nanoid } from "nanoid";
 import { confirmCreativeAgentRun, controlCreativeAgentRun, createCreativeAgentRun, getCreativeAgentRun, listCreativeAgentRuns, retryCreativeAgentTask } from "@/services/api/creative";
@@ -24,6 +25,7 @@ import { AgentChatComposer, AgentChatMessage } from "./canvas-agent-chat-ui";
 import { useCanvasAgentAttachments } from "./use-canvas-agent-attachments";
 import { useCanvasAgentMessageScroll } from "./use-canvas-agent-message-scroll";
 import { CANVAS_AGENT_PANEL_MOTION_MS } from "./canvas-agent-panel-motion";
+import { readCanvasAgentPanelPreference, recentCanvasAgentToggleIntent, resolveCanvasAgentPanelMount, shouldRememberCanvasAgentClose, writeCanvasAgentPanelPreference } from "./canvas-agent-panel-preference";
 import { reconcileCreativeGenerationPreferences } from "@/lib/creative-model-capabilities";
 import { clearCanvasAssistantRun, findCanvasAssistantRunSession, patchCanvasAssistantRun, setCanvasAssistantRun, type CanvasAssistantRunState, type CanvasAssistantRunStates } from "./canvas-assistant-run-state";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantMessage, type CanvasAssistantReference, type CanvasAssistantSession, type CanvasNodeData } from "../types";
@@ -33,6 +35,17 @@ import { CanvasAgentGenerationSettings } from "./canvas-agent-generation-setting
 import { CreativeRunQuoteConfirmation } from "@/components/agent/creative-run-quote-confirmation";
 
 const PANEL_MOTION_SECONDS = CANVAS_AGENT_PANEL_MOTION_MS / 1000;
+/**
+ * 浮层面板的位置：底边落在 Dock（含呼吸球）上沿之上。Dock 是 bottom-5 + h-14，顶在 76px，
+ * 呼吸球顶在约 72px，面板底边留到 92px，和球之间约 20px；顶边不进顶栏（80px）再留 12px。
+ */
+export const CANVAS_AGENT_FLOAT_BOTTOM = 92;
+export const CANVAS_AGENT_FLOAT_TOP_SAFE = 80 + 12;
+export const CANVAS_AGENT_FLOAT_MAX_HEIGHT = 680;
+export const canvasAgentFloatFrameStyle = {
+    bottom: CANVAS_AGENT_FLOAT_BOTTOM,
+    height: `min(${CANVAS_AGENT_FLOAT_MAX_HEIGHT}px, calc(100dvh - ${CANVAS_AGENT_FLOAT_TOP_SAFE + CANVAS_AGENT_FLOAT_BOTTOM}px))`,
+} as const;
 const DEFAULT_PANEL_WIDTH = 420;
 const MIN_PANEL_WIDTH = 360;
 const MAX_PANEL_WIDTH = 640;
@@ -88,6 +101,24 @@ export function CanvasAssistantPanel({
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const user = useUserStore((state) => state.user);
     const { skills, skillsLoading, models } = useCreativeAgentOptions("canvas");
+    /* 记住上次开/关：挂载时判断这次是种子带入、用户点开还是自动展开；自动展开且上次关着就立刻收起（不闪一下） */
+    const [mountDecision] = useState(() => resolveCanvasAgentPanelMount({ hasInitialPrompt: Boolean(initialPrompt?.trim()), preference: readCanvasAgentPanelPreference(user?.id), recentIntent: recentCanvasAgentToggleIntent() }));
+    const suppressed = !mountDecision.keepOpen;
+    const explicitCloseRef = useRef(false);
+    const userIdRef = useRef(user?.id);
+    userIdRef.current = user?.id;
+    useEffect(() => {
+        if (mountDecision.remember) writeCanvasAgentPanelPreference(mountDecision.remember, userIdRef.current);
+        if (suppressed) onCollapse();
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在挂载时执行一次
+    }, []);
+    const wasClosingRef = useRef(closing);
+    useEffect(() => {
+        if (closing && !wasClosingRef.current && shouldRememberCanvasAgentClose({ explicit: explicitCloseRef.current, recentIntent: recentCanvasAgentToggleIntent(), suppressed })) {
+            writeCanvasAgentPanelPreference("closed", userIdRef.current);
+        }
+        wasClosingRef.current = closing;
+    }, [closing, suppressed]);
     const [width, setWidth] = useState(DEFAULT_PANEL_WIDTH);
     const [view, setView] = useState<OnlineAgentTab>("chat");
     const [prompt, setPrompt] = useState("");
@@ -608,6 +639,7 @@ export function CanvasAssistantPanel({
     };
 
     const collapse = () => {
+        explicitCloseRef.current = true;
         onCollapse();
     };
 
@@ -827,15 +859,27 @@ export function CanvasAssistantPanel({
 
     return (
         <motion.div
-            className={floating ? "canvas-agent-panel-frame canvas-agent-popover fixed bottom-12 right-4 z-[60] flex w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-[18px] border backdrop-blur" : "canvas-agent-panel-frame flex shrink-0"}
+            className={floating ? "canvas-agent-panel-frame canvas-agent-popover fixed right-4 flex w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-[18px] border" : "canvas-agent-panel-frame flex shrink-0"}
+            data-canvas-agent-suppressed={suppressed ? "true" : undefined}
             /* 浮层从右下角的小球位置"长"出来：origin 对齐左下，起点小而低 */
             initial={floating ? { opacity: 0, y: 26, x: -12, scale: 0.42 } : false}
             animate={floating ? { opacity: closing ? 0 : 1, y: 0, x: 0, scale: 1 } : { width: closing ? 0 : width + 1, opacity: closing ? 0 : 1 }}
             transition={{ duration: resizing ? 0 : PANEL_MOTION_SECONDS, ease: [0.22, 1, 0.36, 1] }}
             style={
                 floating
-                    ? { height: "min(680px, calc(100dvh - 108px))", transformOrigin: "left bottom", pointerEvents: closing ? "none" : undefined, background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }
-                    : { overflow: "clip", pointerEvents: closing ? "none" : undefined }
+                    ? ({
+                          ...canvasAgentFloatFrameStyle,
+                          zIndex: canvasZ("agent"),
+                          transformOrigin: "left bottom",
+                          pointerEvents: closing || suppressed ? "none" : undefined,
+                          visibility: suppressed ? "hidden" : undefined,
+                          /* 不透明底：背后的彩色视频/图片不能透到建议文字下面（覆盖 .canvas-agent-popover 的半透明玻璃底） */
+                          "--canvas-agent-panel-bg": theme.node.panel,
+                          background: theme.node.panel,
+                          borderColor: theme.node.stroke,
+                          color: theme.node.text,
+                      } as React.CSSProperties)
+                    : { overflow: "clip", pointerEvents: closing || suppressed ? "none" : undefined, visibility: suppressed ? "hidden" : undefined }
             }
         >
             <motion.aside

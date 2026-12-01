@@ -4,9 +4,13 @@ import { Component, type ErrorInfo, type ReactNode, useLayoutEffect, useRef, use
 import { Globe2, ImageIcon, List, Music2, Settings2, Video } from "lucide-react";
 import { nanoid } from "nanoid";
 
+import { canvasZ } from "@/lib/canvas-layers";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { getNodeSpec } from "../constants";
+import { CanvasMenuPortal, canvasMenuViewport, placeCanvasMenu, stopCanvasMenuEventPropagation, type CanvasMenuPlacement } from "../components/canvas-floating-menu";
+// 副作用导入：页面一加载就开始记录用户对 Agent 呼吸球的点击，Agent 面板据此区分「用户点开」和「自动展开」
+import "../components/canvas-agent-panel-preference";
 import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type ConnectionHandle, type Position } from "../types";
 
 export type CanvasClipboard = {
@@ -117,52 +121,90 @@ export function CanvasRefreshShell() {
     );
 }
 
-export function NodeCreateMenu({ position, scale, onCreate, onClose, onUpload }: { position: Position; scale: number; onCreate: (type: CanvasCreatableNodeType) => void; onClose: () => void; onUpload: () => void }) {
-    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+/** 新建菜单按 300px 的原布局整体缩到 70%（不压窄宽度，避免文案被截断），挂到 body 后不再随画布缩放 */
+export const CANVAS_CREATE_MENU_SCALE = 0.7;
+const CANVAS_CREATE_MENU_WIDTH = 300;
+
+type CanvasTheme = (typeof canvasThemes)[keyof typeof canvasThemes];
+
+/**
+ * 锚在画布坐标上的浮动菜单：在世界层里放一个 0 尺寸锚点读出屏幕坐标，菜单本身 portal 到 body，
+ * 用 `--canvas-z-menu` 定层，位置夹在顶栏下沿与 Dock 上沿之间、左右夹视口（见 placeCanvasMenu）。
+ */
+function CanvasAnchoredCreateMenu({ position, theme, dataAttribute, children }: { position: Position; theme: CanvasTheme; dataAttribute: "data-canvas-node-create-menu" | "data-connection-create-menu"; children: ReactNode }) {
+    const anchorRef = useRef<HTMLSpanElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
+    const [placement, setPlacement] = useState<CanvasMenuPlacement | null>(null);
     useLayoutEffect(() => {
+        const anchor = anchorRef.current;
         const menu = menuRef.current;
-        const surface = menu?.closest<HTMLElement>("[data-canvas-surface]");
-        if (!menu || !surface) return;
-        const bounds = surface.getBoundingClientRect();
-        const viewportScale = Math.max(0.01, scale);
-        // 面板按原 300px 布局整体缩放到 70%，而不是把宽度压窄，避免文案被截断。
-        menu.style.width = "300px";
-        menu.style.maxWidth = "300px";
-        menu.style.maxHeight = `${bounds.height}px`;
-        menu.style.transformOrigin = "0 0";
-        const panelScale = 0.7 / viewportScale;
-        menu.style.transform = `translate(0px, 0px) scale(${panelScale})`;
-        const rect = menu.getBoundingClientRect();
-        const x = Math.max(bounds.left + 16, Math.min(rect.left, bounds.right - rect.width - 16)) - rect.left;
-        const y = Math.max(bounds.top + 16, Math.min(rect.top, bounds.bottom - rect.height - 16)) - rect.top;
-        menu.style.transform = `translate(${x / viewportScale}px, ${y / viewportScale}px) scale(${panelScale})`;
-    }, [position, scale]);
+        if (!anchor || !menu) return;
+        const update = () => {
+            const anchorRect = anchor.getBoundingClientRect();
+            const size = { width: CANVAS_CREATE_MENU_WIDTH * CANVAS_CREATE_MENU_SCALE, height: menu.scrollHeight * CANVAS_CREATE_MENU_SCALE };
+            setPlacement(placeCanvasMenu({ x: anchorRect.left, y: anchorRect.top }, size, canvasMenuViewport()));
+        };
+        update();
+        window.addEventListener("resize", update);
+        return () => window.removeEventListener("resize", update);
+    }, [position.x, position.y]);
 
     return (
-        <div
-            className="pointer-events-auto absolute z-[120] w-[300px] max-h-[70dvh] overflow-y-auto rounded-[18px] border p-3 shadow-2xl backdrop-blur"
-            data-canvas-node-create-menu
-            ref={menuRef}
-            style={{ left: position.x, top: position.y, background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
-            onMouseDown={(event) => event.stopPropagation()}
-            onPointerDown={(event) => event.stopPropagation()}
-        >
-            <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-sm font-medium" style={{ color: theme.node.muted }}>
-                    新建节点
-                </span>
-                <button
-                    type="button"
-                    className="grid size-7 place-items-center rounded-lg text-base opacity-55 transition hover:opacity-100"
-                    onClick={onClose}
-                    onMouseEnter={(event) => (event.currentTarget.style.background = theme.node.fill)}
-                    onMouseLeave={(event) => (event.currentTarget.style.background = "transparent")}
-                    aria-label="关闭"
+        <>
+            <span ref={anchorRef} aria-hidden="true" data-canvas-menu-anchor className="pointer-events-none absolute size-0" style={{ left: position.x, top: position.y }} />
+            <CanvasMenuPortal>
+                <div
+                    ref={menuRef}
+                    {...{ [dataAttribute]: "" }}
+                    data-canvas-floating-menu
+                    data-placement={placement?.flipped ? "top" : "bottom"}
+                    className="canvas-floating-menu pointer-events-auto fixed overflow-y-auto overscroll-contain rounded-[18px] border p-3 shadow-2xl"
+                    style={{
+                        left: placement?.x ?? 0,
+                        top: placement?.y ?? 0,
+                        visibility: placement ? undefined : "hidden",
+                        width: CANVAS_CREATE_MENU_WIDTH,
+                        maxHeight: placement ? placement.maxHeight / CANVAS_CREATE_MENU_SCALE : undefined,
+                        transform: `scale(${CANVAS_CREATE_MENU_SCALE})`,
+                        transformOrigin: "0 0",
+                        zIndex: canvasZ("menu"),
+                        background: theme.node.panel,
+                        borderColor: theme.node.stroke,
+                        color: theme.node.text,
+                    }}
+                    {...stopCanvasMenuEventPropagation}
                 >
-                    ×
-                </button>
-            </div>
+                    {children}
+                </div>
+            </CanvasMenuPortal>
+        </>
+    );
+}
+
+function CreateMenuHeader({ theme, title, onClose }: { theme: CanvasTheme; title: string; onClose: () => void }) {
+    return (
+        <div className="mb-2 flex items-center justify-between px-1">
+            <span className="text-sm font-medium" style={{ color: theme.node.muted }}>
+                {title}
+            </span>
+            <button
+                type="button"
+                className="grid size-7 place-items-center rounded-lg text-base opacity-55 transition hover:opacity-100"
+                onClick={onClose}
+                onMouseEnter={(event) => (event.currentTarget.style.background = theme.node.fill)}
+                onMouseLeave={(event) => (event.currentTarget.style.background = "transparent")}
+                aria-label="关闭"
+            >
+                ×
+            </button>
+        </div>
+    );
+}
+
+export function NodeCreateMenuOptions({ theme, onCreate, onClose, onUpload }: { theme: CanvasTheme; onCreate: (type: CanvasCreatableNodeType) => void; onClose: () => void; onUpload: () => void }) {
+    return (
+        <>
+            <CreateMenuHeader theme={theme} title="新建节点" onClose={onClose} />
             <div className="grid gap-1">
                 <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="上传" description="选择图片、视频或音频" onClick={onUpload} />
                 <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="图片" onClick={() => onCreate(CanvasNodeType.Image)} />
@@ -171,63 +213,24 @@ export function NodeCreateMenu({ position, scale, onCreate, onClose, onUpload }:
                 <ConnectionCreateOption theme={theme} icon={<Music2 className="size-5" />} title="音频" onClick={() => onCreate(CanvasNodeType.Audio)} />
                 <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景图" description="生成 2:1 环境全景" onClick={() => onCreate(CanvasNodeType.Panorama)} />
             </div>
-        </div>
+        </>
     );
 }
 
-export function ConnectionCreateMenu({ pending, scale, onCreate, onClose }: { pending: PendingConnectionCreate; scale: number; onCreate: (type: CanvasCreatableNodeType) => void; onClose: () => void }) {
+/** scale 仍保留在签名里（调用方未改），菜单挂到 body 后不再需要按画布缩放反算 */
+export function NodeCreateMenu({ position, onCreate, onClose, onUpload }: { position: Position; scale?: number; onCreate: (type: CanvasCreatableNodeType) => void; onClose: () => void; onUpload: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const menuRef = useRef<HTMLDivElement>(null);
-    const [placement, setPlacement] = useState({ anchorX: pending.position.x, anchorY: pending.position.y, offsetX: 0, offsetY: 0 });
-    const currentPlacement = placement.anchorX === pending.position.x && placement.anchorY === pending.position.y ? placement : { anchorX: pending.position.x, anchorY: pending.position.y, offsetX: 0, offsetY: 0 };
-    useLayoutEffect(() => {
-        const menu = menuRef.current;
-        const surface = menu?.closest<HTMLElement>("[data-canvas-surface]");
-        if (!menu || !surface) return;
-        const viewportScale = Math.max(0.01, scale);
-        const panelScale = 0.7 / viewportScale;
-        menu.style.width = "300px";
-        menu.style.maxWidth = "300px";
-        menu.style.transformOrigin = "0 0";
-        menu.style.transform = `scale(${panelScale})`;
-        const menuRect = menu.getBoundingClientRect();
-        const surfaceRect = surface.getBoundingClientRect();
-        const inset = 16;
-        const shiftX = menuRect.left < surfaceRect.left + inset ? surfaceRect.left + inset - menuRect.left : menuRect.right > surfaceRect.right - inset ? surfaceRect.right - inset - menuRect.right : 0;
-        const shiftY = menuRect.top < surfaceRect.top + inset ? surfaceRect.top + inset - menuRect.top : menuRect.bottom > surfaceRect.bottom - inset ? surfaceRect.bottom - inset - menuRect.bottom : 0;
-        if (!shiftX && !shiftY) return;
-        const renderedScale = menu.offsetWidth ? menuRect.width / menu.offsetWidth : 1;
-        setPlacement({
-            anchorX: pending.position.x,
-            anchorY: pending.position.y,
-            offsetX: currentPlacement.offsetX + shiftX / Math.max(renderedScale, 0.01),
-            offsetY: currentPlacement.offsetY + shiftY / Math.max(renderedScale, 0.01),
-        });
-    }, [currentPlacement.offsetX, currentPlacement.offsetY, pending.position.x, pending.position.y, scale]);
     return (
-        <div
-            ref={menuRef}
-            className="pointer-events-auto absolute z-[120] w-[300px] rounded-[18px] border p-3 shadow-2xl backdrop-blur"
-            data-connection-create-menu
-            style={{ left: pending.position.x + currentPlacement.offsetX, top: pending.position.y + currentPlacement.offsetY, background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
-            onMouseDown={(event) => event.stopPropagation()}
-            onPointerDown={(event) => event.stopPropagation()}
-        >
-            <div className="mb-2 flex items-center justify-between px-1">
-                <span className="text-sm font-medium" style={{ color: theme.node.muted }}>
-                    引用该节点生成
-                </span>
-                <button
-                    type="button"
-                    className="grid size-7 place-items-center rounded-lg text-base opacity-55 transition hover:opacity-100"
-                    onClick={onClose}
-                    onMouseEnter={(event) => (event.currentTarget.style.background = theme.node.fill)}
-                    onMouseLeave={(event) => (event.currentTarget.style.background = "transparent")}
-                    aria-label="关闭"
-                >
-                    ×
-                </button>
-            </div>
+        <CanvasAnchoredCreateMenu position={position} theme={theme} dataAttribute="data-canvas-node-create-menu">
+            <NodeCreateMenuOptions theme={theme} onCreate={onCreate} onClose={onClose} onUpload={onUpload} />
+        </CanvasAnchoredCreateMenu>
+    );
+}
+
+export function ConnectionCreateMenuOptions({ theme, onCreate, onClose }: { theme: CanvasTheme; onCreate: (type: CanvasCreatableNodeType) => void; onClose: () => void }) {
+    return (
+        <>
+            <CreateMenuHeader theme={theme} title="引用该节点生成" onClose={onClose} />
             <div className="grid gap-1">
                 <ConnectionCreateOption theme={theme} icon={<Video className="size-5" />} title="视频生成" onClick={() => onCreate(CanvasNodeType.Video)} />
                 <ConnectionCreateOption theme={theme} icon={<ImageIcon className="size-5" />} title="图片生成" onClick={() => onCreate(CanvasNodeType.Image)} />
@@ -236,7 +239,16 @@ export function ConnectionCreateMenu({ pending, scale, onCreate, onClose }: { pe
                 <ConnectionCreateOption theme={theme} icon={<Globe2 className="size-5" />} title="全景生成" description="生成 2:1 环境全景" onClick={() => onCreate(CanvasNodeType.Panorama)} />
                 <ConnectionCreateOption theme={theme} icon={<Settings2 className="size-5" />} title="配置节点" description="模型、尺寸、数量和输入顺序" onClick={() => onCreate(CanvasNodeType.Config)} />
             </div>
-        </div>
+        </>
+    );
+}
+
+export function ConnectionCreateMenu({ pending, onCreate, onClose }: { pending: PendingConnectionCreate; scale?: number; onCreate: (type: CanvasCreatableNodeType) => void; onClose: () => void }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    return (
+        <CanvasAnchoredCreateMenu position={pending.position} theme={theme} dataAttribute="data-connection-create-menu">
+            <ConnectionCreateMenuOptions theme={theme} onCreate={onCreate} onClose={onClose} />
+        </CanvasAnchoredCreateMenu>
     );
 }
 
@@ -254,7 +266,7 @@ export class CanvasConnectionMenuErrorBoundary extends Component<{ children: Rea
     render() {
         if (this.state.hasError) {
             return (
-                <div role="alert" className="pointer-events-auto absolute z-[120] rounded-lg border bg-white p-3 text-sm text-red-700 shadow-lg">
+                <div role="alert" className="pointer-events-auto absolute rounded-lg border bg-white p-3 text-sm text-red-700 shadow-lg" style={{ zIndex: canvasZ("menu") }}>
                     <span>连线菜单暂时不可用</span>
                     <button type="button" className="ml-3 underline" onClick={this.props.onClose}>
                         关闭
@@ -266,7 +278,7 @@ export class CanvasConnectionMenuErrorBoundary extends Component<{ children: Rea
     }
 }
 
-export function ConnectionCreateOption({ theme, icon, title, description, onClick }: { theme: (typeof canvasThemes)[keyof typeof canvasThemes]; icon: React.ReactNode; title: string; description?: string; onClick?: () => void }) {
+export function ConnectionCreateOption({ theme, icon, title, description, onClick }: { theme: CanvasTheme; icon: React.ReactNode; title: string; description?: string; onClick?: () => void }) {
     return (
         <button
             type="button"

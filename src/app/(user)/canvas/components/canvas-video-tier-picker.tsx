@@ -4,6 +4,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
+import { ModelEmptyState } from "@/components/model-empty-state";
+import { modelUnavailableMessage } from "@/lib/model-availability";
+
 export type VideoModelTier = "official" | "stable" | "value";
 export type VideoTierOption = { value: string; label: string };
 
@@ -20,7 +23,8 @@ export function CanvasVideoTierPicker({ value, options, themeText, activeBackgro
     const [open, setOpen] = useState(false);
     const [menuPosition, setMenuPosition] = useState<{ left: number; top: number } | null>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
-    const currentLabel = options.find((option) => option.value === value)?.label || options[0]?.label || "档位";
+    const isEmpty = options.length === 0;
+    const currentLabel = options.find((option) => option.value === value)?.label || options[0]?.label || (isEmpty ? "暂无可用档位" : "档位");
 
     useEffect(() => {
         if (!open) return;
@@ -64,8 +68,10 @@ export function CanvasVideoTierPicker({ value, options, themeText, activeBackgro
             <button
                 ref={triggerRef}
                 type="button"
-                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-3 text-sm font-medium"
-                style={{ color: themeText, background: open ? activeBackground : undefined }}
+                className="inline-flex h-8 max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 text-sm font-medium"
+                data-empty={isEmpty ? "true" : undefined}
+                title={isEmpty ? modelUnavailableMessage() : undefined}
+                style={{ color: isEmpty ? `var(--canvas-control-warning-text, ${themeText})` : themeText, background: open ? activeBackground : undefined }}
                 aria-label={`模型档位：${currentLabel}`}
                 aria-expanded={open}
                 onPointerDown={(event) => event.stopPropagation()}
@@ -75,8 +81,8 @@ export function CanvasVideoTierPicker({ value, options, themeText, activeBackgro
                     setOpen(next);
                 }}
             >
-                {currentLabel}
-                <ChevronDown className="size-3.5" aria-hidden />
+                <span className="min-w-0 truncate">{currentLabel}</span>
+                <ChevronDown className="size-3.5 shrink-0" aria-hidden />
             </button>
             {open && menuPosition && typeof document !== "undefined"
                 ? createPortal(
@@ -88,6 +94,7 @@ export function CanvasVideoTierPicker({ value, options, themeText, activeBackgro
                           style={{ position: "fixed", left: menuPosition.left, top: menuPosition.top, transform: "translateY(-100%)" }}
                           onPointerDown={(event) => event.stopPropagation()}
                       >
+                          {options.length === 0 ? <ModelEmptyState title="暂时没有可用的档位" /> : null}
                           {options.map((option) => (
                               <button
                                   key={option.value}

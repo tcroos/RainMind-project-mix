@@ -5,7 +5,6 @@ import { AppProviders } from "@/components/layout/app-providers";
 import { appStorageKey } from "@/lib/storage-keys";
 import { absoluteSiteUrl, browserIconHref, getPublicSiteSettings, siteMetadataBase } from "@/lib/server/site-metadata";
 import { buildWebsiteStructuredData, serializeStructuredData } from "@/lib/structured-data";
-import "antd/dist/reset.css";
 import "./globals.css";
 import React from "react";
 

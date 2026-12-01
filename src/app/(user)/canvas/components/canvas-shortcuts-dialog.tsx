@@ -18,6 +18,8 @@ export function CanvasShortcutsDialog({ open, onClose }: { open: boolean; onClos
                 <Shortcut keys={["缩放滑杆"]} value="精确调整缩放" theme={theme} />
                 <Shortcut keys={["Ctrl / Cmd", "拖动"]} value="框选多个节点" theme={theme} />
                 <Shortcut keys={["Shift / Ctrl / Cmd", "点击"]} value="追加选择节点" theme={theme} />
+                <Shortcut keys={["Shift", "1"]} value="缩放到全部内容" theme={theme} />
+                <Shortcut keys={["Shift", "0"]} value="缩放到 100%（也可点击缩放百分比）" theme={theme} />
                 <Shortcut keys={["Ctrl / Cmd", "A"]} value="全选节点" theme={theme} />
                 <Shortcut keys={["Ctrl / Cmd", "C / V"]} value="复制 / 粘贴节点，或粘贴剪切板文本/图片" theme={theme} />
                 <Shortcut keys={["Ctrl / Cmd", "Z"]} value="撤销" theme={theme} />

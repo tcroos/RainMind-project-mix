@@ -12,6 +12,7 @@ import { strictJsonObjectText } from "@/lib/server/structured-model-output";
 import { hasSystemAiCharge, readSystemAiBilling, systemAiBillingHeaders, systemAiIdempotencyKey } from "@/lib/server/system-ai-billing";
 import { rankTextPlanningCandidates } from "@/lib/server/text-planning-runtime";
 import { resolveTextProtocol } from "@/lib/server/text-protocol-resolver";
+import { logModelUnavailable, modelUnavailableMessage } from "@/lib/model-availability";
 
 type SourceImage = { dataUrl: string; mimeType: string; width: number; height: number };
 type VisionCall = { arguments: string; headers: Headers };
@@ -30,7 +31,10 @@ export async function decomposeCanvasImage(input: { origin: string; cookie: stri
     const [settings, source] = await Promise.all([getAuthSettings(), readSourceImage(input.source, input.origin, input.cookie)]);
     const model = settings.defaultModels.textModel;
     const candidates = resolveLogicalModelCandidates(settings, "text", model);
-    if (!model || !candidates.length) throw new CanvasImageDecompositionError("后台尚未配置可用的默认文本模型", 503);
+    if (!model || !candidates.length) {
+        logModelUnavailable("智能分层：后台尚未配置可用的默认文本模型");
+        throw new CanvasImageDecompositionError(modelUnavailableMessage("text"), 503);
+    }
 
     let latestError: unknown;
     for (const candidate of rankTextPlanningCandidates(candidates)) {
@@ -51,7 +55,10 @@ export async function decomposeCanvasImage(input: { origin: string; cookie: stri
 
 async function requestDecomposition(candidate: ResolvedLogicalModel, source: SourceImage, origin: string, cookie: string, userId: string, billingModel: string, idempotencyKey: string): Promise<VisionCall> {
     const protocol = resolveTextProtocol({ model: candidate.upstreamModel, apiFormat: candidate.channel.apiFormat, advancedConfig: candidate.channel.advancedConfig, throughSystemProxy: true });
-    if (protocol.kind === "custom" || protocol.kind === "claude") throw new CanvasImageDecompositionError("当前默认文本模型协议不支持图片理解，请在后台配置支持视觉输入的文本模型", 503);
+    if (protocol.kind === "custom" || protocol.kind === "claude") {
+        logModelUnavailable(`智能分层：默认文本模型协议 ${protocol.kind} 不支持图片理解，请在后台配置支持视觉输入的文本模型`);
+        throw new CanvasImageDecompositionError("当前模型暂不支持识别图片，请稍后再试或联系管理员", 503);
+    }
     const instruction = canvasImageDecompositionInstruction(source.width, source.height);
     const prompt = `请分析这张 ${source.width}x${source.height} 图片，先判断电商或普通主体策略，再按要求完成分层。JSON Schema：${JSON.stringify(canvasImageDecompositionTool.parameters)}`;
     const body = visionRequestBody(protocol.kind, candidate.upstreamModel, instruction, prompt, source);

@@ -54,6 +54,9 @@ export function useCanvasPageState() {
     const flushProjectSave = useCanvasStore((state) => state.flushProjectSave);
     const projectSaveState = useCanvasStore((state) => state.saveStateByProject[projectId]);
     const retryProjectSave = useCanvasStore((state) => state.retryProjectSave);
+    const restoreProjectDraft = useCanvasStore((state) => state.restoreProjectDraft);
+    /* 「载入最新版本 / 恢复本地草稿」整体替换项目后自增，持久化 effect 据此重新灌入节点等本地状态 */
+    const projectRevision = useCanvasStore((state) => state.projectRevisionById[projectId] || 0);
     const renameProject = useCanvasStore((state) => state.renameProject);
     const deleteProjects = useCanvasStore((state) => state.deleteProjects);
     const currentProject = useCanvasStore((state) => state.projects.find((project) => project.id === projectId));
@@ -160,6 +163,8 @@ export function useCanvasPageState() {
         flushProjectSave,
         projectSaveState,
         retryProjectSave,
+        restoreProjectDraft,
+        projectRevision,
         renameProject,
         deleteProjects,
         currentProject,

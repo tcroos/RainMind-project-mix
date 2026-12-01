@@ -3,6 +3,8 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronRight } from "lucide-react";
 import { modelOptionLabel, modelUserNote, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { MODEL_EMPTY_TRIGGER_LABEL, ModelEmptyState } from "@/components/model-empty-state";
+import { modelUnavailableMessage } from "@/lib/model-availability";
 import { videoModelFamily } from "@/lib/video-model-family";
 type Props = {
     config: AiConfig;
@@ -88,7 +90,8 @@ export function CanvasVideoGroupedModelPicker({ config, value, models, reference
     const groups = useMemo(() => groupVideoModels(config, models, referenceModels), [config, models, referenceModels]);
     const currentGroup = groups.find((group) => group.models.includes(value)) || groups[0];
     const activeGroup = groups.find((group) => group.key === activeKey) || currentGroup;
-    const currentLabel = value ? modelOptionLabel(config, value) : "选择模型";
+    const isEmpty = !value && groups.length === 0;
+    const currentLabel = value ? modelOptionLabel(config, value) : isEmpty ? MODEL_EMPTY_TRIGGER_LABEL : "选择模型";
     useEffect(() => {
         if (!open) {
             setPosition(null);
@@ -137,15 +140,17 @@ export function CanvasVideoGroupedModelPicker({ config, value, models, reference
         setNotePopup({ text, left, top });
     };
     return (
-        <div className="relative shrink-0">
+        <div className="relative min-w-0 max-w-full shrink-0">
             <button
                 ref={triggerRef}
                 type="button"
                 role="combobox"
-                aria-label={value ? `模型：${currentLabel}` : "选择模型"}
+                aria-label={value ? `模型：${currentLabel}` : isEmpty ? `${MODEL_EMPTY_TRIGGER_LABEL}，${modelUnavailableMessage()}` : "选择模型"}
                 aria-expanded={open}
-                className="canvas-composer-model-picker inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-3 text-sm font-medium"
-                style={{ color: themeText, background: open ? activeBackground : undefined }}
+                data-empty={isEmpty ? "true" : undefined}
+                title={isEmpty ? modelUnavailableMessage() : undefined}
+                className="canvas-composer-model-picker inline-flex h-8 min-w-0 max-w-full shrink-0 items-center gap-1 rounded-lg px-3 text-sm font-medium"
+                style={{ color: isEmpty ? `var(--canvas-control-warning-text, ${themeText})` : themeText, background: open ? activeBackground : undefined }}
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={() => {
                     const next = !open;
@@ -153,7 +158,7 @@ export function CanvasVideoGroupedModelPicker({ config, value, models, reference
                     setOpen(next);
                 }}
             >
-                <span className="canvas-model-picker-text max-w-[12rem] truncate">{currentLabel}</span>
+                <span className="canvas-model-picker-text min-w-0 max-w-[12rem] truncate">{currentLabel}</span>
                 <ChevronDown className="canvas-select-chevron size-3.5 shrink-0" aria-hidden />
             </button>
             {open && position && typeof document !== "undefined"
@@ -163,9 +168,10 @@ export function CanvasVideoGroupedModelPicker({ config, value, models, reference
                           role="dialog"
                           aria-label="选择视频模型"
                           className="z-[1200] overflow-hidden rounded-xl border shadow-xl"
-                          style={{ position: "fixed", left: position.left, top: position.top, transform: "translateY(-100%)", width: 400, height: 372, fontSize: 13, lineHeight: "21px", background: panelBackground || "var(--popover)", borderColor: borderColor || "var(--border)", color: themeText }}
+                          style={{ position: "fixed", left: position.left, top: position.top, transform: "translateY(-100%)", width: groups.length ? 400 : "auto", height: groups.length ? 372 : "auto", fontSize: 13, lineHeight: "21px", background: panelBackground || "var(--popover)", borderColor: borderColor || "var(--border)", color: themeText }}
                           onPointerDown={(event) => event.stopPropagation()}
                       >
+                          {groups.length === 0 ? <ModelEmptyState /> : (
                           <div className="flex h-full">
                               <div className="w-[11rem] shrink-0 border-r border-border/60 p-1.5">
                                   <div className="px-2 pb-1 pt-1 text-[11px] font-normal opacity-60">模型系列</div>
@@ -220,6 +226,7 @@ export function CanvasVideoGroupedModelPicker({ config, value, models, reference
                                   </div>
                               </div>
                           </div>
+                          )}
                       </div>,
                       document.body,
                   )

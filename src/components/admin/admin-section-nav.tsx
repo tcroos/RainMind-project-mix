@@ -151,7 +151,7 @@ export function AdminSectionNav({
                             <div key={group.title} className="admin-section-nav-group block min-w-0">
                                 <button
                                     type="button"
-                                    className="admin-section-nav-group-title relative flex w-full items-center rounded-md px-2 pb-1.5 pr-7 text-left text-[10px] font-semibold text-zinc-400 transition hover:text-zinc-700 dark:text-zinc-600 dark:hover:text-zinc-300"
+                                    className="admin-section-nav-group-title relative flex w-full items-center rounded-md px-2 pb-1.5 pr-7 text-left text-xs font-semibold text-zinc-500 transition hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
                                     aria-expanded={!collapsed}
                                     aria-controls={`admin-section-group-${group.title}`}
                                     onClick={() => setCollapsedGroups((current) => ({ ...current, [group.title]: !current[group.title] }))}

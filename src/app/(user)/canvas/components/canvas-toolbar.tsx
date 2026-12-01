@@ -1,12 +1,28 @@
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, Segmented, Switch } from "antd";
-import { CircleDot, Download, Eraser, FolderOpen, Globe2, Grid2x2, Hand, Image as ImageIcon, Info, Keyboard, Moon, MousePointer2, Music2, Palette, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video, Workflow } from "lucide-react";
+import { CircleDot, Download, Ellipsis, Eraser, FolderOpen, Globe2, Grid2x2, Hand, Image as ImageIcon, Info, Keyboard, Moon, MousePointer2, Music2, Palette, Redo2, Settings2, Square, Sun, Trash2, Type, Undo2, Upload, Video, Workflow } from "lucide-react";
 
 import { canvasThemes, type CanvasBackgroundMode, type CanvasColorTheme, type CanvasTheme } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
+import { CANVAS_DOCK_ITEMS, CANVAS_TOUCH_LAYOUT_QUERY, planCanvasBottomBar, type CanvasBottomBarPlan, type CanvasDockItemId } from "../utils/canvas-dock-layout";
 import type { CanvasInteractionMode } from "./canvas-surface";
+
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+type DockAction = {
+    label: string;
+    icon: ReactNode;
+    onClick?: (event: ReactMouseEvent<HTMLElement>) => void;
+    disabled?: boolean;
+    danger?: boolean;
+    active?: boolean;
+};
+
+function sameLayout(a: CanvasBottomBarPlan, b: CanvasBottomBarPlan) {
+    return a.left === b.left && a.maxWidth === b.maxWidth && a.visible.join() === b.visible.join();
+}
 
 export function CanvasToolbar({
     selectedCount,
@@ -66,151 +82,270 @@ export function CanvasToolbar({
     onOpenShortcuts?: () => void;
 }) {
     const wrapRef = useRef<HTMLDivElement>(null);
+    const rowRef = useRef<HTMLDivElement>(null);
+    const orbRef = useRef<HTMLSpanElement>(null);
     const colorTheme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const theme = canvasThemes[colorTheme];
     const [hovered, setHovered] = useState<string | null>(null);
     const [tipX, setTipX] = useState(0);
     const [appearanceOpen, setAppearanceOpen] = useState(false);
+    const [moreOpen, setMoreOpen] = useState(false);
     const [panelX, setPanelX] = useState(0);
+    const [moreX, setMoreX] = useState(0);
+    const [touch, setTouch] = useState(false);
+    const [layout, setLayout] = useState<CanvasBottomBarPlan | null>(null);
+    const [fade, setFade] = useState({ start: false, end: false });
+    const hasOrb = Boolean(onToggleAgent);
     const dockStyle = { background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item, boxShadow: colorTheme === "dark" ? "0 10px 30px rgba(0,0,0,.24)" : "0 10px 28px rgba(15,23,42,.08)" };
     const hoverStyle = { background: theme.toolbar.itemHover, color: theme.toolbar.activeText };
     const activeStyle = { background: theme.toolbar.activeBg, color: theme.toolbar.activeText };
     const tip = hovered ? toolLabel(hovered) : "";
+    const modeId = interactionMode === "pan" ? "tool-pan-mode" : "tool-select-mode";
+    const hasSelection = selectedCount > 0;
+    const hasMedia = selectedMediaCount > 0;
+
+    // 触屏布局和 global-canvas-responsive.css 用同一条媒体查询
+    useEffect(() => {
+        if (typeof window === "undefined" || !window.matchMedia) return;
+        const query = window.matchMedia(CANVAS_TOUCH_LAYOUT_QUERY);
+        const sync = () => setTouch(query.matches);
+        sync();
+        query.addEventListener("change", sync);
+        return () => query.removeEventListener("change", sync);
+    }, []);
+
+    // 量车道：容器宽、缩放控件右缘、呼吸球左缘；任一变化都重算 Dock 的位置和收纳
+    useIsomorphicLayoutEffect(() => {
+        const row = rowRef.current;
+        if (!row) return;
+        const container = row.closest<HTMLElement>("[data-canvas-toolbar]")?.parentElement || null;
+        const zoom = container ? Array.from(container.children).find((child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains("canvas-zoom-controls")) || null : null;
+        const recompute = () => {
+            const rowBox = row.getBoundingClientRect();
+            if (!rowBox.width) return;
+            let zoomRight: number | null = null;
+            const zoomBox = zoom?.getBoundingClientRect();
+            // 只有和 Dock 同一行时缩放控件才挤占车道（移动端它在上面一行）
+            if (zoomBox && zoomBox.width && zoomBox.bottom > rowBox.top + 4 && zoomBox.top < rowBox.bottom - 4) zoomRight = zoomBox.right - rowBox.left;
+            const orbBox = orbRef.current?.getBoundingClientRect();
+            const orbLeft = orbBox && orbBox.width ? orbBox.left - rowBox.left : null;
+            const next = planCanvasBottomBar({ containerWidth: rowBox.width, touch, zoomRight, orbLeft, hasOrb });
+            setLayout((current) => (current && sameLayout(current, next) ? current : next));
+        };
+        recompute();
+        if (typeof ResizeObserver === "undefined") {
+            window.addEventListener("resize", recompute);
+            return () => window.removeEventListener("resize", recompute);
+        }
+        const observer = new ResizeObserver(recompute);
+        observer.observe(row);
+        if (zoom) observer.observe(zoom);
+        if (orbRef.current) observer.observe(orbRef.current);
+        window.addEventListener("resize", recompute);
+        return () => {
+            observer.disconnect();
+            window.removeEventListener("resize", recompute);
+        };
+    }, [touch, hasOrb]);
+
+    // 实在挤不下还要横向滚动时（极窄屏兜底），两端按滚动位置加渐隐
+    useIsomorphicLayoutEffect(() => {
+        const dock = wrapRef.current;
+        if (!dock) return;
+        const sync = () => {
+            const overflow = dock.scrollWidth - dock.clientWidth > 1;
+            const start = overflow && dock.scrollLeft > 1;
+            const end = overflow && dock.scrollLeft + dock.clientWidth < dock.scrollWidth - 1;
+            setFade((current) => (current.start === start && current.end === end ? current : { start, end }));
+        };
+        sync();
+        dock.addEventListener("scroll", sync, { passive: true });
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
+        observer?.observe(dock);
+        return () => {
+            dock.removeEventListener("scroll", sync);
+            observer?.disconnect();
+        };
+    }, [layout]);
 
     useEffect(() => {
-        if (!appearanceOpen) return;
+        if (!appearanceOpen && !moreOpen) return;
         const closeOnOutside = (event: PointerEvent) => {
             const target = event.target;
-            if (target instanceof Element && (target.closest(".canvas-appearance-panel") || target.closest(".canvas-toolbar-dock"))) return;
+            if (target instanceof Element && (target.closest(".canvas-appearance-panel") || target.closest(".canvas-dock-more-panel") || target.closest(".canvas-toolbar-dock"))) return;
             setAppearanceOpen(false);
+            setMoreOpen(false);
         };
         window.addEventListener("pointerdown", closeOnOutside);
         return () => window.removeEventListener("pointerdown", closeOnOutside);
-    }, [appearanceOpen]);
+    }, [appearanceOpen, moreOpen]);
+
+    const visible = new Set<CanvasDockItemId>(layout ? layout.visible : CANVAS_DOCK_ITEMS.map((item) => item.id));
+    const overflow = layout ? layout.overflow : [];
+    const shared = { hovered, hoverStyle, activeStyle, wrapRef, onTipX: setTipX, onHover: setHovered };
+
+    const openAppearance = (anchor: HTMLElement) => {
+        setPanelX(getTipX(wrapRef.current, anchor));
+        setMoreOpen(false);
+        setAppearanceOpen((value) => !value);
+    };
+
+    const actions: Record<Exclude<CanvasDockItemId, "tool-mode" | "tool-download">, DockAction> = {
+        "tool-undo": { label: "撤销", icon: <Undo2 className="size-4.5" />, disabled: !canUndo, onClick: onUndo },
+        "tool-redo": { label: "重做", icon: <Redo2 className="size-4.5" />, disabled: !canRedo, onClick: onRedo },
+        "tool-style": { label: "画布外观", icon: <Palette className="size-4.5" />, active: appearanceOpen, onClick: (event) => openAppearance(event.currentTarget) },
+        "tool-video": { label: "视频", icon: <Video className="size-4.5" />, onClick: onAddVideo },
+        "tool-image": { label: "图片", icon: <ImageIcon className="size-4.5" />, onClick: onAddImage },
+        "tool-text": { label: "文字", icon: <Type className="size-4.5" />, onClick: onAddText },
+        "tool-audio": { label: "音频", icon: <Music2 className="size-4.5" />, onClick: onAddAudio },
+        "tool-panorama": { label: "全景图", icon: <Globe2 className="size-4.5" />, onClick: onAddPanorama },
+        "tool-upload": { label: "上传素材", icon: <Upload className="size-4.5" />, onClick: onUpload },
+        "tool-assets": { label: "资产", icon: <FolderOpen className="size-4.5" />, onClick: onOpenAssets },
+        "tool-auto-layout": { label: "一键整理画布", icon: <Workflow className="size-4.5" />, onClick: onAutoLayout },
+        "tool-delete": { label: hasSelection ? "删除选中" : "删除选中（先选择节点）", icon: <Trash2 className="size-4.5" />, disabled: !hasSelection, danger: true, onClick: onDelete },
+        "tool-shortcuts": { label: "快捷键", icon: <Keyboard className="size-4.5" />, disabled: !onOpenShortcuts, onClick: onOpenShortcuts },
+        "tool-clear": { label: "清空画布", icon: <Eraser className="size-4.5" />, danger: true, onClick: onClear },
+    };
+
+    const dockChildren: ReactNode[] = [];
+    let lastGroup: number | null = null;
+    for (const item of CANVAS_DOCK_ITEMS) {
+        if (!visible.has(item.id)) continue;
+        if (!touch && lastGroup !== null && item.group !== lastGroup) dockChildren.push(<Divider key={`divider-${item.id}`} theme={theme} />);
+        lastGroup = item.group;
+        if (item.id === "tool-mode") {
+            dockChildren.push(
+                <ToolbarButton key={item.id} id={modeId} label={interactionMode === "pan" ? "切换到框选模式" : "切换到小手模式"} primary {...shared} onClick={() => onInteractionModeChange(interactionMode === "pan" ? "select" : "pan")}>
+                    {interactionMode === "pan" ? <Hand className="size-4.5" /> : <MousePointer2 className="size-4.5" />}
+                </ToolbarButton>,
+            );
+            continue;
+        }
+        if (item.id === "tool-download") {
+            const downloadLabel = hasMedia ? `批量下载 ${selectedMediaCount} 个图片或视频` : "下载所选素材（先选择图片或视频）";
+            dockChildren.push(
+                <Button
+                    key={item.id}
+                    type="text"
+                    data-canvas-batch-download
+                    data-canvas-batch-download-count={selectedMediaCount}
+                    aria-label={downloadLabel}
+                    title={downloadLabel}
+                    disabled={!hasMedia}
+                    className="canvas-toolbar-batch-download !flex !h-8 !w-[52px] !min-w-[52px] !items-center !justify-center !gap-1 !rounded-md !px-1.5 !text-xs !font-medium"
+                    style={hasMedia ? { background: theme.node.action, borderColor: theme.node.action, color: theme.node.actionText } : { color: theme.toolbar.item, opacity: 0.35 }}
+                    icon={<Download className="size-4" />}
+                    loading={selectedMediaDownloadPending}
+                    onClick={onDownloadSelectedMedia}
+                >
+                    {hasMedia ? <span aria-hidden="true">{formatBatchDownloadCount(selectedMediaCount)}</span> : null}
+                </Button>,
+            );
+            continue;
+        }
+        const action = actions[item.id];
+        dockChildren.push(
+            <ToolbarButton key={item.id} id={item.id} label={action.label} active={action.active} disabled={action.disabled} danger={action.danger} {...shared} onClick={action.onClick}>
+                {action.icon}
+            </ToolbarButton>,
+        );
+    }
+    if (overflow.length) {
+        if (!touch) dockChildren.push(<Divider key="divider-more" theme={theme} />);
+        dockChildren.push(
+            <ToolbarButton
+                key="tool-more"
+                id="tool-more"
+                label="更多工具"
+                active={moreOpen}
+                {...shared}
+                onClick={(event) => {
+                    // 菜单 188px 宽，按钮靠边时把菜单夹回容器内
+                    const rowWidth = rowRef.current?.getBoundingClientRect().width || 0;
+                    const x = getTipX(wrapRef.current, event.currentTarget);
+                    setMoreX(rowWidth ? Math.min(Math.max(x, 94 + 12), rowWidth - 94 - 12) : x);
+                    setAppearanceOpen(false);
+                    setMoreOpen((value) => !value);
+                }}
+            >
+                <Ellipsis className="size-4.5" />
+            </ToolbarButton>,
+        );
+    }
+
+    const dockPosition: CSSProperties = layout ? { left: layout.left, maxWidth: layout.maxWidth } : { left: "50%", transform: "translateX(-50%)", maxWidth: "calc(100% - 24px)" };
 
     return (
-        <div data-canvas-toolbar className="canvas-toolbar-dock-wrap pointer-events-none absolute bottom-5 left-0 right-0 z-[51] flex justify-center">
-            {tip ? <DockTip label={tip} x={tipX} theme={theme} /> : null}
-            <div ref={wrapRef} className={`canvas-toolbar-dock thin-scrollbar pointer-events-auto flex h-[58px] max-w-full items-center gap-1.5 overflow-x-auto rounded-[22px] border px-2.5 backdrop-blur [&>*]:shrink-0`} style={dockStyle}>
-                <ToolbarButton
-                    id={interactionMode === "pan" ? "tool-pan-mode" : "tool-select-mode"}
-                    label={interactionMode === "pan" ? "切换到框选模式" : "切换到小手模式"}
-                    primary
-                    hovered={hovered}
-                    activeStyle={activeStyle}
-                    hoverStyle={hoverStyle}
-                    wrapRef={wrapRef}
-                    onTipX={setTipX}
-                    onHover={setHovered}
-                    onClick={() => onInteractionModeChange(interactionMode === "pan" ? "select" : "pan")}
+        <div data-canvas-toolbar data-dock-layout={touch ? "touch" : "desktop"} data-dock-collapsed={overflow.length ? "true" : "false"} className="canvas-toolbar-dock-wrap pointer-events-none absolute bottom-5 left-0 right-0 z-[51]">
+            <div ref={rowRef} className="canvas-toolbar-dock-row relative h-[62px] w-full">
+                {tip ? <DockTip label={tip} x={tipX} theme={theme} /> : null}
+                <div
+                    ref={wrapRef}
+                    data-fade-start={fade.start ? "true" : "false"}
+                    data-fade-end={fade.end ? "true" : "false"}
+                    className={`canvas-toolbar-dock thin-scrollbar pointer-events-auto absolute top-[3px] flex h-[58px] items-center gap-1.5 overflow-x-auto rounded-[22px] border px-2.5 backdrop-blur [&>*]:shrink-0`}
+                    style={{ ...dockStyle, ...dockPosition }}
                 >
-                    {interactionMode === "pan" ? <Hand className="size-4.5" /> : <MousePointer2 className="size-4.5" />}
-                </ToolbarButton>
-                <ToolbarButton id="tool-undo" label="撤销" disabled={!canUndo} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onUndo}>
-                    <Undo2 className="size-4.5" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-redo" label="重做" disabled={!canRedo} hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onRedo}>
-                    <Redo2 className="size-4.5" />
-                </ToolbarButton>
-                <Divider theme={theme} />
-                <ToolbarButton
-                    id="tool-style"
-                    label="画布外观"
-                    active={appearanceOpen}
-                    hovered={hovered}
-                    activeStyle={activeStyle}
-                    hoverStyle={hoverStyle}
-                    wrapRef={wrapRef}
-                    onTipX={setTipX}
-                    onHover={setHovered}
-                    onClick={(event) => {
-                        setPanelX(getTipX(wrapRef.current, event.currentTarget));
-                        setAppearanceOpen((value) => !value);
-                    }}
-                >
-                    <Palette className="size-4.5" />
-                </ToolbarButton>
-                <Divider theme={theme} />
-                <ToolbarButton id="tool-video" label="视频" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddVideo}>
-                    <Video className="size-4.5" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-image" label="图片" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddImage}>
-                    <ImageIcon className="size-4.5" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-text" label="文字" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddText}>
-                    <Type className="size-4.5" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-audio" label="音频" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddAudio}>
-                    <Music2 className="size-4.5" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-panorama" label="全景图" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAddPanorama}>
-                    <Globe2 className="size-4.5" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-upload" label="上传素材" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onUpload}>
-                    <Upload className="size-4.5" />
-                </ToolbarButton>
-                <Divider theme={theme} />
-                <ToolbarButton id="tool-assets" label="资产" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onOpenAssets}>
-                    <FolderOpen className="size-4.5" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-auto-layout" label="一键整理画布" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onAutoLayout}>
-                    <Workflow className="size-4.5" />
-                </ToolbarButton>
-                {selectedMediaCount > 1 ? (
-                    <>
-                        <Divider theme={theme} />
-                        <Button
-                            data-canvas-batch-download
-                            data-canvas-batch-download-count={selectedMediaCount}
-                            aria-label={`批量下载 ${selectedMediaCount} 个图片或视频`}
-                            title={`批量下载 ${selectedMediaCount} 个图片或视频`}
-                            className="canvas-toolbar-batch-download !flex !h-8 !min-w-[52px] !items-center !justify-center !gap-1 !rounded-md !px-2 !text-xs !font-medium"
-                            style={{ background: theme.node.action, borderColor: theme.node.action, color: theme.node.actionText }}
-                            icon={<Download className="size-4" />}
-                            loading={selectedMediaDownloadPending}
-                            onClick={onDownloadSelectedMedia}
-                        >
-                            <span aria-hidden="true">{formatBatchDownloadCount(selectedMediaCount)}</span>
-                        </Button>
-                    </>
+                    {dockChildren}
+                </div>
+                {/* Agent 呼吸球：钉在右下角（和左下的缩放控件对称），Dock 在两者之间的车道里居中 */}
+                {onToggleAgent ? (
+                    <span ref={orbRef} className="canvas-toolbar-orb pointer-events-auto absolute right-5 top-0 inline-flex shrink-0 transition-transform duration-300 hover:scale-105">
+                        <span className="canvas-agent-orb-shell">
+                            <button
+                                type="button"
+                                data-open={agentOpen ? "true" : "false"}
+                                className="canvas-agent-orb focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-500)]/50"
+                                onClick={onToggleAgent}
+                                aria-label={agentOpen ? "关闭 Agent 对话" : "打开 Agent 对话"}
+                                aria-expanded={agentOpen}
+                                title="Agent 画布助手"
+                            >
+                                <span aria-hidden="true" />
+                                <span aria-hidden="true" />
+                                <span aria-hidden="true" />
+                            </button>
+                        </span>
+                    </span>
                 ) : null}
-                {selectedCount ? (
-                    <>
-                        <Divider theme={theme} />
-                        <ToolbarButton id="tool-delete" label="删除选中" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onDelete} danger>
-                            <Trash2 className="size-4.5" />
-                        </ToolbarButton>
-                    </>
-                ) : null}
-                <Divider theme={theme} />
-                <ToolbarButton id="tool-shortcuts" label="快捷键" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onOpenShortcuts}>
-                    <Keyboard className="size-4.5" />
-                </ToolbarButton>
-                <ToolbarButton id="tool-clear" label="清空画布" hovered={hovered} hoverStyle={hoverStyle} wrapRef={wrapRef} onTipX={setTipX} onHover={setHovered} onClick={onClear} danger>
-                    <Eraser className="size-4.5" />
-                </ToolbarButton>
             </div>
 
-            {/* Agent 呼吸球：与功能栏拉开半个球距，外层负责 hover 缩放，内层负责呼吸动画 */}
-            {onToggleAgent ? (
-                <span className="pointer-events-auto ml-3.5 inline-flex shrink-0 transition-transform duration-300 hover:scale-105">
-                    <span className="canvas-agent-orb-shell">
-                        <button
-                            type="button"
-                            data-open={agentOpen ? "true" : "false"}
-                            className="canvas-agent-orb focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-500)]/50"
-                            onClick={onToggleAgent}
-                            aria-label={agentOpen ? "关闭 Agent 对话" : "打开 Agent 对话"}
-                            aria-expanded={agentOpen}
-                            title="Agent 画布助手"
-                        >
-                            <span aria-hidden="true" />
-                            <span aria-hidden="true" />
-                            <span aria-hidden="true" />
-                        </button>
-                    </span>
-                </span>
+            {moreOpen && overflow.length ? (
+                <div
+                    role="menu"
+                    aria-label="更多工具"
+                    className="canvas-dock-more-panel pointer-events-auto absolute bottom-[72px] z-30 w-[188px] -translate-x-1/2 rounded-xl border p-1.5 shadow-xl backdrop-blur"
+                    style={{ left: moreX || "50%", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+                >
+                    {overflow.map((id) => {
+                        if (id === "tool-mode" || id === "tool-download") return null;
+                        const action = actions[id];
+                        return (
+                            <button
+                                key={id}
+                                type="button"
+                                role="menuitem"
+                                disabled={action.disabled}
+                                className="canvas-dock-more-item flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition disabled:cursor-not-allowed disabled:opacity-40"
+                                style={{ color: action.danger ? theme.node.danger : theme.toolbar.item }}
+                                onClick={(event) => {
+                                    if (id === "tool-style") {
+                                        setPanelX(moreX);
+                                        setMoreOpen(false);
+                                        setAppearanceOpen(true);
+                                        return;
+                                    }
+                                    setMoreOpen(false);
+                                    action.onClick?.(event);
+                                }}
+                            >
+                                <span className="inline-flex size-4.5 items-center justify-center [&>svg]:size-4">{action.icon}</span>
+                                <span className="truncate">{action.label}</span>
+                            </button>
+                        );
+                    })}
+                </div>
             ) : null}
 
             {appearanceOpen ? (
@@ -308,7 +443,7 @@ function ToolbarButton({
           ? activeStyle
           : hovered === id && !disabled
             ? hoverStyle
-            : { color: danger ? "#f87171" : theme.toolbar.item, opacity: disabled ? 0.35 : 1 };
+            : { color: danger ? theme.node.danger : theme.toolbar.item, opacity: disabled ? 0.35 : 1 };
 
     return (
         <Button
@@ -375,6 +510,8 @@ function toolLabel(id: string) {
     if (id === "tool-auto-layout") return "一键整理画布";
     if (id === "tool-style") return "画布外观";
     if (id === "tool-delete") return "删除选中";
+    if (id === "tool-shortcuts") return "快捷键";
+    if (id === "tool-more") return "更多工具";
     if (id === "tool-clear") return "清空画布";
     return "";
 }

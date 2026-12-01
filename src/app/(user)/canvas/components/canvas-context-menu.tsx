@@ -4,9 +4,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Plus, Trash2 } from "lucide-react";
 
+import { canvasZ } from "@/lib/canvas-layers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ContextMenuState } from "../types";
+import { CanvasMenuPortal, canvasMenuViewport, placeCanvasMenu } from "./canvas-floating-menu";
 
 export function CanvasNodeContextMenu({ menu, onClose, onDuplicate, onDelete }: { menu: ContextMenuState; onClose: () => void; onDuplicate: () => void; onDelete: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -16,7 +18,8 @@ export function CanvasNodeContextMenu({ menu, onClose, onDuplicate, onDelete }: 
     useLayoutEffect(() => {
         const element = menuRef.current;
         if (!element) return;
-        const update = () => setPosition(clampCanvasContextMenuPosition({ x: menu.x, y: menu.y }, { width: element.offsetWidth, height: element.offsetHeight }, { width: window.innerWidth, height: window.innerHeight }));
+        // 夹在顶栏下沿与 Dock 上沿之间，下方放不下时向上展开
+        const update = () => setPosition(placeCanvasMenu({ x: menu.x, y: menu.y }, { width: element.offsetWidth, height: element.offsetHeight }, canvasMenuViewport()));
         update();
         window.addEventListener("resize", update);
         return () => window.removeEventListener("resize", update);
@@ -33,16 +36,20 @@ export function CanvasNodeContextMenu({ menu, onClose, onDuplicate, onDelete }: 
     }, [onClose]);
 
     return (
-        <div
-            ref={menuRef}
-            role="menu"
-            className="fixed z-[80] min-w-44 overflow-hidden rounded-xl border py-1 shadow-2xl"
-            style={{ left: position.x, top: position.y, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
-            onPointerDown={(event) => event.stopPropagation()}
-        >
-            {menu.type === "node" ? <MenuButton icon={<Plus className="size-4" />} label="添加副本" onClick={onDuplicate} /> : null}
-            <MenuButton icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} danger />
-        </div>
+        <CanvasMenuPortal>
+            <div
+                ref={menuRef}
+                role="menu"
+                data-canvas-floating-menu
+                className="canvas-floating-menu fixed min-w-44 overflow-hidden rounded-xl border py-1 shadow-2xl"
+                style={{ left: position.x, top: position.y, zIndex: canvasZ("menu"), background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
+                onPointerDown={(event) => event.stopPropagation()}
+                onContextMenu={(event) => event.preventDefault()}
+            >
+                {menu.type === "node" ? <MenuButton icon={<Plus className="size-4" />} label="添加副本" onClick={onDuplicate} /> : null}
+                <MenuButton icon={<Trash2 className="size-4" />} label="删除" onClick={onDelete} danger />
+            </div>
+        </CanvasMenuPortal>
     );
 }
 

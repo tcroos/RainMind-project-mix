@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Columns3, Copy, Download, GripVertical, Group, ImagePlus, LayoutGrid, Play, Rows3, Save, Trash2, Ungroup } from "lucide-react";
 
+import { canvasZ } from "@/lib/canvas-layers";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { type CanvasArrangeMode } from "../utils/canvas-node-arrange";
+import { selectionToolbarOffsetX } from "../utils/canvas-toolbar-position";
 
 export type CanvasSelectionActions = {
     onSaveAssets: (ids: string[]) => void;
@@ -48,6 +50,34 @@ export function CanvasSelectionToolbar({ anchor, theme, themeName, nodeIds, grou
         return () => document.removeEventListener("pointerdown", onPointerDown, true);
     }, [openMenu]);
 
+    /* 按实测宽度做水平夹边（N2）：定位锚点由画布按估算宽度给出，并且会被逐帧改写 transform，
+     * 这里量自身宽度 + 锚点在容器里的实际位置，算出需要的位移写进 CSS 变量，不触发 React 重渲染。 */
+    useLayoutEffect(() => {
+        const el = rootRef.current;
+        if (!el) return;
+        /* 结构：画布层 > 定位锚点（transform 逐帧改写，0×0）> 工具条。容器取锚点的定位父级 */
+        const anchorEl = el.parentElement;
+        const container = (anchorEl?.offsetParent as HTMLElement | null) ?? anchorEl?.parentElement ?? null;
+        if (!anchorEl || !container) return;
+        const apply = () => {
+            const containerRect = container.getBoundingClientRect();
+            const anchorRect = anchorEl.getBoundingClientRect();
+            const centerX = anchorRect.left - containerRect.left + anchor.left;
+            const dx = selectionToolbarOffsetX(centerX, el.offsetWidth, container.clientWidth || containerRect.width);
+            el.style.setProperty("--canvas-selection-toolbar-dx", `${dx}px`);
+        };
+        apply();
+        const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
+        resize?.observe(el);
+        resize?.observe(container);
+        const moved = typeof MutationObserver === "undefined" ? null : new MutationObserver(apply);
+        moved?.observe(anchorEl, { attributes: true, attributeFilter: ["style"] });
+        return () => {
+            resize?.disconnect();
+            moved?.disconnect();
+        };
+    }, [anchor.left, anchor.top]);
+
     const stop = useCallback((event: React.PointerEvent | React.MouseEvent) => event.stopPropagation(), []);
     const run = useCallback(
         (fn: (ids: string[]) => void) => {
@@ -78,12 +108,12 @@ export function CanvasSelectionToolbar({ anchor, theme, themeName, nodeIds, grou
                 left: anchor.left,
                 top: anchor.top,
                 /* 工具栏挂在屏幕层，不跟随画布缩放，避免远景下放大导致边缘发虚 */
-                transform: "translate(-50%, -100%)",
+                transform: "translate(calc(-50% + var(--canvas-selection-toolbar-dx, 0px)), -100%)",
                 background: panelBg,
                 border: `1px solid ${panelBorder}`,
                 boxShadow: "0 2px 8px rgba(0,0,0,0.08)",
                 color: fg,
-                zIndex: 80,
+                zIndex: canvasZ("selectionToolbar"),
             }}
             onPointerDown={stop}
             onMouseDown={stop}

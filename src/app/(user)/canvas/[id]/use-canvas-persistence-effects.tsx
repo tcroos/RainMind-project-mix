@@ -15,6 +15,8 @@ import { NODE_STATUS_ERROR, NODE_STATUS_LOADING } from "./canvas-page-elements";
 import { buildGenerationConfig, isGenerationCanceled, normalizeCanvasConfigNodeLayout, prepareAssistantImages, prepareCanvasImages } from "./canvas-page-utils";
 import { pauseCanvasGenerationReview } from "./canvas-generation-review";
 
+import { canvasDraftHasChanges, clearCanvasProjectDraft, readCanvasProjectDraft, readCanvasViewport, useCanvasStore, writeCanvasViewport } from "../stores/use-canvas-store";
+
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { CanvasTaskRuntime } from "./use-canvas-task-runtime";
 
@@ -51,6 +53,8 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
         createProject,
         updateProject,
         flushProjectSave,
+        restoreProjectDraft,
+        projectRevision,
         renameProject,
         deleteProjects,
         currentProject,
@@ -173,6 +177,40 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
         [setNodes],
     );
 
+    /* 上次离开时没同步到服务端的改动（失败/冲突/卸载时写下的本地草稿）：
+     * 与服务端版本一致就静默清掉（说明 keepalive 其实成功了），否则提示恢复。 */
+    const draftPromptOpenRef = useRef(false);
+    const offerDraftRestore = (project: Parameters<typeof canvasDraftHasChanges>[1]) => {
+        if (!userId || draftPromptOpenRef.current) return;
+        const draft = readCanvasProjectDraft(userId, project.id);
+        if (!draft) return;
+        if (!canvasDraftHasChanges(draft, project)) {
+            clearCanvasProjectDraft(userId, project.id);
+            return;
+        }
+        draftPromptOpenRef.current = true;
+        const savedAt = new Date(draft.savedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        const serverMovedOn = draft.baseUpdatedAt !== project.updatedAt;
+        modal.confirm({
+            title: "发现未保存到服务器的改动",
+            content: serverMovedOn
+                ? `${savedAt} 的一些改动没能保存到服务器，之后这个画布在别处也有更新。恢复会用这份本地改动覆盖当前内容。`
+                : `${savedAt} 的一些改动没能保存到服务器，已在本机保留了一份。要恢复这些改动吗？`,
+            okText: "恢复改动",
+            cancelText: "丢弃",
+            closable: false,
+            maskClosable: false,
+            onOk: () => {
+                draftPromptOpenRef.current = false;
+                restoreProjectDraft(project.id, draft);
+            },
+            onCancel: () => {
+                draftPromptOpenRef.current = false;
+                clearCanvasProjectDraft(userId, project.id);
+            },
+        });
+    };
+
     useEffect(
         () => () => {
             videoRetryTimersRef.current.forEach((timer) => window.clearTimeout(timer));
@@ -204,8 +242,11 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                 setActiveChatId(project.activeChatId || null);
                 setBackgroundMode(project.backgroundMode);
                 setShowImageInfo(project.showImageInfo || false);
-                setViewport({ ...project.viewport, k: Math.max(project.viewport.k, CANVAS_MIN_ZOOM) });
-                didInitialCenterRef.current = Boolean(restoredNodes.length || project.connections.length || project.viewport.x || project.viewport.y || project.viewport.k !== 1 || project.createdAt !== project.updatedAt);
+                /* 视口只存本地（按画布 id）；本地没有时回退到服务端里的旧值（兼容改造前保存的画布） */
+                const localViewport = readCanvasViewport(projectId);
+                const restoredViewport = localViewport || project.viewport;
+                setViewport({ ...restoredViewport, k: Math.max(restoredViewport.k, CANVAS_MIN_ZOOM) });
+                didInitialCenterRef.current = Boolean(localViewport || restoredNodes.length || project.connections.length || project.viewport.x || project.viewport.y || project.viewport.k !== 1 || project.createdAt !== project.updatedAt);
                 historyRef.current = { past: [], future: [] };
                 if (historyCommitTimerRef.current) {
                     clearTimeout(historyCommitTimerRef.current);
@@ -221,6 +262,7 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                 };
                 setHistoryState({ canUndo: false, canRedo: false });
                 setProjectLoaded(true);
+                offerDraftRestore(project);
             })
             .catch((error) => {
                 if (cancelled) return;
@@ -231,7 +273,7 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
         return () => {
             cancelled = true;
         };
-    }, [loadProject, projectId, router, userId, projectLoadAttempt, setProjectLoadError]);
+    }, [loadProject, projectId, router, userId, projectLoadAttempt, projectRevision, setProjectLoadError]);
 
     useEffect(() => {
         if (!projectLoaded) return;
@@ -449,11 +491,13 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
         updateProject(projectId, { nodes: withDerivedCanvasTaskStates(nodes), connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
     }, [activeChatId, backgroundMode, chatSessions, connections, nodes, projectId, projectLoaded, showImageInfo, updateProject]);
 
+    /* 视口（平移/缩放）只写 localStorage，不再触发服务端保存：
+     * 否则只是看一看画布也会推进 updatedAt，多标签/多设备同时打开时互相 409。 */
     useEffect(() => {
         if (!projectLoaded) return;
-        if (nodeDraggingRef.current) return;
-        updateProject(projectId, { viewport });
-    }, [nodeDraggingRef, projectId, projectLoaded, updateProject, viewport]);
+        const timer = window.setTimeout(() => writeCanvasViewport(projectId, viewport), 300);
+        return () => window.clearTimeout(timer);
+    }, [projectId, projectLoaded, viewport]);
 
     useEffect(() => {
         if (!dialogNodeId) setNodeImageSettingsOpen(false);
@@ -461,7 +505,8 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
 
     useEffect(() => {
         if (!projectLoaded) return;
-        const flushPendingSave = () => {
+        const syncLatest = () => {
+            writeCanvasViewport(projectId, viewportRef.current);
             updateProject(projectId, {
                 nodes: withDerivedCanvasTaskStates(nodesRef.current),
                 connections: connectionsRef.current,
@@ -469,17 +514,42 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                 activeChatId,
                 backgroundMode,
                 showImageInfo,
-                viewport: viewportRef.current,
             });
-            void flushProjectSave(projectId, true);
         };
+        const canSaveNow = () => {
+            const status = useCanvasStore.getState().saveStateByProject[projectId]?.status;
+            return status !== "conflict";
+        };
+        /* 真正离开页面：keepalive 发送（store 内部会先写本地草稿，并在超过 64KB 时降级为普通 fetch） */
+        const handlePageHide = () => {
+            syncLatest();
+            if (canSaveNow()) void flushProjectSave(projectId, true);
+        };
+        /* 仅切到别的标签页：用普通 fetch（带重试）即可，没必要占 keepalive 配额 */
         const handleVisibilityChange = () => {
-            if (document.visibilityState === "hidden") flushPendingSave();
+            if (document.visibilityState !== "hidden") return;
+            syncLatest();
+            if (canSaveNow() && useCanvasStore.getState().hasPendingProjectSave(projectId)) void flushProjectSave(projectId, false);
         };
-        window.addEventListener("pagehide", flushPendingSave);
+        /* 还有没落到服务端的改动时拦截关闭/刷新 */
+        const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+            writeCanvasViewport(projectId, viewportRef.current);
+            if (!useCanvasStore.getState().hasPendingProjectSave(projectId)) return;
+            event.preventDefault();
+            event.returnValue = "";
+        };
+        /* 网络恢复后立即重试失败的保存 */
+        const handleOnline = () => {
+            if (useCanvasStore.getState().saveStateByProject[projectId]?.status === "error") useCanvasStore.getState().retryProjectSave(projectId);
+        };
+        window.addEventListener("pagehide", handlePageHide);
+        window.addEventListener("beforeunload", handleBeforeUnload);
+        window.addEventListener("online", handleOnline);
         document.addEventListener("visibilitychange", handleVisibilityChange);
         return () => {
-            window.removeEventListener("pagehide", flushPendingSave);
+            window.removeEventListener("pagehide", handlePageHide);
+            window.removeEventListener("beforeunload", handleBeforeUnload);
+            window.removeEventListener("online", handleOnline);
             document.removeEventListener("visibilitychange", handleVisibilityChange);
         };
     }, [activeChatId, backgroundMode, chatSessions, flushProjectSave, projectId, projectLoaded, showImageInfo, updateProject]);

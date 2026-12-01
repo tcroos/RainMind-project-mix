@@ -385,14 +385,14 @@ export function PublicWorkPreviewModal({
                         </div>
                     ) : null}
 
-                    <p className="mt-7 px-0.5 text-[14px] font-medium">其他指示</p>
+                    <p className="mb-2 mt-5 px-0.5 text-[14px] font-medium">其他指示</p>
                     <textarea
                         value={instructions}
                         onChange={(event) => setInstructions(event.target.value)}
                         placeholder="描述你想要更改的任何内容"
                         rows={3}
                         maxLength={500}
-                        className="work-detail-input mt-3 w-full resize-none rounded-xl px-3 py-2.5 !text-[13px] leading-5 outline-none"
+                        className="work-detail-input w-full resize-none rounded-xl px-3 py-2.5 !text-[13px] leading-5 outline-none"
                         style={{ backgroundColor: "var(--wd-card)", color: "var(--wd-text)" }}
                     />
                 </div>

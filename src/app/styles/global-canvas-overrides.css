@@ -255,3 +255,85 @@ html.dark .canvas-agent-confirm-switch.ant-switch.ant-switch-checked:hover:not(.
         0 0 0 2px rgba(255, 255, 255, 0.9),
         0 0 18px rgba(255, 255, 255, 0.55);
 }
+/* ── 画布层级表（与 src/lib/canvas-layers.ts 的 CANVAS_LAYERS 一一对应，canvas-layers.test.ts 校验） ──
+ * 画布内容 < 节点 < 节点悬停工具条 < 多选/组工具条 < 生成面板 < 拖拽中的连线/剪刀
+ *   < 底栏·缩放·小地图 < Agent 面板/球 < 顶栏 < 右键菜单/下拉 < Modal < 挂在 Modal 之上的 portal 浮层
+ * 画布页顶栏、画布表面、悬停工具条、底栏、Agent 面板都在同一个层叠上下文里比大小；
+ * 画布表面 .canvas-surface 本身不设 z-index，它里面的屏幕层（选中工具条、生成面板、连线把手）直接参与比较。
+ * 本文件不进 @layer，普通规则即可压过 Tailwind 的 z-* 工具类；只有组件写了 inline zIndex 的才加 !important。 */
+:root {
+    --canvas-z-world: 0;
+    --canvas-z-node: 10;
+    --canvas-z-node-selected: 20;
+    --canvas-z-hover-toolbar: 30;
+    --canvas-z-selection-toolbar: 35;
+    --canvas-z-node-panel: 40;
+    --canvas-z-interaction: 45;
+    --canvas-z-dock: 50;
+    --canvas-z-agent: 60;
+    --canvas-z-topbar: 70;
+    --canvas-z-menu: 80;
+    --canvas-z-modal: 1000;
+    --canvas-z-portal-popover: 1200;
+}
+
+/* 节点悬停工具条（组件内已用 var，这里兜底） */
+[data-canvas-hover-toolbar] {
+    z-index: var(--canvas-z-hover-toolbar);
+}
+
+/* 画布表面里的屏幕层：组名 + 多选/组工具栏（canvas-surface.tsx 里是 inline zIndex: 85，压过了顶栏） */
+.canvas-surface > div:has(> [data-canvas-selection-anchor]),
+.canvas-surface > div:has(> [data-canvas-group-label]) {
+    z-index: var(--canvas-z-selection-toolbar) !important;
+}
+
+/* 节点生成面板：portal 到 .canvas-surface 下 */
+.canvas-surface > [data-canvas-node-panel] {
+    z-index: var(--canvas-z-node-panel);
+}
+
+/* 拖拽中的连线把手 / 剪刀：原来是 z-[130]，会盖住顶栏和 Agent 面板 */
+.canvas-surface [data-canvas-connection-knob],
+.canvas-surface .canvas-edge-cut-scissors {
+    z-index: var(--canvas-z-interaction);
+}
+
+/* 底栏 Dock（含 Agent 呼吸球）、缩放控件、小地图 */
+.canvas-toolbar-dock-wrap,
+.canvas-zoom-controls,
+.canvas-minimap {
+    z-index: var(--canvas-z-dock);
+}
+
+/* Agent 浮层面板 */
+.canvas-agent-popover {
+    z-index: var(--canvas-z-agent);
+}
+
+/* 顶栏：所有画布浮层都不许压它（外层 pointer-events: none，不会挡住下面的画布操作） */
+.canvas-topbar {
+    z-index: var(--canvas-z-topbar);
+}
+
+/* agent & context menu ──────────────────────────────────────────────
+ * Agent 浮层：不透明底（取 theme.node.panel，组件 inline 写到 --canvas-agent-panel-bg），
+ * 背后的彩色视频/图片不再透到建议文字下面；不透明后 backdrop 模糊没意义，关掉省一次合成。
+ * 位置/高度由组件 inline 给出：bottom 92px（让出 Dock 与呼吸球），顶边不进顶栏。
+ * 层级只读上面「画布层级表」的变量，不新增数字。 */
+.canvas-agent-popover {
+    background: var(--canvas-agent-panel-bg, #ffffff) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    z-index: var(--canvas-z-agent);
+}
+
+.dark .canvas-agent-popover {
+    background: var(--canvas-agent-panel-bg, #17171a) !important;
+}
+
+/* 画布浮动菜单（新建节点 / 连线新建 / 节点右键）：portal 到 body，
+ * 层级 = 右键菜单/下拉，压过缩放控件、Dock、Agent 与顶栏，低于 Modal */
+.canvas-floating-menu {
+    z-index: var(--canvas-z-menu);
+}

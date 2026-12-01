@@ -224,7 +224,7 @@ export function normalizeDramaVisualAnalysis(value: unknown, shotIds: string[]):
 }
 
 export function readDramaUpstreamError(value: string, status: number) {
-    const fallback = status === 401 || status === 403 ? "文本模型渠道鉴权失败，请管理员检查账号和密钥" : status === 429 ? "文本模型渠道请求过于频繁，请稍后重试" : status >= 500 ? `文本模型渠道暂不可用（HTTP ${status}）` : "后台文本模型调用失败";
+    const fallback = status === 401 || status === 403 ? "文本模型渠道鉴权失败，请管理员检查账号和密钥" : status === 429 ? "文本模型渠道请求过于频繁，请稍后重试" : status >= 500 ? `文本模型渠道暂不可用（HTTP ${status}）` : "文本模型调用失败，请稍后再试";
     if (!value.trim()) return fallback;
     try {
         const payload = JSON.parse(value) as { msg?: unknown; error?: unknown; response?: unknown };

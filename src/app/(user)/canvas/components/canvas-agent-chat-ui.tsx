@@ -12,6 +12,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { clipboardImageFiles } from "@/lib/clipboard-image-files";
 import { droppedFiles, leftDropTarget, preventFileDragEvent } from "@/lib/file-drop";
 import { imagePreviewUrl } from "@/lib/media-image-url";
+import { MODEL_ADMIN_HREF, MODEL_ADMIN_LINK_LABEL, isModelUnavailableMessage, userFacingModelMessage } from "@/lib/model-availability";
 import { userAvatarFallback } from "@/lib/user-avatar";
 import { DEFAULT_SITE_TITLE, resolveSiteTitle } from "@/lib/site-brand";
 import { usePublicSessionStore } from "@/stores/use-public-session-store";
@@ -69,7 +70,9 @@ export function AgentChatMessage({
 }) {
     const isUser = item.role === "user";
     const isSystem = item.role === "system";
-    const color = item.role === "error" ? "#dc2626" : item.role === "tool" ? "#2563eb" : theme.node.text;
+    /* 没有可用模型：重试没有意义，换成说明 + 管理员入口；颜色用提示黄而不是报错红 */
+    const modelUnavailable = item.role === "error" && isModelUnavailableMessage(item.text);
+    const color = modelUnavailable ? "#a16207" : item.role === "error" ? "#dc2626" : item.role === "tool" ? "#2563eb" : theme.node.text;
     if (isSystem) {
         return (
             <div className="flex justify-center text-xs">
@@ -108,7 +111,7 @@ export function AgentChatMessage({
         <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
             <div className="min-w-0 max-w-[92%] text-left text-[14.5px] leading-6" style={{ color }}>
                 <div className="flex min-w-0 items-start gap-1">
-                    <AgentMarkdown className="min-w-0 flex-1 text-left">{item.text}</AgentMarkdown>
+                    <AgentMarkdown className="min-w-0 flex-1 text-left">{modelUnavailable ? userFacingModelMessage(item.text) : item.text}</AgentMarkdown>
                     {resultNodeIds.length ? (
                         <div className="flex shrink-0 items-center gap-0.5">
                             {resultNodeIds.map((nodeId, index, nodeIds) => {
@@ -124,7 +127,13 @@ export function AgentChatMessage({
                         </div>
                     ) : null}
                 </div>
-                {objectField(item.detail, "runId") ? (
+                {modelUnavailable ? (
+                    user?.role === "admin" ? (
+                        <a href={MODEL_ADMIN_HREF} target="_blank" rel="noreferrer" data-testid="canvas-agent-model-admin-link" className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium hover:underline" style={{ color: "var(--brand-600, #ea580c)" }}>
+                            {MODEL_ADMIN_LINK_LABEL}
+                        </a>
+                    ) : null
+                ) : objectField(item.detail, "runId") ? (
                     <button
                         type="button"
                         className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-red-600 transition hover:opacity-70"

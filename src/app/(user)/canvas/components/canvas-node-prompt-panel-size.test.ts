@@ -7,11 +7,39 @@ async function source(name: string) {
 }
 
 describe("Canvas prompt panel reference sizing", () => {
-    it("sizes the panel from the node width instead of a fixed 960px panel", async () => {
+    it("sizes and places the panel through the viewport-aware helper instead of a fixed 685px panel", async () => {
         const node = await source("canvas-node.tsx");
-        expect(node).toContain("Math.max(685, Math.min(760, data.width))");
+        expect(node).toContain("promptPanelWidth(nodeRect.width, surfaceRect.width)");
+        expect(node).toContain("computePromptPanelPosition(");
         expect(node).toContain('minHeight: "238px"');
+        expect(node).not.toContain("Math.max(685, Math.min(760, data.width))");
+        expect(node).not.toContain("nodeRect.bottom + 12 - surfaceRect.top");
         expect(node).not.toContain("w-[960px]");
+    });
+
+    it("wraps the tool row instead of hiding controls in a scrollbar-less scroller (style-review N1)", async () => {
+        const panel = await source("canvas-node-prompt-panel.tsx");
+        // 工具区可换行、不横向滚动；不再挂 .canvas-composer-tools（它的 <440px 容器查询会把模型按钮压成 32px）
+        expect(panel).toContain('<div className="flex min-w-0 flex-[1_1_0%] flex-wrap items-center gap-1.5" data-canvas-composer-tools>');
+        expect(panel).not.toContain("hide-scrollbar");
+        expect(panel).not.toContain("canvas-composer-tools flex");
+        expect(panel).not.toMatch(/mt-auto[^"]*overflow-x-auto/);
+        // 积分 + 发送是独立一组，ml-auto 钉在右下角，不参与工具区换行
+        expect(panel).toContain('<div className="ml-auto flex shrink-0 items-center gap-1" data-canvas-composer-actions>');
+        expect(panel).toMatch(/"mt-auto items-end gap-x-2 gap-y-1 pt-2\.5/);
+    });
+
+    it("expresses the empty model state only inside the picker, with ellipsis and the canvas warning colour", async () => {
+        const panel = await source("canvas-node-prompt-panel.tsx");
+        expect(panel).not.toContain("该档位暂无");
+        expect(panel).not.toContain("text-muted-foreground\">");
+        expect(panel).not.toContain("!text-clip");
+        expect(panel).toContain('"--canvas-control-warning-text": theme.node.warningText');
+        expect(panel).toContain("data-[empty=true]:!text-[var(--canvas-control-warning-text)]");
+        expect(panel).toContain("[&_.canvas-model-picker-text]:truncate");
+        expect(panel).toContain("[&_span.truncate]:!text-ellipsis");
+        expect(panel.match(/className=\{COMPOSER_MODEL_PICKER_CLASS\}/g)).toHaveLength(2);
+        expect(panel.match(/buttonClassName=\{COMPOSER_SETTINGS_BUTTON_CLASS\}/g)).toHaveLength(2);
     });
 
     it("keeps three lines compact and expands to exactly four larger lines", async () => {

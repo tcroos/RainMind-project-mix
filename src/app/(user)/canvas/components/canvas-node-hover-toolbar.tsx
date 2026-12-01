@@ -4,14 +4,33 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { App, Modal, Segmented, Tooltip } from "antd";
 import { Download, Ellipsis, FolderPlus, Image as ImageIcon, Info, MessageSquare, Minus, Music2, Pencil, Plus, RefreshCw, Settings2, Trash2, Upload, Video } from "lucide-react";
 
+import { CANVAS_TOP_BAR_SAFE_INSET, canvasZ } from "@/lib/canvas-layers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasNodeData, type ViewportTransform } from "../types";
 import { canvasNodeSafeFailureMessage } from "../[id]/canvas-node-task-state";
+import { nodeLabelClearance } from "../utils/canvas-toolbar-position";
 import { ImageToolSettingsModal, type ImageToolbarSettingsTool } from "./canvas-image-toolbar-settings-modal";
 import { IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, readImageQuickToolsConfig, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
+
+const HOVER_TOOLBAR_HEIGHT = 40;
+const HOVER_TOOLBAR_GAP = 12;
+
+/**
+ * 悬停工具条的 top（= 工具条底边，配合 translate(-50%, -100%)）。
+ * 正常贴在节点上沿上方 12px；节点贴近顶部、工具条会钻进顶栏时，向下避让到顶栏下方。
+ * 节点本身已经滚到顶栏后面看不见时不再追着显示，保持原位随节点离开。
+ */
+export function hoverToolbarTop(nodeTopScreen: number, nodeBottomScreen: number, topInset = CANVAS_TOP_BAR_SAFE_INSET, zoom = 0) {
+    // 让出节点上方的资源标签（如「图片1」），不压住它
+    const gap = Math.max(HOVER_TOOLBAR_GAP, nodeLabelClearance(zoom));
+    const natural = nodeTopScreen - gap;
+    const minTop = topInset + HOVER_TOOLBAR_GAP + HOVER_TOOLBAR_HEIGHT;
+    if (natural >= minTop || nodeBottomScreen <= minTop) return natural;
+    return minTop;
+}
 
 type CanvasNodeHoverToolbarProps = {
     node: CanvasNodeData | null;
@@ -122,7 +141,8 @@ export function CanvasNodeHoverToolbar({
     if (!node) return null;
 
     const left = viewport.x + (node.position.x + node.width / 2) * viewport.k;
-    const top = viewport.y + node.position.y * viewport.k - 12;
+    /* 工具条底边贴在节点上沿 12px；节点贴近顶部时向下避让顶栏（顶栏层级更高，不避让就会被它压住） */
+    const top = hoverToolbarTop(viewport.y + node.position.y * viewport.k, viewport.y + (node.position.y + node.height) * viewport.k, CANVAS_TOP_BAR_SAFE_INSET, viewport.k);
     const safeViewportWidth = toolbarMetrics.viewportWidth || 0;
     const safeToolbarWidth = Math.min(toolbarMetrics.width || 0, Math.max(0, safeViewportWidth - 32));
     const toolbarLeft = safeViewportWidth && safeToolbarWidth ? Math.min(Math.max(left, safeToolbarWidth / 2 + 16), safeViewportWidth - safeToolbarWidth / 2 - 16) : left;
@@ -217,8 +237,8 @@ export function CanvasNodeHoverToolbar({
             <div
                 ref={toolbarRef}
                 data-canvas-hover-toolbar
-                className="hide-scrollbar absolute z-[70] flex h-10 max-w-[calc(100vw-32px)] items-center overflow-x-auto overflow-y-hidden rounded-xl border shadow-[0_7px_22px_rgba(15,23,42,.10)]"
-                style={{ left: toolbarLeft, top, transform: "translate(-50%, -100%)", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
+                className="hide-scrollbar absolute flex h-10 max-w-[calc(100vw-32px)] items-center overflow-x-auto overflow-y-hidden rounded-xl border shadow-[0_7px_22px_rgba(15,23,42,.10)]"
+                style={{ left: toolbarLeft, top, zIndex: canvasZ("hoverToolbar"), transform: "translate(-50%, -100%)", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
                 onMouseEnter={() => onKeep(node.id)}
                 onMouseDown={(event) => event.stopPropagation()}
                 onPointerDown={(event) => event.stopPropagation()}

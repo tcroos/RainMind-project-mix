@@ -1,9 +1,12 @@
 "use client";
 
 import { nanoid } from "nanoid";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 
 import { CanvasNodeType, type CanvasNodeData, type Position } from "../types";
+import { isAgentInternalNode } from "../utils/canvas-auto-layout";
+import { cloneCanvasNodes } from "../utils/canvas-node-clone";
+import { CANVAS_PLACEMENT_GAP, boundsOfRects, findFreePlacement, nodeRect, revealRectViewport, type CanvasRect } from "../utils/canvas-node-placement";
 import { resizeImageNodeToNaturalRatio } from "../utils/canvas-node-size";
 
 import { createCanvasNode } from "./canvas-page-elements";
@@ -42,8 +45,44 @@ export function useCanvasNodeActions({ state, core }: { state: CanvasPageState; 
         nodesRef,
         connectionsRef,
         selectedNodeIdsRef,
+        setViewport,
+        viewportRef,
     } = state;
     const { getCanvasCenter, cancelPendingConnectionCreate } = core;
+
+    /* 同一帧里连续放置（多文件上传、连续点击新建）时 nodesRef 还没刷新，
+     * 先把刚放下的矩形记在这里当障碍物，等节点进入 nodesRef 或超时后再清掉。 */
+    const reservedRectsRef = useRef<Array<{ id: string; rect: CanvasRect; at: number }>>([]);
+    const clipboardTokenRef = useRef<string | null>(null);
+
+    const placementObstacles = useCallback((excludeIds?: Set<string>) => {
+        const now = Date.now();
+        const existingIds = new Set(nodesRef.current.map((node) => node.id));
+        reservedRectsRef.current = reservedRectsRef.current.filter((item) => !existingIds.has(item.id) && now - item.at < 3000);
+        return [
+            ...nodesRef.current.filter((node) => !excludeIds?.has(node.id) && !isAgentInternalNode(node)).map(nodeRect),
+            ...reservedRectsRef.current.filter((item) => !excludeIds?.has(item.id)).map((item) => item.rect),
+        ];
+    }, []);
+
+    /** 在 center 附近找空位放一个 width x height 的节点，返回左上角，并预占该位置。 */
+    const placeCanvasNode = useCallback(
+        (id: string, width: number, height: number, center?: Position, excludeIds?: Set<string>) => {
+            const position = findFreePlacement({ center: center || getCanvasCenter(), width, height, obstacles: placementObstacles(excludeIds), aspect: size.width / Math.max(1, size.height) });
+            reservedRectsRef.current.push({ id, rect: { x: position.x, y: position.y, width, height }, at: Date.now() });
+            return position;
+        },
+        [getCanvasCenter, placementObstacles, size.height, size.width],
+    );
+
+    /** 矩形不在当前视口内时把视口平移过去（缩放不变）。 */
+    const revealCanvasRect = useCallback(
+        (rect: CanvasRect) => {
+            const next = revealRectViewport(viewportRef.current, size, rect);
+            if (next) setViewport(next);
+        },
+        [size],
+    );
 
     const createNode = useCallback(
         (type: CanvasNodeType, position?: Position) => {
@@ -57,14 +96,16 @@ export function useCanvasNodeActions({ state, core }: { state: CanvasPageState; 
                           count: getGenerationCount(effectiveConfig.canvasImageCount || effectiveConfig.count),
                       }
                     : undefined;
-            const newNode = createCanvasNode(type, targetPosition, configMetadata);
+            const created = createCanvasNode(type, targetPosition, configMetadata);
+            const newNode = { ...created, position: placeCanvasNode(created.id, created.width, created.height, targetPosition) };
 
             setNodes((prev) => [...prev, newNode]);
+            revealCanvasRect(nodeRect(newNode));
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
             if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio) setDialogNodeId(newNode.id);
         },
-        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter],
+        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter, placeCanvasNode, revealCanvasRect],
     );
 
     const deleteNodes = useCallback((ids: Set<string>) => {
@@ -154,118 +195,72 @@ export function useCanvasNodeActions({ state, core }: { state: CanvasPageState; 
         setClearConfirmOpen(false);
     }, [deselectCanvas, flushProjectSave, projectId, updateProject]);
 
-    const duplicateNode = useCallback((nodeId: string) => {
-        const source = nodesRef.current.find((node) => node.id === nodeId);
-        if (!source) return;
+    const duplicateNode = useCallback(
+        (nodeId: string) => {
+            const source = nodesRef.current.find((node) => node.id === nodeId);
+            if (!source) return;
 
-        const id = `${source.type}-${nanoid()}`;
-        const next: CanvasNodeData = {
-            ...source,
-            id,
-            title: `${source.title} 副本`,
-            position: { x: source.position.x + source.width + 36, y: source.position.y },
-            metadata: source.metadata
-                ? {
-                      ...structuredClone(source.metadata),
-                      imageTask: undefined,
-                      videoTask: undefined,
-                      videoTaskRequest: undefined,
-                      audioTask: undefined,
-                      textTask: undefined,
-                      uploadState: undefined,
-                      errorDetails: undefined,
-                      status: source.metadata.content ? "success" : "idle",
-                      isBatchRoot: false,
-                      batchChildIds: undefined,
-                      batchRootId: undefined,
-                      primaryImageId: undefined,
-                      imageBatchExpanded: false,
-                  }
-                : undefined,
-        };
+            const preferredCenter = { x: source.position.x + source.width * 1.5 + CANVAS_PLACEMENT_GAP, y: source.position.y + source.height / 2 };
+            const { nodes: cloned } = cloneCanvasNodes([source], [], { x: 0, y: 0 });
+            const clone = cloned[0];
+            const next: CanvasNodeData = { ...clone, position: placeCanvasNode(clone.id, clone.width, clone.height, preferredCenter) };
 
-        setNodes((prev) => [...prev, next]);
-        const incoming = connectionsRef.current.filter((connection) => connection.toNodeId === nodeId);
-        setConnections((prev) => [...prev, ...incoming.map((connection) => ({ ...connection, id: nanoid(), toNodeId: id }))]);
-        setSelectedNodeIds(new Set([id]));
-        setSelectedConnectionId(null);
-        setDialogNodeId(id);
-    }, []);
+            setNodes((prev) => [...prev, next]);
+            setSelectedNodeIds(new Set([next.id]));
+            setSelectedConnectionId(null);
+            setDialogNodeId(next.id);
+            revealCanvasRect(nodeRect(next));
+        },
+        [placeCanvasNode, revealCanvasRect],
+    );
 
+    /** 复制选中节点到内部剪贴板，返回本次复制的标记（写入系统剪贴板，粘贴时据此判断剪贴板里是不是这批节点）。 */
     const copySelectedNodes = useCallback(() => {
         const selectedIds = selectedNodeIdsRef.current;
-        if (!selectedIds.size) return;
+        if (!selectedIds.size) return null;
 
         const copiedNodes = nodesRef.current
             .filter((node) => selectedIds.has(node.id))
             .map((node) => ({
                 ...node,
                 position: { ...node.position },
-                metadata: node.metadata ? { ...node.metadata } : undefined,
+                metadata: node.metadata ? structuredClone(node.metadata) : undefined,
             }));
 
-        if (!copiedNodes.length) return;
+        if (!copiedNodes.length) return null;
 
         clipboardRef.current = {
             nodes: copiedNodes,
             connections: connectionsRef.current.filter((connection) => selectedIds.has(connection.fromNodeId) && selectedIds.has(connection.toNodeId)).map((connection) => ({ ...connection })),
         };
+        const token = nanoid(10);
+        clipboardTokenRef.current = token;
+        return { token, count: copiedNodes.length };
     }, []);
+
+    const getClipboardToken = useCallback(() => (clipboardRef.current?.nodes.length ? clipboardTokenRef.current : null), []);
 
     const pasteCopiedNodes = useCallback(() => {
         const clipboard = clipboardRef.current;
         if (!clipboard?.nodes.length) return false;
 
-        const center = getCanvasCenter();
-        const bounds = clipboard.nodes.reduce(
-            (acc, node) => ({
-                left: Math.min(acc.left, node.position.x),
-                top: Math.min(acc.top, node.position.y),
-                right: Math.max(acc.right, node.position.x + node.width),
-                bottom: Math.max(acc.bottom, node.position.y + node.height),
-            }),
-            { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity },
-        );
-        const dx = center.x - (bounds.left + bounds.right) / 2;
-        const dy = center.y - (bounds.top + bounds.bottom) / 2;
-        const idMap = new Map<string, string>();
-        const nextNodes = clipboard.nodes.map((node) => {
-            const id = `${node.type}-${nanoid()}`;
-            idMap.set(node.id, id);
-            return {
-                ...node,
-                id,
-                title: node.title.endsWith(" Copy") ? node.title : `${node.title} Copy`,
-                position: {
-                    x: node.position.x + dx,
-                    y: node.position.y + dy,
-                },
-                metadata: node.metadata ? { ...node.metadata } : undefined,
-            };
-        });
-
-        const nextConnections = clipboard.connections.flatMap((connection) => {
-            const fromNodeId = idMap.get(connection.fromNodeId);
-            const toNodeId = idMap.get(connection.toNodeId);
-            if (!fromNodeId || !toNodeId) return [];
-            return [
-                {
-                    ...connection,
-                    id: `conn-${nanoid()}`,
-                    fromNodeId,
-                    toNodeId,
-                },
-            ];
-        });
+        const bounds = boundsOfRects(clipboard.nodes.map(nodeRect));
+        if (!bounds) return false;
+        const placeholderId = `paste-${nanoid()}`;
+        const target = placeCanvasNode(placeholderId, bounds.width, bounds.height);
+        const { nodes: nextNodes, connections: nextConnections } = cloneCanvasNodes(clipboard.nodes, clipboard.connections, { x: target.x - bounds.x, y: target.y - bounds.y });
+        reservedRectsRef.current = reservedRectsRef.current.filter((item) => item.id !== placeholderId);
+        nextNodes.forEach((node) => reservedRectsRef.current.push({ id: node.id, rect: nodeRect(node), at: Date.now() }));
 
         setNodes((prev) => [...prev, ...nextNodes]);
         setConnections((prev) => [...prev, ...nextConnections]);
         setSelectedNodeIds(new Set(nextNodes.map((node) => node.id)));
         setSelectedConnectionId(null);
         setContextMenu(null);
-        setDialogNodeId(nextNodes[0]?.id || null);
+        setDialogNodeId(nextNodes.length === 1 ? nextNodes[0].id : null);
+        revealCanvasRect({ x: target.x, y: target.y, width: bounds.width, height: bounds.height });
         return true;
-    }, [getCanvasCenter]);
+    }, [placeCanvasNode, revealCanvasRect]);
     return {
         createNode,
         deleteNodes,
@@ -275,7 +270,10 @@ export function useCanvasNodeActions({ state, core }: { state: CanvasPageState; 
         clearCanvas,
         duplicateNode,
         copySelectedNodes,
+        getClipboardToken,
         pasteCopiedNodes,
+        placeCanvasNode,
+        revealCanvasRect,
     };
 }
 
