@@ -995,3 +995,57 @@
     border-color: rgba(255, 255, 255, 0.1);
     box-shadow: none !important;
 }
+
+/* dock layout */
+/*
+ * 底栏布局：Dock 由 canvas-toolbar.tsx 按 utils/canvas-dock-layout.ts 算出的 left/max-width
+ * 绝对定位在「缩放控件 ↔ 呼吸球」车道里，宽度不够时次要按钮进「更多」。
+ * 下面只是极窄屏兜底：仍要横向滚动时吸附到整按钮，两端按滚动位置渐隐。
+ */
+.canvas-toolbar-dock {
+    overscroll-behavior-x: contain;
+    scroll-padding-inline: 10px;
+    scroll-snap-type: x proximity;
+}
+
+.canvas-toolbar-dock > .ant-btn {
+    scroll-snap-align: start;
+}
+
+.canvas-toolbar-dock[data-fade-start="true"] {
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 100%);
+    mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 100%);
+}
+
+.canvas-toolbar-dock[data-fade-end="true"] {
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent 100%);
+}
+
+.canvas-toolbar-dock[data-fade-start="true"][data-fade-end="true"] {
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+}
+
+/* 常驻但无选区时置灰的下载按钮：不要 antd 默认的灰底 */
+.canvas-toolbar-dock .canvas-toolbar-batch-download.ant-btn:disabled {
+    background: transparent !important;
+    border-color: transparent !important;
+}
+
+.canvas-dock-more-item:hover:not(:disabled),
+.canvas-dock-more-item:focus-visible {
+    background: rgba(15, 23, 42, 0.06);
+    outline: none;
+}
+
+.dark .canvas-dock-more-item:hover:not(:disabled),
+.dark .canvas-dock-more-item:focus-visible {
+    background: rgba(255, 255, 255, 0.08);
+}
+
+/* 下载按钮固定 52px：数量从 1 变到 12k 也不撑宽 Dock */
+.canvas-toolbar-dock > .canvas-toolbar-batch-download.ant-btn.ant-btn {
+    min-width: 52px !important;
+    width: 52px !important;
+}

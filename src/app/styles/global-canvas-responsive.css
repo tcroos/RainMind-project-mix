@@ -207,17 +207,27 @@
         width: auto;
     }
 
+    /* 底栏：Dock 的 left / max-width 由 canvas-dock-layout 计算；这里只给容器全宽和行高 */
     .canvas-toolbar-dock-wrap {
         bottom: calc(env(safe-area-inset-bottom) + 12px);
-        left: max(12px, env(safe-area-inset-left));
-        right: max(12px, env(safe-area-inset-right));
-        justify-content: flex-start;
+        left: 0;
+        right: 0;
     }
 
     .canvas-toolbar-dock {
-        height: 52px;
-        max-width: none;
-        width: 100%;
+        height: 52px !important;
+        top: 5px !important;
+    }
+
+    .canvas-toolbar-orb {
+        right: max(12px, env(safe-area-inset-right));
+    }
+
+    /* 「更多」菜单要越过上一行的缩放控件（bottom 74 + 高 48），不然会被它压住 */
+    .canvas-dock-more-panel {
+        bottom: 120px;
+        max-height: calc(100dvh - 220px);
+        overflow-y: auto;
     }
 
     .canvas-toolbar-dock .ant-btn {
@@ -227,7 +237,7 @@
     }
 
     .canvas-appearance-panel {
-        bottom: 64px;
+        bottom: 120px;
         left: 50% !important;
         max-width: calc(100vw - 24px);
         width: min(248px, calc(100vw - 24px));
