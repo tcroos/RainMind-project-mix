@@ -389,13 +389,9 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                 ) : null}
             </div>
 
-            <div className={`${expandedMode ? "mt-2 items-center gap-3 [&_button:not(.canvas-send-circle)]:!h-12 [&_button]:!text-sm [&_button_span]:!text-sm" : "mt-auto items-end gap-x-2 gap-y-1 pt-2.5 [&_button:not(.canvas-send-circle)]:!text-sm [&_button_span]:!text-sm"} flex min-w-0 flex-wrap`} data-canvas-composer-row>
+            <div className={`${expandedMode ? "mt-2 gap-3 [&_button:not(.canvas-send-circle)]:!h-12 [&_button]:!text-sm [&_button_span]:!text-sm" : "mt-auto flex-nowrap gap-2 overflow-x-auto pt-2.5 [scrollbar-width:thin] [&_button:not(.canvas-send-circle)]:!text-sm [&_button_span]:!text-sm"} flex min-w-0 items-center ${expandedMode ? "flex-wrap" : ""}`}>
                 {referenceQuote ? <div className="w-full text-xs" role="status">{referenceQuote.quote ? `输出 ${referenceQuote.quote.outputSeconds} 秒 + 参考 ${referenceQuote.quote.referenceSeconds} 秒 = 计费 ${referenceQuote.quote.totalSeconds} 秒` : referenceQuote.error || "正在核实参考视频计费…"}</div> : null}
-                {/* 面板宽度会按视口收窄（400~560px）。工具区不再横向滚动（滚动条隐藏时用户不知道右边还有按钮）：
-                    放不下就换行成两行——左上档位/模型，次要控件折到第二行；积分与发送键是独立的一组，钉在右下角永远可见。
-                    这里故意不用 .canvas-composer-tools 类：global-canvas-controls.css 对它有 <440px 容器查询，
-                    会把模型按钮压成 32px、隐藏文字和下拉箭头，和换行方案冲突。 */}
-                <div className="flex min-w-0 flex-[1_1_0%] flex-wrap items-center gap-1.5" data-canvas-composer-tools>
+                <div className={`canvas-composer-tools flex min-w-0 flex-1 items-center gap-2 ${expandedMode ? "flex-wrap" : "flex-nowrap"}`}>
                     {mode === "image" ? (
                         <>
                             {imageTierOptions.length ? (
