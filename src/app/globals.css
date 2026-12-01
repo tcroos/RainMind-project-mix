@@ -1,4 +1,11 @@
 @import "tailwindcss";
+/* antd 的 reset 必须进 base 层。
+ * 原先在 layout.tsx 里直接 import，是「无层级」样式，按层叠规则压过所有 @layer 规则：
+ * 其中 `button, input { overflow: visible }` 让 Tailwind utilities 层的 `.truncate` 在
+ * <button>/<input> 上整体失效（文字溢出、不出省略号）。放进 base 后与 preflight 同层、
+ * 排在其后，utilities 及各分片里的无层覆盖都能正常生效。层序由上一行的 tailwindcss
+ * 声明：theme, base, components, utilities。 */
+@import "antd/dist/reset.css" layer(base);
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
