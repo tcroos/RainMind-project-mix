@@ -303,6 +303,19 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 - PR 必须让 `.github/workflows/ci.yml` 的 typecheck / lint / vitest 全绿才可提交评审
 - 部署契约类用例（compose / nginx / render / release-* / site-brand-assets）已在 CI 中显式排除，原因写在 `ci.yml` 注释里；**不要为了过门去改这些用例**
 
+### 10.8 分支保护与合并方式（2026-12-02 启用）
+
+main 已由 ruleset `main protection` 保护。四个助手一律照下面执行：
+
+- **不许直接推 main**：`git push origin main` 会被拦。看到 `GH006: Protected branch update failed` 就说明推错地方了——立刻切回自己的分支，**不要**改加 `-f` 重试。
+- **只走 PR**：分支从当前 `origin/main` 起，命名 `feat/*` / `fix/*` / `chore/*`。PR 合入后删掉本地与远端临时分支。
+- **合并方式只有 squash**：merge commit 与 rebase 合并都会被拒，PR 里的多个提交会压成一个。
+- **必过检查**：`typecheck` / `lint` / `vitest`。本地先跑一遍，别把 CI 当第一次验证。
+- **PR 评论必须 Resolved** 才能合并；推了新提交会让旧审批作废，需要重新审批。
+- **Agent 不自行合并**：PR 开好后停在那里等人审批。`Bypass` 只属于管理员，且只在 PR 页面生效。
+- 需要把 main 的新提交带进自己分支时，用 `git merge origin/main`（合进自己的分支，允许；`rebase` 仍然禁止）。
+
+
 ## 变更记录
 
 - 2026-11-24 12:53 初版，双助手（ME / PAGES）
@@ -322,6 +335,7 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 - 2026-11-24 23:09 OWNER-CANVAS 在 §8 追加跨域复核与两笔画布提交记账；分区表与规则未改
 - 2026-11-24 23:10 OWNER-SHELL 在 §8 记账侧边栏 Lovart 化改造提交；分区表与规则未改
 - 2026-12-02 02:35 新增 §10 第四方自动化契约（标签即授权范围、禁止 reset --hard / rebase / stash、每 PR 必须同步记账、命中条件即停下问人）；分区表与既有禁令未改，仅追加一节
+- 2026-12-02 03:38 追加 §10.8 分支保护与合并方式（禁直推 main、只走 PR、仅 squash、必过三检查、Agent 不自行合并），对应 ruleset `main protection` 正式启用；分区表未改
 
 - [16:58] OWNER-SHELL **占用「主页 + 作品」整合**（用户指定选项 A）：`(user)/me/page.tsx`、`(user)/works/page.tsx`（改为重定向）、新增 `works/components/works-manager.tsx`、`constant/navigation-tools.ts` 去掉「作品」入口。做法：把作品管理整块抽成 `WorksManager`，作为主页第三个 tab「作品管理」；`/works` 永久重定向到 `/me?tab=works` 并透传 query（保住 sourceType/sourceId 深链）。**不动** works 的业务逻辑与 `work-publication-*` 文件，只搬位置。OWNER-PAGES 如正在改这两页请立刻提出
 - [17:44] OWNER-SHELL 提交 `2fabbc5`，**解除 16:58 的冻结**：主页吸收作品管理。`works/page.tsx` 内容整块搬进 `works/components/works-manager.tsx`（仅换位置与导出名，业务逻辑/接口/样式未改）；`works/page.tsx` 改为重定向到 `/me?tab=works` 并透传 query（保住 sourceType/sourceId 发布深链）；`WorksManager` 新增 `embedded`（不重复滚动容器与标题）；`me/page.tsx` 增加第三 tab 并按 `?tab=works` 初始化；`navigation-tools` 移除 works 条目
