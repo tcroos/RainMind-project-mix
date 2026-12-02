@@ -14,17 +14,15 @@ VOZEB PRO 主应用：Next.js 16 App Router + React 19 + antd 6 + Tailwind 4 + z
 
 ## 2. 仓库与分支 —— 接手第一坑，务必看懂
 
-远端：`https://github.com/tcroos/RainMind_new.git`（public，2026-11-27 首次推送）
+远端：`https://github.com/tcroos/RainMind-project.git`（public）
 
-> 注意：仓库最初叫 `RainMind_old`，GitHub 上已改名为 `RainMind_new`。旧地址会 301 跳转但仍可用；一律用上面的新地址，避免同事 clone 时收到迁移提示。
+> 仓库改过两次名：`RainMind_old` → `RainMind_new` → `RainMind-project`。旧地址仍会 301 跳转，但 clone 时会收到迁移提示，容易让人误以为克隆错了仓库。一律用上面这个地址。
 
-| 分支 | 远端指向 | 说明 |
-| --- | --- | --- |
-| `main` | `47ed916` | **默认分支 = 最新代码**，clone 后直接用这条 |
-| `feat/3034-assets-redesign-1795521040` | `47ed916` | 与 main 内容相同，改造期工作分支 |
-| `feat/3034-frontend-local-dev` | `a244bf1` | 改造前快照，落后 45 个 commit，只读参考 |
+- 默认分支 `main`，受 ruleset `main protection` 保护（细则见 `AGENTS.md` §10.8）
+- **不要写死 commit sha 做判断**：当前状态一律用 `git log origin/main -1` / `git branch -r` 查
+- 长期分支只有 `main`；`feat/*`、`fix/*`、`ci/*`、`release/*` 都是临时分支，合入即删，不要依赖它们的 sha
 
-⚠️ **本地 `main` 分支 ≠ 远端 `main`**：本地 main 还停在旧基线 `65b62bb`，远端 main 是从当前工作分支推上去的 `47ed916`。**不要在本地 main 上开发，也不要 `git push --all`**（会把旧 main 覆盖远端）。开工前先 `git status --short` + `git branch -vv` 看清自己在哪。
+⚠️ **不要在本地 `main` 上开发**：所有改动走分支 + PR。直接 `git push origin main` 会被 ruleset 拦下（报 `GH006: Protected branch update failed`），加 `--force` 一样被拦。开工前先 `git status --short` + `git branch -vv` 确认自己在哪条分支。
 
 `VERSION.md` 里写的 tag / remote（`tcroos/rainmind-vozeb`）是上游信息，**与本仓库不一致**，判断版本一律以 `git log` 为准。
 
