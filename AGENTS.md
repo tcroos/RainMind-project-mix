@@ -278,7 +278,7 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 
 ### 10.4 分支与提交
 
-- 分支名 `agent/<issue-number>-<短slug>`，从当次 `origin/main` 起
+- 分支名由自动化后台的 `Branch prefix` 决定（已设为 `agent/`），形如 `agent/*`；手工改动按 `feat/*` / `fix/*` / `chore/*`。一律从当次 `origin/main` 起
 - 提交信息沿用 §5 的 scope 前缀，一次提交只装一件事
 - PR body 必须包含：关联 Issue、改动文件清单、验证方式、明确未覆盖的部分
 
@@ -308,7 +308,7 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 main 已由 ruleset `main protection` 保护。四个助手一律照下面执行：
 
 - **不许直接推 main**：`git push origin main` 会被拦。看到 `GH006: Protected branch update failed` 就说明推错地方了——立刻切回自己的分支，**不要**改加 `-f` 重试。
-- **只走 PR**：分支从当前 `origin/main` 起，命名 `feat/*` / `fix/*` / `chore/*`。PR 合入后删掉本地与远端临时分支。
+- **只走 PR**：分支从当前 `origin/main` 起。自动化 Agent 用后台 `Branch prefix`（`agent/`）生成的 `agent/*`，不要自己另起前缀；人工改动按 `feat/*` / `fix/*` / `chore/*`。PR 合入后删掉本地与远端临时分支。
 - **合并方式只有 squash**：merge commit 与 rebase 合并都会被拒，PR 里的多个提交会压成一个。
 - **必过检查**：`typecheck` / `lint` / `vitest`。本地先跑一遍，别把 CI 当第一次验证。
 - **PR 评论必须 Resolved** 才能合并；推了新提交会让旧审批作废，需要重新审批。
@@ -336,6 +336,7 @@ main 已由 ruleset `main protection` 保护。四个助手一律照下面执行
 - 2026-11-24 23:10 OWNER-SHELL 在 §8 记账侧边栏 Lovart 化改造提交；分区表与规则未改
 - 2026-12-02 02:35 新增 §10 第四方自动化契约（标签即授权范围、禁止 reset --hard / rebase / stash、每 PR 必须同步记账、命中条件即停下问人）；分区表与既有禁令未改，仅追加一节
 - 2026-12-02 03:38 追加 §10.8 分支保护与合并方式（禁直推 main、只走 PR、仅 squash、必过三检查、Agent 不自行合并），对应 ruleset `main protection` 正式启用；分区表未改
+- 2026-12-02 05:31 修正 §10.4 / §10.8 分支命名：改为与自动化后台 `Branch prefix=agent/` 对齐，原文 `agent/<issue-number>-<slug>` 与自动化默认 `openhands/issue` 冲突；分区表未改
 
 - [16:58] OWNER-SHELL **占用「主页 + 作品」整合**（用户指定选项 A）：`(user)/me/page.tsx`、`(user)/works/page.tsx`（改为重定向）、新增 `works/components/works-manager.tsx`、`constant/navigation-tools.ts` 去掉「作品」入口。做法：把作品管理整块抽成 `WorksManager`，作为主页第三个 tab「作品管理」；`/works` 永久重定向到 `/me?tab=works` 并透传 query（保住 sourceType/sourceId 深链）。**不动** works 的业务逻辑与 `work-publication-*` 文件，只搬位置。OWNER-PAGES 如正在改这两页请立刻提出
 - [17:44] OWNER-SHELL 提交 `2fabbc5`，**解除 16:58 的冻结**：主页吸收作品管理。`works/page.tsx` 内容整块搬进 `works/components/works-manager.tsx`（仅换位置与导出名，业务逻辑/接口/样式未改）；`works/page.tsx` 改为重定向到 `/me?tab=works` 并透传 query（保住 sourceType/sourceId 发布深链）；`WorksManager` 新增 `embedded`（不重复滚动容器与标题）；`me/page.tsx` 增加第三 tab 并按 `?tab=works` 初始化；`navigation-tools` 移除 works 条目
