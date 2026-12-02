@@ -1,0 +1,187 @@
+name: ci
+
+# PR 质量门：typecheck / lint / 单测。
+# e2e（playwright）刻意未纳入：需要浏览器与运行中的 dev server，更适合独立工作流或人工触发。
+# 注意：paths-ignore 会让纯文档改动完全不产生运行记录。若日后把本工作流设为 required check，
+# 必须改成"始终运行 + 内部判断是否跳过"，否则文档 PR 会永远卡在 pending。
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 单测默认走文件存储。缺省 provider 会要求 DATABASE_URL，而 CI runner 上没有 PostgreSQL。
+  VOZEB_PRO_DATABASE_PROVIDER: file
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  typecheck:
+    name: typecheck
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 运行 typecheck
+        run: pnpm typecheck
+
+      - name: 失败摘要
+        if: failure()
+        run: |
+          {
+            echo "## ❌ typecheck 失败"
+            echo ""
+            echo '`tsc --noEmit` 未通过。本地复现：'
+            echo ""
+            echo '```'
+            echo 'pnpm install --frozen-lockfile && pnpm typecheck'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=typecheck 失败::pnpm typecheck 未通过，详见上方 tsc 输出"
+
+  lint:
+    name: lint
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 运行 lint
+        run: pnpm lint
+
+      - name: 失败摘要
+        if: failure()
+        run: |
+          {
+            echo "## ❌ lint 失败"
+            echo ""
+            echo '`eslint . --quiet` 有 error 级问题。本地复现：'
+            echo ""
+            echo '```'
+            echo 'pnpm install --frozen-lockfile && pnpm lint'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=lint 失败::pnpm lint 未通过，详见上方 eslint 输出"
+
+  test:
+    name: vitest
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # 以下文件断言的是"仓库父目录"里的部署产物（docker-compose / nginx / render.yaml /
+      # .github/workflows 模板 / docs 品牌图）。本仓库是从更大的单仓里拍平出来的，父目录不存在，
+      # 这些用例在当前布局下必然 ENOENT。属于结构性失效，不是本次改动引起的。
+      - name: 运行单测
+        run: |
+          set -o pipefail
+          excludes=(
+            'scripts/compose-contract.test.mjs'
+            'scripts/nginx-contract.test.mjs'
+            'scripts/render-contract.test.mjs'
+            'scripts/release-check.test.mjs'
+            'scripts/release-workflow-contract.test.mjs'
+            'src/app/site-brand-assets.test.ts'
+          )
+          args=()
+          for f in "${excludes[@]}"; do args+=(--exclude "$f"); done
+          pnpm exec vitest run "${args[@]}" 2>&1 | tee vitest.log
+
+      - name: 失败摘要
+        if: failure()
+        run: |
+          files=$(grep -oE '^ FAIL +[^ >]+' vitest.log | awk '{print $2}' | sort -u | head -30 || true)
+          {
+            echo "## ❌ 单测失败"
+            echo ""
+            if [ -n "$files" ]; then
+              echo "失败文件："
+              echo ""
+              echo "$files" | while read -r f; do echo "- $f"; done
+              echo ""
+            else
+              echo "未解析到失败文件，可能失败在用例初始化阶段，详见运行日志。"
+              echo ""
+            fi
+            echo '已排除的 6 个部署契约用例（依赖仓库外路径，结构与本仓库不符）：'
+            echo ""
+            echo "- scripts/compose-contract.test.mjs"
+            echo "- scripts/nginx-contract.test.mjs"
+            echo "- scripts/render-contract.test.mjs"
+            echo "- scripts/release-check.test.mjs"
+            echo "- scripts/release-workflow-contract.test.mjs"
+            echo "- src/app/site-brand-assets.test.ts"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$files" ]; then
+            echo "::error title=单测失败::$(echo "$files" | tr '\n' ' ')"
+          else
+            echo "::error title=单测失败::详见运行日志"
+          fi
