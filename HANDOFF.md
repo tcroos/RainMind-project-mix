@@ -105,3 +105,12 @@ pnpm build               # 生产构建
 pnpm worker:generation   # 生成任务 worker（dev server 会自动拉起）
 pnpm backup:disaster     # 灾难备份
 ```
+
+## 9. 质量门与分支保护（2026-12-02 加入）
+
+- `.github/workflows/ci.yml`：每个 PR 跑 `typecheck` / `lint` / `vitest`。纯文档改动**不会跳过检查本身**，只跳过重活（`安装依赖`、`运行单测` 显示 skipped，job 结论仍是 success）——这样把三个检查设为必过后，文档 PR 不会永久 pending。
+- `.github/workflows/main-guard.yml`：push 到 main 时拦截非快进强推；从 PR 合并进来的推送只告警、不失败。
+- 单测在 CI 里统一 `VOZEB_PRO_DATABASE_PROVIDER=file`，不需要 PostgreSQL；本地跑全量单测也建议带上这个环境变量。
+- 6 个部署契约用例（compose / nginx / render / release-check / release-workflow-contract / site-brand-assets）断言的是**仓库父目录**里的部署产物。本仓库是从更大的单仓里拍平出来的，父目录不存在，已在 CI 中排除；重建父目录结构前，别把它们当成回归指标。
+- 本地 `main` 已对齐远端（`676c99d`），不再是旧基线 `65b62bb`。
+- 自动化侧的协作规则见 `AGENTS.md` §10（标签即授权范围、禁止 `reset --hard` / `rebase`、每个 PR 必须记账）。
