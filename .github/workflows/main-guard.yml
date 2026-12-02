@@ -1,0 +1,80 @@
+name: main-guard
+
+# 主干推送守卫：拦截非快进强推，并对绕过 PR 直推 main 发出警告。
+# 工作流由被推送的提交定义，若有人强推一个删掉本文件的提交，本工作流不会运行。
+# 这是工作流兜底方案的固有限制，彻底解法是启用 ruleset 强制 PR 并禁止强推。
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard:
+    name: 主干推送守卫
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出完整历史
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 拦截非快进强推
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          set -euo pipefail
+          zero=0000000000000000000000000000000000000000
+          forced="${FORCED:-false}"
+          if [ "$BEFORE" = "$zero" ]; then
+            echo "main 首次推送，跳过强推检查"
+            exit 0
+          fi
+          if [ "$forced" = "true" ]; then
+            echo "::error title=强制推送已拦截::检测到 forced=true，$BEFORE 被 $AFTER 改写"
+            exit 1
+          fi
+          if git merge-base --is-ancestor "$BEFORE" "$AFTER"; then
+            echo "快进推送，通过"
+            exit 0
+          fi
+          # 强推后旧提交可能已不可达，按 SHA 单独取回后再判定一次
+          if git fetch --no-tags --depth=1 origin "$BEFORE" >/dev/null 2>&1; then
+            if git merge-base --is-ancestor "$BEFORE" "$AFTER"; then
+              echo "快进推送（取回旧提交后确认），通过"
+              exit 0
+            fi
+          fi
+          echo "::error title=非快进推送已拦截::$BEFORE 不是 $AFTER 的祖先，主干历史被改写"
+          exit 1
+
+      - name: 检查是否绕过 PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.after }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          # 告警步骤只做提示，接口异常时按 0 处理，不让守卫本身失败
+          count=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null or .state == "open")] | length' 2>/dev/null || true)
+          case "$count" in ''|*[!0-9]*) count=0 ;; esac
+          if [ "$count" -gt 0 ]; then
+            echo "提交 $SHA 关联到 PR，流程正常"
+            exit 0
+          fi
+          echo "::warning title=绕过 PR 直推 main::提交 $SHA 未关联任何 Pull Request，由 @$ACTOR 直接推送"
+          {
+            echo "### ⚠️ 绕过 PR 直推 main"
+            echo
+            echo "- 提交：$SHA"
+            echo "- 推送者：@$ACTOR"
+            echo "- 建议：走 PR 流程；长期方案是在 GitHub Pro 上启用 ruleset 强制 PR 并禁止强推"
+          } >> "$GITHUB_STEP_SUMMARY"
