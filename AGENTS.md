@@ -248,6 +248,61 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 - 定期 `git merge` 收敛；合并冲突按 §6 处理
 - 同一分支不能同时检出到两个 worktree
 
+## 10. 第四方：自动化 Agent 契约
+
+除 SHELL / PAGES / CANVAS 之外，仓库还有一条**自动化流水线**（OpenHands：GitHub Issue → 沙箱 → PR）。它没有人的判断力，越界一次就是事故，所以单独定约。本节的约束**优先于**任何 Issue 描述里的"顺手"要求。
+
+### 10.1 资格：只有带标签的 Issue 才允许动手
+
+- 触发条件是 Issue 上带 `agent:shell` / `agent:pages` / `agent:canvas` / `agent:infra` 之一；无标签一律不启动
+- **标签即授权范围**。超出标签的目录一律禁止修改，包括"只改一行"和"顺手修一下"
+- 一个 Issue 只能带一个 `agent:*` 标签；需要跨域请拆成两个 Issue
+
+### 10.2 标签与允许目录
+
+| 标签 | 允许修改 | 禁止 |
+| --- | --- | --- |
+| `agent:shell` | `src/app/layout.tsx`、`src/app/(user)/layout.tsx`、`src/app/admin/layout.tsx`、`src/components/layout/`、`src/components/ui/`、`src/app/globals.css`、`src/app/styles/global-*.css`（`global-canvas-*` 除外） | 其余全部 |
+| `agent:pages` | `src/app/(user)/` 下的 me、profile、u、works、gallery、community、create、drama、wallet、billing、help、assets、prompts、my-prompts 各子目录、`src/components/profile/`、`src/components/works/` | 其余全部 |
+| `agent:canvas` | `src/app/(user)/canvas/`、`src/lib/canvas-*.ts`、`src/app/api/canvas/`、`src/app/styles/global-canvas-*.css` | 其余全部 |
+| `agent:infra` | `scripts/`、`.github/`、`README.md`、`HANDOFF.md` | `src/` 下全部业务代码 |
+
+`src/components/agent/`、`src/services/api/`、`src/stores/`、`src/lib/` 下的跨域工具**不属于任何标签**：确实需要改时，在 PR body 写明"需 X 方改动"并停下等人裁决，不要自己动。
+
+### 10.3 硬性禁止（违反即整 PR 作废）
+
+- `git reset --hard`、`git rebase`、`git stash`、`git checkout -- <file>`、`git push --force`
+- 切换分支、改写他人分支、直接推 `main`
+- 自起或重启 dev server（见 §7 裁决）；agent 侧只做只读探测
+- 修改本文件 `AGENTS.md`；需要改契约就开 Issue 交给人
+
+### 10.4 分支与提交
+
+- 分支名 `agent/<issue-number>-<短slug>`，从当次 `origin/main` 起
+- 提交信息沿用 §5 的 scope 前缀，一次提交只装一件事
+- PR body 必须包含：关联 Issue、改动文件清单、验证方式、明确未覆盖的部分
+
+### 10.5 每个 PR 必须同步记账
+
+- PR 内必须**追加**一行 §8 风格的记录：`- [HH:MM] OWNER-AUTOMATION <动作> <文件/目录> — <说明>`
+- 需要引用别的域的代码、改别人的测试断言、或判断与既有记账冲突时，**必须在 PR body 与 §8 同时显式披露**，等待归属方回复再继续
+- 记账只追加，不改别人的行（同 §8 规则）
+
+### 10.6 停下来问人的条件
+
+命中任一条即停止编码，把问题写进 Issue 评论并退出：
+
+- 需求模糊或存在多种合理解读
+- 需要改数据库 schema、鉴权、计费逻辑
+- 需要新增依赖
+- 预计改动超过 10 个文件或超过 400 行
+- typecheck / lint / 单测出现与本次改动无关的失败（在 PR 里说明，不要顺手改别人的代码）
+
+### 10.7 质量门
+
+- PR 必须让 `.github/workflows/ci.yml` 的 typecheck / lint / vitest 全绿才可提交评审
+- 部署契约类用例（compose / nginx / render / release-* / site-brand-assets）已在 CI 中显式排除，原因写在 `ci.yml` 注释里；**不要为了过门去改这些用例**
+
 ## 变更记录
 
 - 2026-11-24 12:53 初版，双助手（ME / PAGES）
@@ -266,6 +321,8 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 - 2026-11-24 23:00 OWNER-PAGES 在 §7 追加 dev server 禁令裁决（以 §7 为准，§8 18:32 特例不豁免），并在 §8 记账本轮跨域改动；分区表与其余规则未改
 - 2026-11-24 23:09 OWNER-CANVAS 在 §8 追加跨域复核与两笔画布提交记账；分区表与规则未改
 - 2026-11-24 23:10 OWNER-SHELL 在 §8 记账侧边栏 Lovart 化改造提交；分区表与规则未改
+- 2026-12-02 02:35 新增 §10 第四方自动化契约（标签即授权范围、禁止 reset --hard / rebase / stash、每 PR 必须同步记账、命中条件即停下问人）；分区表与既有禁令未改，仅追加一节
+
 - [16:58] OWNER-SHELL **占用「主页 + 作品」整合**（用户指定选项 A）：`(user)/me/page.tsx`、`(user)/works/page.tsx`（改为重定向）、新增 `works/components/works-manager.tsx`、`constant/navigation-tools.ts` 去掉「作品」入口。做法：把作品管理整块抽成 `WorksManager`，作为主页第三个 tab「作品管理」；`/works` 永久重定向到 `/me?tab=works` 并透传 query（保住 sourceType/sourceId 深链）。**不动** works 的业务逻辑与 `work-publication-*` 文件，只搬位置。OWNER-PAGES 如正在改这两页请立刻提出
 - [17:44] OWNER-SHELL 提交 `2fabbc5`，**解除 16:58 的冻结**：主页吸收作品管理。`works/page.tsx` 内容整块搬进 `works/components/works-manager.tsx`（仅换位置与导出名，业务逻辑/接口/样式未改）；`works/page.tsx` 改为重定向到 `/me?tab=works` 并透传 query（保住 sourceType/sourceId 发布深链）；`WorksManager` 新增 `embedded`（不重复滚动容器与标题）；`me/page.tsx` 增加第三 tab 并按 `?tab=works` 初始化；`navigation-tools` 移除 works 条目
 - [17:44] OWNER-SHELL 披露：`2fabbc5` 里 `me/page.tsx` 的封面高度 `sm:h-56→sm:h-44` 与 `my-profile-layout.test.ts` 的对应断言属 **OWNER-PAGES 的未提交改动**。因与我改的 tab 在同一文件、且拆开会让 HEAD 的测试与页面不一致，故一并入库。PAGES 若要单独归属或继续调封面，直接在其上继续提交即可
@@ -321,3 +378,4 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 - [11/27 23:34] **远端仓库改名**：GitHub 提示 `RainMind_old` 已迁移到 `https://github.com/tcroos/RainMind_new.git`（301 跳转，同一 repo，三条分支 SHA 完全一致）。已 `git remote set-url origin` 更新本地地址，并同步改 `HANDOFF.md` 的 clone 地址与说明。**给三方**：一律用 `RainMind_new` 地址，旧地址会收到迁移提示；push 时留意 remote 提示，不要再往 old 地址写。
 - [11/30 11:40] OWNER-CANVAS（画布样式验收 + antd reset 分层全站回归）跨域小改两处 className，均未提交：① `src/components/admin/admin-section-nav.tsx` 分组标题 `text-[10px] text-zinc-400 dark:text-zinc-600` → `text-xs text-zinc-500 dark:text-zinc-400`（reset 进 base 层后 10px 生效，中文分组名过小、深色对比度过低）；② `src/components/works/public-work-preview-modal.tsx`（OWNER-PAGES 域）「其他指示」`mt-7`→`mb-2 mt-5`、textarea 去掉 `mt-3`（分层后外边距生效，1440×900 下 textarea 被底栏截断）。未回退 reset 分层。验证：相关 vitest 91 文件/541 用例通过、改动文件 eslint 0 错、tsc 0 错。
 - [11/30 21:40] OWNER-CANVAS 上两条（12:30、11:40）所列改动已拆分提交：`6d7262b` 模型文案共享层、`647ced0` 层级表、`d1676b0` antd reset 分层（SHELL 域，含 admin-section-nav 与作品弹窗两处回退修正）、`43a6bf1` 保存、`7702797` 放置/剪贴板、`180943a` 生成面板、`9907013` 底栏/Agent/菜单/工具条。`next.config.ts` 本地改动未提交。
+- [02:35] OWNER-AUTOMATION 新增 `.github/workflows/ci.yml` 与 §10 契约：PR 门禁强制 typecheck / lint / vitest（单测统一 `VOZEB_PRO_DATABASE_PROVIDER=file`，并排除 6 个依赖仓库外路径的部署契约用例，原因写在 ci.yml 注释里）；未改任何业务代码，own 分支 `ci/quality-gates`
