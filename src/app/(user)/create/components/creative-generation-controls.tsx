@@ -290,12 +290,12 @@ export function CreativeGenerationControls({
                         <div className="w-[300px] p-1">
                             <p className="px-2 pb-2 text-sm font-semibold text-[var(--ink-1)]">选择生成数量</p>
                             <div
-                                className="relative grid rounded-full bg-black/[0.06] p-0 dark:bg-white/20"
+                                className="relative grid rounded-full bg-[var(--surface-soft)] p-0"
                                 style={{ gridTemplateColumns: `repeat(${countOptions.length}, minmax(0, 1fr))` }}
                             >
                                 <span
                                     aria-hidden
-                                    className="pointer-events-none absolute inset-y-[2px] rounded-full bg-white shadow-sm transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)] dark:bg-white/90"
+                                    className="pointer-events-none absolute inset-y-[2px] rounded-full bg-white shadow-sm transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)] dark:bg-white/20"
                                     style={{ left: `calc(${(activeCountIndex / countOptions.length) * 100}% + 2px)`, width: `calc(${100 / countOptions.length}% - 4px)` }}
                                 />
                                 {countOptions.map((option) => {
@@ -307,7 +307,7 @@ export function CreativeGenerationControls({
                                             aria-pressed={active}
                                             className={cn(
                                                 "relative z-10 h-10 rounded-full text-[13px] font-medium transition-colors",
-                                                active ? "text-[#1f2328]" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]",
+                                                active ? "text-[var(--ink-1)]" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]",
                                             )}
                                             onClick={() => onChangeGenerationPreference(activeCapability, { count: option.value })}
                                         >
@@ -334,23 +334,29 @@ export function CreativeGenerationControls({
                     open={durationPickerOpen}
                     onOpenChange={setDurationPickerOpen}
                     content={
-                        <div className="w-[320px] p-1">
-                            <p className="px-1 pb-3 text-[13px] font-medium text-[var(--ink-2)]">选择视频生成时长</p>
+                        <div className="w-[320px] px-1 py-2">
+                            <p className="px-1 pb-3 text-sm font-semibold text-[var(--ink-1)]">选择视频生成时长</p>
                             <div className="flex items-center gap-3 px-1">
-                                <input
-                                    type="range"
-                                    aria-label="拖动视频时长"
-                                    min={durationRange.values?.length ? 0 : durationRange.min}
-                                    max={durationRange.values?.length ? durationRange.values.length - 1 : durationRange.max}
-                                    step={1}
-                                    value={durationIndex}
-                                    className="min-w-0 flex-1 accent-[var(--brand-600)]"
-                                    onChange={(event) => {
-                                        const index = Number(event.target.value);
-                                        const seconds = durationRange.values?.length ? durationRange.values[index] : durationRange.normalize(index);
-                                        onChangeGenerationPreference("video", { seconds });
-                                    }}
-                                />
+                                <div className="min-w-0 flex-1">
+                                    <input
+                                        type="range"
+                                        aria-label="拖动视频时长"
+                                        min={durationRange.values?.length ? 0 : durationRange.min}
+                                        max={durationRange.values?.length ? durationRange.values.length - 1 : durationRange.max}
+                                        step={1}
+                                        value={durationIndex}
+                                        className="w-full min-w-0 accent-[var(--brand-600)]"
+                                        onChange={(event) => {
+                                            const index = Number(event.target.value);
+                                            const seconds = durationRange.values?.length ? durationRange.values[index] : durationRange.normalize(index);
+                                            onChangeGenerationPreference("video", { seconds });
+                                        }}
+                                    />
+                                    <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ink-3)]">
+                                        <span>{durationRange.values?.length ? durationRange.values[0] : durationRange.min}s</span>
+                                        <span>{durationRange.values?.length ? durationRange.values[durationRange.values.length - 1] : durationRange.max}s</span>
+                                    </div>
+                                </div>
                                 <div className="inline-flex h-10 items-center gap-1 rounded-xl bg-[var(--surface-inset)] px-3">
                                     <input
                                         type="number"
