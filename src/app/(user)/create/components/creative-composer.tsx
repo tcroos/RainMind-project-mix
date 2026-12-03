@@ -53,7 +53,6 @@ export function CreativeComposer({
     selectedSkill,
     models,
     selectedModels,
-    smartPlanning,
     creationMode,
     modeOptions,
     openSkillPickerSignal,
@@ -68,8 +67,6 @@ export function CreativeComposer({
     onSelectSkill,
     onRemoveSkill,
     onSelectModel,
-    onClearModels,
-    onToggleSmartPlanning,
     onChangeCreationMode,
     onChangeGenerationCapability,
     onChangeGenerationPreference,
@@ -99,7 +96,6 @@ export function CreativeComposer({
     selectedSkill?: SkillOption;
     models: CreativeModelOption[];
     selectedModels: CreativeModelOption[];
-    smartPlanning: boolean;
     creationMode: "agent" | CreativeGenerationMode;
     /** 首页「生成 / Agent 画布」切换：限定可选的创作类型；只剩一项时不显示类型选择 */
     modeOptions?: ReadonlyArray<"agent" | CreativeGenerationMode>;
@@ -118,8 +114,6 @@ export function CreativeComposer({
     onSelectSkill: (skill: SkillOption) => void;
     onRemoveSkill: () => void;
     onSelectModel: (model: CreativeModelOption) => void;
-    onClearModels: () => void;
-    onToggleSmartPlanning: () => void;
     onChangeCreationMode: (mode: "agent" | CreativeGenerationMode) => void;
     onChangeGenerationCapability: (capability: CreativeModelOption["capability"]) => void;
     onChangeGenerationPreference: (capability: CreativeModelOption["capability"], patch: Record<string, string | number | boolean>) => void;
@@ -165,7 +159,8 @@ export function CreativeComposer({
     const frameMode = videoPreference?.referenceMode || "reference";
     const showVideoFrames = shouldShowVideoFrameControls(creationMode, generationPreferences);
     const frameAssetIds = new Set([videoPreference?.firstFrameAssetId, videoPreference?.lastFrameAssetId].filter(Boolean));
-    const composerPopoverPlacement = "topLeft" as const;
+    /* 首页输入框在页面中部，下拉卡片向下展开；进入对话后输入框吸底，仍向上弹出避免被浏览器底边裁掉 */
+    const composerPopoverPlacement = (centered ? "bottomLeft" : "topLeft") as "bottomLeft" | "topLeft";
     const syncPromptScrollProgress = useCallback(
         (element?: HTMLTextAreaElement) => {
             const textarea = element || inputRef.current?.resizableTextArea?.textArea;
@@ -508,7 +503,7 @@ export function CreativeComposer({
                 data-compact={compact ? "true" : "false"}
                 data-floating={floating ? "true" : "false"}
                 className={cn(
-                    "creative-composer [background-image:var(--surface-panel-gradient)] backdrop-blur-xl transition-[border-radius,padding,box-shadow] duration-200",
+                    "creative-composer bg-[var(--surface-panel)] transition-[border-radius,padding,box-shadow] duration-200",
                     floating
                         ? "shadow-[0_1px_2px_rgba(17,17,19,0.05),0_12px_28px_-12px_rgba(17,17,19,0.20),0_28px_48px_-26px_rgba(17,17,19,0.16)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_2px_6px_rgba(0,0,0,0.5),0_16px_32px_-12px_rgba(0,0,0,0.62)]"
                         : "shadow-[0_1px_2px_rgba(17,17,19,0.04),0_18px_40px_-30px_rgba(17,17,19,0.20)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_40px_-30px_rgba(0,0,0,0.65)]",
@@ -541,7 +536,7 @@ export function CreativeComposer({
                     </div>
                 ) : null}
                 {!compact && (showVideoFrames || mediaAttachments.length > 0) ? (
-                    <div data-testid="creative-reference-media-row" aria-label="本轮参考素材" className="relative z-[3] mb-1 flex min-w-0 items-center gap-1.5 overflow-hidden bg-white px-1 dark:bg-[#181b20]">
+                    <div data-testid="creative-reference-media-row" aria-label="本轮参考素材" className="relative z-[3] mb-1 flex min-w-0 items-center gap-1.5 overflow-hidden px-5 sm:px-6">
                         {showVideoFrames ? (
                             <CreativeVideoFrameControls
                                 mode={frameMode}
@@ -611,7 +606,13 @@ export function CreativeComposer({
                     <div className="hide-scrollbar scroll-fade-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
                         {visibleModeOptions.length === 2 && modeOptions && !modeOptions.includes("agent") ? (
                             /* 首页「生成」只有图片 / 视频两种：直接给分段切换，少点一次弹窗 */
-                            <div role="radiogroup" aria-label="创作类型" data-testid="creative-mode-segmented" className="inline-flex h-8 shrink-0 items-center rounded-[10px] bg-white/15 p-0.5 backdrop-blur-xl dark:bg-white/10">
+                            <div role="radiogroup" aria-label="创作类型" data-testid="creative-mode-segmented" className="relative inline-grid h-8 shrink-0 grid-cols-2 items-center rounded-full bg-black/[0.06] p-0 backdrop-blur-xl dark:bg-white/20">
+                                {/* 选中态滑块：圆头胶囊，四周 2px 内边距，悬在轨道里 */}
+                                <span
+                                    aria-hidden
+                                    className="pointer-events-none absolute inset-y-[2px] w-[calc(50%-4px)] rounded-full bg-white transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)]"
+                                    style={{ left: visibleModeOptions.findIndex((option) => option.value === creationMode) === 1 ? "calc(50% + 2px)" : "2px" }}
+                                />
                                 {visibleModeOptions.map((option) => {
                                     const selected = option.value === creationMode;
                                     return (
@@ -622,10 +623,10 @@ export function CreativeComposer({
                                             aria-checked={selected}
                                             onClick={() => onChangeCreationMode(option.value)}
                                             /* 全局 .workspace-shell button 的文字色带 !important，选中态反色只能写行内 */
-                                            style={selected ? { color: "#18181b", backgroundColor: "#fff" } : undefined}
+                                            style={selected ? { color: "#18181b" } : undefined}
                                             className={cn(
-                                                "inline-flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors",
-                                                selected ? "shadow-[0_1px_3px_rgba(17,17,19,0.15)]" : "text-[var(--ink-1)] opacity-80 hover:opacity-100",
+                                                "relative z-10 inline-flex h-7 items-center justify-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors duration-300",
+                                                selected ? "" : "text-[var(--ink-1)] opacity-80 hover:opacity-100",
                                             )}
                                         >
                                             <CreativeModeIcon mode={option.value} />
@@ -698,14 +699,11 @@ export function CreativeComposer({
                         <CreativeGenerationControls
                             models={models}
                             selectedModels={selectedModels}
-                            smartPlanning={smartPlanning}
                             creationMode={creationMode}
                             generationPreferences={generationPreferences}
                             capabilityProfileOverride={creationMode === "video" ? referenceProfile : undefined}
                             placement={composerPopoverPlacement}
                             onSelectModel={onSelectModel}
-                            onClearModels={onClearModels}
-                            onToggleSmartPlanning={onToggleSmartPlanning}
                             onCapabilityChange={onChangeGenerationCapability}
                             onChangeGenerationPreference={onChangeGenerationPreference}
                         />
@@ -817,7 +815,6 @@ export function CreativeComposer({
                             <span aria-hidden data-testid="creative-skill-picker-anchor" className="inline-block h-8 w-0 shrink-0" />
                         </Popover>
                     </div>
-                    {!compact && value.trim() ? <span data-testid="composer-keyboard-hint" className="hidden shrink-0 text-[11px] text-[var(--ink-3)] lg:inline">↵ 发送 · ⇧↵ 换行</span> : null}
                     {estimatedCostSummary}
                     <Tooltip title={busy ? "停止生成" : "发送"}>
                         <Button

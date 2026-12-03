@@ -1,6 +1,21 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { creativeComposerCompactIconButtonClass, creativeComposerIconButtonClass, creativeComposerSendButtonClass, creativeComposerToolButtonClass } from "@/components/creative-composer-styles";
+
+describe("creative composer reference row", () => {
+    it("never paints a full-width strip behind reference thumbnails", async () => {
+        const source = await readFile(resolve(process.cwd(), "src/app/(user)/create/components/creative-composer.tsx"), "utf8");
+        const row = source.match(/<div data-testid="creative-reference-media-row"[^\n]*/)?.[0] || "";
+        // 参考素材行必须透出输入框本身的玻璃渐变，不能再写死白色/深色通栏底色
+        expect(row).toContain("creative-reference-media-row");
+        expect(row).not.toContain("bg-white");
+        expect(row).not.toContain("dark:bg-[#181b20]");
+        // 缩略图左边缘与下方工具栏「+」图标对齐：工具栏 px-3 sm:px-4 + 按钮内 8px 图标留白
+        expect(row).toContain("px-5 sm:px-6");
+    });
+});
 
 describe("creativeComposerToolButtonClass", () => {
     it("only keeps the active palette while its popover is open", () => {

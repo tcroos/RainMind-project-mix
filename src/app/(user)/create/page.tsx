@@ -82,7 +82,6 @@ export default function CreatePage() {
     const [skillsLoading, setSkillsLoading] = useState(true);
     const [selectedSkillId, setSelectedSkillId] = useState<string>();
     const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
-    const [smartPlanning, setSmartPlanning] = useState(true);
     const [creationMode, setCreationMode] = useState<"agent" | CreativeGenerationMode>("image");
     /* 首页参照即梦：「生成」只做图片 / 视频；「Agent 画布」把需求带进一块新画布，由画布里的 Agent 编排 */
     const [homeTab, setHomeTab] = useState<"generate" | "canvas">("generate");
@@ -379,10 +378,6 @@ export default function CreatePage() {
             }
             return;
         }
-        if (!smartPlanning && !selectedModelIds.length) {
-            message.warning("请选择一个模型，或重新开启智能规划");
-            return;
-        }
         const videoPreference = generationPreferences.video;
         const videoFrameModeActive = shouldShowVideoFrameControls(creationMode, generationPreferences);
         if (videoFrameModeActive && videoPreference?.referenceMode === "first_frame" && !videoPreference.firstFrameAssetId) {
@@ -412,7 +407,7 @@ export default function CreatePage() {
                 await agent.submit(prompt, {
                     publicPrompt: publicCreativeAssetPrompt(prompt),
                     skillIds: selectedSkillId ? [selectedSkillId] : [],
-                    ...(!smartPlanning && selectedModelIds.length ? { modelIds: selectedModelIds } : {}),
+                    ...(selectedModelIds.length ? { modelIds: selectedModelIds } : {}),
                     ...(Object.keys(preferences).length ? { preferences } : {}),
                 })
             ) {
@@ -548,7 +543,6 @@ export default function CreatePage() {
 
     const selectModel = (model: (typeof modelOptions)[number]) => {
         setSelectedModelIds([model.id]);
-        setSmartPlanning(false);
         setGenerationPreferences((preferences) => reconcileCreativeGenerationPreferences(preferences, [model]));
         window.requestAnimationFrame(() => inputRef.current?.focus());
     };
@@ -569,11 +563,9 @@ export default function CreatePage() {
         });
         if (mode === "agent") {
             setSelectedModelIds([]);
-            setSmartPlanning(true);
             return;
         }
         setSelectedModelIds([]);
-        setSmartPlanning(true);
     };
 
     const changeGenerationCapability = (capability: CreativeGenerationMode) => {
@@ -790,7 +782,6 @@ export default function CreatePage() {
             selectedSkill={selectedSkill}
             models={modelOptions}
             selectedModels={selectedModels}
-            smartPlanning={smartPlanning}
             creationMode={creationMode}
             openSkillPickerSignal={skillPickerSignal}
             allowSkills={showConversation || homeTab === "canvas"}
@@ -814,16 +805,6 @@ export default function CreatePage() {
             onSelectSkill={selectSkill}
             onRemoveSkill={() => setSelectedSkillId(undefined)}
             onSelectModel={selectModel}
-            onClearModels={() => {
-                setSelectedModelIds([]);
-                setSmartPlanning(true);
-            }}
-            onToggleSmartPlanning={() => {
-                setSmartPlanning((enabled) => {
-                    if (!enabled) setSelectedModelIds([]);
-                    return !enabled;
-                });
-            }}
             onChangeCreationMode={changeCreationMode}
             onChangeGenerationCapability={changeGenerationCapability}
             onChangeGenerationPreference={changeGenerationPreference}
@@ -1032,7 +1013,19 @@ export default function CreatePage() {
                                     <div className="relative z-10 text-center">
                                         <h1 className="sr-only">{siteTitle} 创作 Agent</h1>
                                         <CreateHeroHeadline />
-                                        <div role="tablist" aria-label="创作方式" data-testid="create-home-tabs" className="mx-auto mt-3 inline-flex rounded-full bg-white/15 p-1 backdrop-blur-xl dark:bg-white/10 sm:mt-3.5">
+                                        <div role="tablist" aria-label="创作方式" data-testid="create-home-tabs" className="relative mx-auto mt-3 inline-flex rounded-full bg-black/[0.06] p-0 backdrop-blur-xl dark:bg-white/20 sm:mt-3.5">
+                                            {/* 选中态滑块：圆头胶囊，四周 2px 内边距，悬在轨道里；浅色纯白、深色叠柔光渐变 */}
+                                            <span
+                                                aria-hidden
+                                                className="pointer-events-none absolute inset-y-[2px] w-[calc(50%-4px)] overflow-hidden rounded-full bg-white transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)]"
+                                                style={{ left: homeTab === "canvas" ? "calc(50% + 2px)" : "2px" }}
+                                            >
+                                                <span
+                                                    aria-hidden
+                                                    className="absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+                                                    style={{ background: "radial-gradient(130% 170% at 10% 35%, #ffd8b0 0%, rgba(255,216,176,0) 55%), radial-gradient(130% 170% at 90% 65%, #c9e2ff 0%, rgba(201,226,255,0) 55%), #ffffff" }}
+                                                />
+                                            </span>
                                             {([
                                                 { key: "generate", label: "生成" },
                                                 { key: "canvas", label: "Agent 画布" },
@@ -1044,10 +1037,10 @@ export default function CreatePage() {
                                                     aria-selected={homeTab === tab.key}
                                                     onClick={() => changeHomeTab(tab.key)}
                                                     /* 全局 .workspace-shell button 的文字色带 !important，选中态的反色只能写在 style 里 */
-                                                    style={homeTab === tab.key ? { color: "var(--surface-canvas)", backgroundColor: "var(--ink-1)" } : undefined}
+                                                    style={homeTab === tab.key ? { color: "#1f2328" } : undefined}
                                                     className={cn(
-                                                        "h-9 min-w-[120px] rounded-full px-6 text-[14px] font-medium transition-colors sm:min-w-[150px]",
-                                                        homeTab === tab.key ? "shadow-sm" : "text-[var(--ink-2)] hover:text-[var(--ink-1)]",
+                                                        "relative z-10 h-9 w-[120px] rounded-full px-6 text-[14px] font-medium transition-colors duration-300 sm:w-[150px]",
+                                                        homeTab === tab.key ? "" : "text-[var(--ink-2)] hover:text-[var(--ink-1)]",
                                                     )}
                                                 >
                                                     {tab.label}
@@ -1068,7 +1061,7 @@ export default function CreatePage() {
                                     {/* 占位锚点：任何时候都留在输入区原位，既托住滚动位置，也作为“输入框底边”的测量基准 */}
                                     <div ref={dockAnchorRef} aria-hidden data-testid="creative-composer-dock-anchor" className={cn("w-full shrink-0", homeDocked && "mt-5 sm:mt-8")} style={{ height: homeDocked ? dockSpacerHeight : 0 }} />
                                     {/* 快捷 Skill（参照 Seko）：带缩略图的胶囊卡片，选中高亮；末尾「更多 Skill」打开完整选择器 */}
-                                    <div data-testid="create-skill-shortcuts" className="hide-scrollbar mt-3 flex w-full max-w-[1200px] min-w-0 items-center justify-start gap-2 overflow-x-auto py-1 sm:mt-4 sm:justify-center">
+                                    <div data-testid="create-skill-shortcuts" className="hide-scrollbar mt-5 flex w-full max-w-[1200px] min-w-0 items-center justify-start gap-2 overflow-x-auto py-1 sm:mt-6 sm:justify-center">
                                         {skillsLoading
                                             ? Array.from({ length: 4 }, (_, index) => <span key={index} className="h-11 w-36 shrink-0 animate-pulse rounded-xl bg-[var(--surface-inset)]" />)
                                             : skills.slice(0, 5).map((skill) => {
@@ -1115,7 +1108,7 @@ export default function CreatePage() {
                                     <CreateBannerCarousel />
                                 </div>
                                 {/* 社区作品区：纯文字 tab + 分类（吸顶）、瀑布流、悬停播视频、滚动自动续页 */}
-                                <div className="mx-auto w-full max-w-[1600px] px-2.5 pb-24 sm:px-8">
+                                <div className="mx-auto w-full max-w-[1920px] px-2 pb-24 sm:px-8">
                                     <CreateInspirationGallery
                                         onUsePrompt={usePublicPrompt}
                                         onUseImage={usePublicImage}

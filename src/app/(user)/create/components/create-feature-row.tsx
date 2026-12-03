@@ -23,7 +23,7 @@ export function CreateFeatureRow() {
     const latestLabel = latestProject ? `继续：${latestProject.title || "未命名项目"}` : "我的画布项目";
 
     return (
-        <section className="mt-5 w-full sm:mt-6" aria-labelledby="create-feature-heading" data-testid="create-feature-row">
+        <section className="mt-8 w-full sm:mt-10" aria-labelledby="create-feature-heading" data-testid="create-feature-row">
             <h2 id="create-feature-heading" className="mb-2.5 text-lg font-normal text-[var(--ink-1)]">
                 特色功能
             </h2>

@@ -5,8 +5,9 @@ import { useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
-export function VideoQualityField({ value, options, allowCustom = true, onChange }: { value: string; options: readonly { value: string; label: string; shortLabel?: string }[]; allowCustom?: boolean; onChange: (value: string) => void }) {
+export function VideoQualityField({ value, options, allowCustom = true, sliding = false, onChange }: { value: string; options: readonly { value: string; label: string; shortLabel?: string }[]; allowCustom?: boolean; sliding?: boolean; onChange: (value: string) => void }) {
     const customSelected = !options.some((option) => option.value === value);
+    const selectedIndex = options.findIndex((option) => option.value === value);
     const [draft, setDraft] = useState(customSelected ? value : "");
 
     useEffect(() => {
@@ -15,12 +16,36 @@ export function VideoQualityField({ value, options, allowCustom = true, onChange
 
     return (
         <div className="grid gap-1.5">
-            <p className="text-[11px] font-medium text-[#7b8591] dark:text-[#98a2ae]">清晰度</p>
-            <div className="grid gap-1" style={optionGridStyle(options.length)} role="group" aria-label="选择视频清晰度">
-                {options.map((option) => (
-                    <OptionButton key={option.value} selected={value === option.value} label={option.shortLabel || option.label} ariaLabel={`选择视频清晰度 ${option.label}`} onClick={() => onChange(option.value)} />
-                ))}
-            </div>
+            <p className={cn("font-medium text-[#7b8591] dark:text-[#98a2ae]", sliding ? "text-[13px]" : "text-[11px]")}>清晰度</p>
+            {sliding ? (
+                <div className="relative grid min-w-0 gap-0 rounded-xl bg-[var(--surface-soft)] p-1" style={{ gridTemplateColumns: `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))` }} role="group" aria-label="选择视频清晰度">
+                    {selectedIndex >= 0 ? (
+                        <span
+                            aria-hidden
+                            className="pointer-events-none absolute inset-y-1 rounded-[10px] bg-white shadow-sm transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)] dark:bg-white/20"
+                            style={{ left: `calc(4px + ${selectedIndex} * (100% - 8px) / ${options.length})`, width: `calc((100% - 8px) / ${options.length})` }}
+                        />
+                    ) : null}
+                    {options.map((option) => (
+                        <button
+                            key={option.value}
+                            type="button"
+                            className={cn("relative z-10 h-8 min-w-0 rounded-[10px] px-1 text-[12px] transition-colors", value === option.value ? "font-medium text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:text-[var(--ink-1)]")}
+                            onClick={() => onChange(option.value)}
+                            aria-label={`选择视频清晰度 ${option.label}`}
+                            aria-pressed={value === option.value}
+                        >
+                            {option.shortLabel || option.label}
+                        </button>
+                    ))}
+                </div>
+            ) : (
+                <div className="grid gap-1" style={optionGridStyle(options.length)} role="group" aria-label="选择视频清晰度">
+                    {options.map((option) => (
+                        <OptionButton key={option.value} selected={value === option.value} label={option.shortLabel || option.label} ariaLabel={`选择视频清晰度 ${option.label}`} onClick={() => onChange(option.value)} />
+                    ))}
+                </div>
+            )}
             {allowCustom ? (
                 <label
                     className={cn(

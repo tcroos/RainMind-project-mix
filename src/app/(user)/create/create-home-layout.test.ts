@@ -10,7 +10,7 @@ describe("create Agent home layout", () => {
             readFile(resolve(process.cwd(), "src/app/(user)/create/components/creative-messages.tsx"), "utf8"),
             readFile(resolve(process.cwd(), "src/app/(user)/create/components/creative-conversation-list.tsx"), "utf8"),
             readFile(resolve(process.cwd(), "src/app/(user)/create/components/creative-generation-controls.tsx"), "utf8"),
-            readFile(resolve(process.cwd(), "src/components/creative-generation-preferences.tsx"), "utf8"),
+            readFile(resolve(process.cwd(), "src/components/create-generation-preferences.tsx"), "utf8"),
             readFile(resolve(process.cwd(), "src/app/(user)/create/components/create-feature-row.tsx"), "utf8"),
             readFile(resolve(process.cwd(), "src/app/(user)/create/components/create-inspiration-gallery.tsx"), "utf8"),
             readFile(resolve(process.cwd(), "src/components/works/public-work-preview-modal.tsx"), "utf8"),
@@ -106,7 +106,7 @@ describe("create Agent home layout", () => {
         expect(composer).toContain("transition hover:bg-[#eef3f6] dark:hover:bg-[#29323a]");
         expect(composer).toContain('selected ? "text-[#20242a] dark:text-white"');
         expect(composer).not.toContain('selected ? "bg-[#eef3f6]');
-        expect(composer).toContain('const composerPopoverPlacement = "topLeft" as const');
+        expect(composer).toContain('const composerPopoverPlacement = (centered ? "bottomLeft" : "topLeft")');
         expect(composer).toContain("placement={composerPopoverPlacement}");
         expect(composer).not.toContain("上传中");
         expect(composer).toContain("data-delete-indicator");
@@ -128,10 +128,11 @@ describe("create Agent home layout", () => {
         expect(composer).toContain("creativeComposerIconButtonClass(false)");
         expect(composer).toContain("creativeComposerSendButtonClass");
         expect(composer).toContain('rounded-[20px] p-0');
-        // 输入框不描边，靠面板渐变 + 落影浮在画布上
-        expect(composer).toContain("[background-image:var(--surface-panel-gradient)]");
+        // 面板用不透明纯色底，去掉径向泛光与玻璃透光
+        expect(composer).toContain("bg-[var(--surface-panel)]");
+        expect(composer).not.toContain("surface-panel-gradient");
         expect(composer).not.toContain("border border-[#e8ebef]");
-        expect(generationControls).toContain("智能模型");
+        expect(generationControls).not.toContain("智能模型");
         expect(generationControls).toContain("选择模型");
         expect(generationControls).toContain('type="radio"');
         expect(generationControls).not.toContain('type="checkbox"');
@@ -150,7 +151,7 @@ describe("create Agent home layout", () => {
         expect(preferences).toContain("视频生成");
         expect(preferences).toContain("音频生成");
         expect(preferences).toContain("生成参数");
-        expect(preferences).toContain(">比例</p>");
+        expect(preferences).toContain("画面比例");
         expect(preferences).toContain("1080P");
         expect(preferences).toContain("选择音色");
         expect(preferences).toContain("<Select");
@@ -167,9 +168,10 @@ describe("create Agent home layout", () => {
         expect(inspiration).toContain("复制提示词");
         expect(inspiration).toContain("使用图片");
         expect(inspiration).toContain("listPublicGallery");
-        // 作品区是按原始比例错落的瀑布流 + 无限滚动，文字悬停浮出
-        expect(inspiration).toContain("<ResponsiveMasonryGrid");
-        expect(inspiration).toContain("xl:grid-cols-5");
+        // 作品区是列式瀑布流（最短列优先）+ 无限滚动，空态用本地预设预览
+        expect(inspiration).toContain("<ColumnMasonry");
+        expect(inspiration).toContain("PRESET_MEDIA");
+        expect(inspiration).toContain("预设示例瀑布流");
         expect(inspiration).toContain("clampRatio");
         expect(inspiration).toContain("IntersectionObserver");
         expect(inspiration).toContain("nextCursor");

@@ -2,12 +2,12 @@
 
 import type { MenuProps } from "antd";
 import { App, Dropdown } from "antd";
-import { Copy, Ellipsis, Eye, FileText, ImagePlus, LoaderCircle, Plus, RefreshCw, Search, Video } from "lucide-react";
+import { Copy, Ellipsis, Eye, FileText, ImagePlus, LoaderCircle, RefreshCw, Search, Video } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { PublicWorkPreviewModal } from "@/components/works/public-work-preview-modal";
-import { ResponsiveMasonryGrid } from "@/components/works/responsive-masonry-grid";
+import { ColumnMasonry, type ColumnMasonryItem } from "./column-masonry";
 import { PublicCreatorModal } from "@/components/works/public-creator-modal";
 import { PublicWorkLikeButton } from "@/components/works/public-work-like-button";
 import { imagePreviewUrl } from "@/lib/media-image-url";
@@ -21,6 +21,52 @@ const categories = [{ value: "", label: "全部" }, ...WORK_CATEGORY_OPTIONS];
 
 const PAGE_SIZE = 20;
 const SKELETON_RATIOS = ["3 / 4", "16 / 9", "1 / 1", "4 / 5", "9 / 14", "4 / 3"];
+
+/* 预设示例：本地图片/视频，比例刻意做错落，便于直接预览列式瀑布流效果 */
+type PresetMedia = { key: string; src: string; ratio: number; title: string; poster?: string; video?: boolean };
+const PRESET_MEDIA: PresetMedia[] = [
+    { key: "p1", src: "/empty-cover-2.jpg", ratio: 0.75, title: "霓虹街角 · 城市夜色" },
+    { key: "p2", src: "/quick-entry/drama.webp", ratio: 16 / 9, title: "短剧分镜 · 雨夜对白" },
+    { key: "p3", src: "/create/hero-loop.mp4", poster: "/create/hero-poster.jpg", ratio: 16 / 9, title: "动态光效 · 循环短片", video: true },
+    { key: "p4", src: "/library/prompt-empty-banner.webp", ratio: 1.6, title: "提示词画布 · 灵感采集" },
+    { key: "p5", src: "/skills/character.webp", ratio: 0.8, title: "角色设定 · 人物三视图" },
+    { key: "p6", src: "/empty-cover-3.jpg", ratio: 1, title: "产品海报 · 极简构图" },
+    { key: "p7", src: "/skills/beauty.webp", ratio: 0.68, title: "人像精修 · 柔光特写" },
+    { key: "p8", src: "/quick-entry/wallet.webp", ratio: 1.5, title: "活动主视觉 · 积分权益" },
+    { key: "p9", src: "/skills/ecommerce.webp", ratio: 0.86, title: "商品场景 · 夏日陈列" },
+    { key: "p10", src: "/create/hero-loop-light.mp4", poster: "/create/hero-poster-light.jpg", ratio: 16 / 9, title: "动态预览 · 浅色版", video: true },
+    { key: "p11", src: "/profile-cover.webp", ratio: 1.35, title: "封面横幅 · 渐变空间" },
+    { key: "p12", src: "/skills/motion.webp", ratio: 0.78, title: "动态分镜 · 镜头推移" },
+    { key: "p13", src: "/library/asset-empty-banner.webp", ratio: 1.55, title: "素材库 · 批量管理" },
+    { key: "p14", src: "/skills/drama.webp", ratio: 0.9, title: "剧情短片 · 场景切换" },
+    { key: "p15", src: "/empty-cover-1.jpg", ratio: 1.2, title: "概念预览 · 空镜构图" },
+];
+
+function PresetCard({ media }: { media: PresetMedia }) {
+    const videoRef = useRef<HTMLVideoElement>(null);
+    return (
+        <article
+            className="group relative w-full overflow-hidden rounded-[12px] bg-[var(--surface-inset)] text-white"
+            style={{ aspectRatio: media.ratio }}
+            onMouseEnter={() => void videoRef.current?.play().catch(() => undefined)}
+            onMouseLeave={() => {
+                if (!videoRef.current) return;
+                videoRef.current.pause();
+                videoRef.current.currentTime = 0;
+            }}
+        >
+            {media.video ? (
+                <video ref={videoRef} src={media.src} poster={media.poster} muted loop playsInline preload="metadata" className="size-full object-cover" />
+            ) : (
+                <img src={media.src} alt={media.title} loading="lazy" className="size-full object-cover transition-transform duration-500 group-hover:scale-[1.04]" />
+            )}
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-2.5 pb-2 pt-8">
+                <div className="truncate text-[12px] font-medium [text-shadow:0_1px_6px_rgba(0,0,0,.4)]">{media.title}</div>
+                <span className="mt-1 inline-block rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] backdrop-blur-sm">预设</span>
+            </div>
+        </article>
+    );
+}
 
 /* 媒体比例在加载后才知道：先用占位比例，拿到原始宽高后再撑开，极端比例裁到 0.6~1.8 */
 function clampRatio(width: number, height: number) {
@@ -132,20 +178,9 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
     };
 
     const previewItem = items.find((item) => item.slug === previewSlug);
-    /* 精选图片作品做成横跨两列的大卡，但每 8 张里最多一张，避免满屏大卡 */
-    const colSpans = useMemo(() => {
-        let lastWide = -8;
-        return items.map((item, index) => {
-            if (item.isFeatured && item.preview?.mediaType === "image" && index - lastWide >= 8) {
-                lastWide = index;
-                return 2;
-            }
-            return 1;
-        });
-    }, [items]);
     /* 点开作品：从卡片位置放大到屏幕中央的过渡，弹窗随后淡入 */
     const [zoom, setZoom] = useState<{ src: string; rect: DOMRect; phase: "start" | "end" } | null>(null);
-    const openWithZoom = (item: PublicGalleryItem, element: HTMLElement | null) => {
+    const openWithZoom = useCallback((item: PublicGalleryItem, element: HTMLElement | null) => {
         const media = element?.querySelector("img,video") as HTMLImageElement | HTMLVideoElement | null;
         const src = media ? (media instanceof HTMLVideoElement ? media.poster || "" : media.currentSrc || media.src) : "";
         const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -157,10 +192,32 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
         requestAnimationFrame(() => requestAnimationFrame(() => setZoom((value) => (value ? { ...value, phase: "end" } : value))));
         window.setTimeout(() => setPreviewSlug(item.slug), 260);
         window.setTimeout(() => setZoom(null), 520);
-    };
+    }, [setPreviewSlug]);
+    /* 列式瀑布流：比例用于预估卡片高度，把新卡放进当前最短的一列 */
+    const masonryItems = useMemo<ColumnMasonryItem[]>(
+        () =>
+            items.map((item) => {
+                const ratio = item.preview?.mediaType === "video" ? 16 / 9 : 4 / 5;
+                return {
+                    key: item.slug,
+                    ratio,
+                    node: <InspirationCard item={item} importing={importingSlug === item.slug} onOpen={(element) => openWithZoom(item, element)} onOpenAuthor={setCreatorUsername} onUsePrompt={onUsePrompt} onUseImage={() => void importImage(item)} />,
+                };
+            }),
+        [items, importingSlug, onUsePrompt, openWithZoom, setCreatorUsername],
+    );
+    const presetItems = useMemo<ColumnMasonryItem[]>(
+        () =>
+            PRESET_MEDIA.map((media) => ({
+                key: media.key,
+                ratio: media.ratio,
+                node: <PresetCard media={media} />,
+            })),
+        [],
+    );
 
     return (
-        <section className="mt-10 w-full" aria-labelledby="create-inspiration-heading" data-testid="create-inspiration-gallery">
+        <section className="mt-5 w-full" aria-labelledby="create-inspiration-heading" data-testid="create-inspiration-gallery">
             {/* 标签、搜索与分类吸顶：瀑布流很长，滚下去也能直接切换 */}
             <div data-testid="create-inspiration-sticky" className="sticky top-0 z-30 -mx-2.5 mb-3 bg-[var(--surface-canvas)]/88 px-2.5 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -175,14 +232,11 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                         公共词库
                     </Link>
                 </div>
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="ml-auto flex min-w-0 items-center gap-2">
                     <label className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-full bg-[var(--surface-soft)] px-3 text-[var(--ink-3)] shadow-[inset_0_0_0_1px_var(--hairline)] focus-within:text-[var(--ink-1)] sm:w-56">
                         <Search className="size-3.5 shrink-0" />
                         <input value={keywordInput} onChange={(event) => setKeywordInput(event.target.value)} placeholder="输入作品名称搜索" aria-label="搜索灵感作品" className="h-full min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-1)] outline-none placeholder:text-[var(--ink-3)]" />
                     </label>
-                    <Link href="/me?tab=works" className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--ink-1)] px-3 text-xs font-medium text-[var(--surface-canvas)] transition hover:opacity-85">
-                        <Plus className="size-3.5" /> 发布作品
-                    </Link>
                 </div>
             </div>
 
@@ -216,12 +270,8 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                 </div>
             ) : items.length ? (
                 <>
-                    {/* 瀑布流：列宽固定，每张按原始比例（裁到 0.6~1.8 之间）显示，高低错落 */}
-                    <ResponsiveMasonryGrid className="grid-cols-2 !gap-x-3 !gap-y-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5" ariaLabel="灵感作品列表" colSpans={colSpans}>
-                        {items.map((item, index) => (
-                            <InspirationCard key={item.slug} item={item} wide={colSpans[index] > 1} importing={importingSlug === item.slug} onOpen={(element) => openWithZoom(item, element)} onOpenAuthor={setCreatorUsername} onUsePrompt={onUsePrompt} onUseImage={() => void importImage(item)} />
-                        ))}
-                    </ResponsiveMasonryGrid>
+                    {/* 列式瀑布流：外层 flex 均分列，卡片按最短列优先分配 */}
+                    <ColumnMasonry className="gap-1" ariaLabel="灵感作品列表" items={masonryItems} />
                     <div ref={sentinelRef} className="flex h-16 items-center justify-center text-xs text-[var(--ink-3)]">
                         {loadingMore ? (
                             <span className="inline-flex items-center gap-1.5">
@@ -233,12 +283,16 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                     </div>
                 </>
             ) : (
-                <div className="flex min-h-40 flex-col items-center justify-center gap-2 rounded-[14px] bg-[var(--surface-soft)] text-sm text-[var(--ink-3)]">
-                    {keyword ? `没有找到与「${keyword}」相关的作品` : "当前分类还没有公开作品"}
-                    <Link href="/me?tab=works" className="text-xs text-[var(--brand-600)] hover:underline">
-                        去发布第一个作品 →
-                    </Link>
-                </div>
+                <>
+                    {/* 没有公开作品时，用本地预设图片/视频直接展示列式瀑布流效果 */}
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-3)]">
+                        <span>{keyword ? `没有找到与「${keyword}」相关的作品，以下为预设示例` : "当前分类还没有公开作品，以下为预设示例"}</span>
+                        <Link href="/me?tab=works" className="text-[var(--brand-600)] hover:underline">
+                            去发布第一个作品 →
+                        </Link>
+                    </div>
+                    <ColumnMasonry className="gap-1" ariaLabel="预设示例瀑布流" items={presetItems} />
+                </>
             )}
             {zoom ? (
                 <img
