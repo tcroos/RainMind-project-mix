@@ -70,20 +70,28 @@ export function CreativeGenerationRunning({ run }: { run?: CreativeAgentRun }) {
                 {isVideo ? <Film className="size-4" aria-hidden /> : <ImageIcon className="size-4" aria-hidden />}
                 {isVideo ? "视频" : "图片"}
             </div>
-            <div className="flex flex-wrap gap-2.5">
-                {Array.from({ length: Math.max(1, skeleton.count) }, (_, index) => (
-                    <div
-                        key={index}
-                        className="creative-gen-card relative overflow-hidden rounded-[14px]"
-                        style={{ aspectRatio: skeleton.ratio, width: skeleton.count > 1 ? (skeleton.ratio >= 1 ? 220 : 160) : skeleton.ratio >= 1 ? 360 : 240, maxWidth: "100%" }}
-                    >
-                        <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
-                        <div className="relative z-10 grid size-full place-items-center px-3 text-center">
-                            <span className="text-[13px] font-medium text-white/85">生成中，请稍候</span>
-                        </div>
+            {Math.max(1, skeleton.count) === 1 ? (
+                <div
+                    className="creative-gen-card relative overflow-hidden rounded-[14px]"
+                    style={{ aspectRatio: skeleton.ratio, width: skeleton.ratio >= 1 ? "min(680px,100%)" : "min(420px,100%)" }}
+                >
+                    <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
+                    <div className="relative z-10 grid size-full place-items-center px-3 text-center">
+                        <span className="text-[13px] font-medium text-white/85">生成中，请稍候</span>
                     </div>
-                ))}
-            </div>
+                </div>
+            ) : (
+                <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, skeleton.count))}, minmax(0, 1fr))` }}>
+                    {Array.from({ length: Math.max(1, skeleton.count) }, (_, index) => (
+                        <div key={index} className="creative-gen-card relative w-full overflow-hidden rounded-[14px]" style={{ aspectRatio: skeleton.ratio }}>
+                            <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
+                            <div className="relative z-10 grid size-full place-items-center px-2 text-center">
+                                <span className="text-[13px] font-medium text-white/85">生成中，请稍候</span>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            )}
         </div>
     );
 }
