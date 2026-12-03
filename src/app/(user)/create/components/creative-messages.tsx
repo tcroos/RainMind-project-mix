@@ -286,10 +286,11 @@ function CreativeMediaRound({
                 {presentation === "gen" ? (
                     <div data-testid="creative-round-request" className="min-w-0">
                         {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
-                        <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--ink-1)]">{userMessage.content}</p>
-                        <div className="mt-1.5">
-                            <CreativeRunSummary run={run} modelNames={modelNames} />
-                        </div>
+                        <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--ink-1)]">
+                            {userMessage.content}
+                            {" "}
+                            <CreativeRunSummary run={run} modelNames={modelNames} inline />
+                        </p>
                     </div>
                 ) : (
                     <div data-testid="creative-round-request" className="ml-auto min-w-0 max-w-[640px] text-right">
@@ -355,12 +356,12 @@ function CreativeMediaRound({
                                     />
                                     {otherMediaOutputs.length ? (
                                         <div className="mt-3">
-                                            <CreativeMediaResult assets={otherMediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} />
+                                            <CreativeMediaResult assets={otherMediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} size={presentation === "gen" ? "large" : undefined} />
                                         </div>
                                     ) : null}
                                 </>
                             ) : mediaOutputs.length ? (
-                                <CreativeMediaResult assets={mediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} renderActions={renderRoundActions} />
+                                <CreativeMediaResult assets={mediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} renderActions={renderRoundActions} size={presentation === "gen" ? "large" : undefined} />
                             ) : assistantMessage.status === "completed" && textOutputs.length ? (
                                 <CreativeRoundActions outputAssets={outputAssets} run={run} selectedAssetIds={selectedAssetIds} onToggleAsset={onToggleAsset} />
                             ) : null}
@@ -428,11 +429,45 @@ function CreativeUserMessageMeta({ message }: { message: CreativeMessage }) {
     );
 }
 
-function CreativeRunSummary({ run, modelNames }: { run?: CreativeAgentRun; modelNames: ReadonlyMap<string, string> }) {
+function CreativeRunSummary({ run, modelNames, inline = false }: { run?: CreativeAgentRun; modelNames: ReadonlyMap<string, string>; inline?: boolean }) {
     const items = creativeRunPresentation(run, modelNames);
     if (!items.length) return null;
     const summaryItems = items.filter((item) => item.key !== "mode" && item.key !== "status");
     const duration = creativeRunDuration(run);
+    const detail = (
+        <div className="w-[min(280px,calc(100vw-56px))] py-1">
+            <p className="mb-2 text-sm font-semibold text-[#20242a] dark:text-[#f3f5f7]">本轮创作详情</p>
+            <dl className="space-y-2">
+                {items.map((item) => (
+                    <div key={item.key} className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 text-xs leading-5">
+                        <dt className="text-[#8b949f] dark:text-[#7f8996]">{item.label}</dt>
+                        <dd className="min-w-0 break-words text-[#3c4652] dark:text-[#d5dae0]">{item.value}</dd>
+                    </div>
+                ))}
+                {duration ? (
+                    <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 text-xs leading-5">
+                        <dt className="text-[#8b949f] dark:text-[#7f8996]">生成耗时</dt>
+                        <dd className="text-[#3c4652] dark:text-[#d5dae0]">{duration}</dd>
+                    </div>
+                ) : null}
+            </dl>
+        </div>
+    );
+    if (inline) {
+        return (
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5 align-baseline text-[12px] font-normal text-[var(--ink-3)]" aria-label="本轮创作参数">
+                {summaryItems.map((item, index) => (
+                    <span key={item.key} className="inline-flex items-baseline gap-1.5">
+                        {index > 0 ? <span aria-hidden className="opacity-50">|</span> : null}
+                        <span>{item.value}</span>
+                    </span>
+                ))}
+                <Popover trigger="click" placement="bottomLeft" arrow={false} content={detail}>
+                    <button type="button" className="inline-flex items-center text-[12px] text-[var(--ink-3)] transition-colors hover:text-[var(--ink-1)]">详细信息</button>
+                </Popover>
+            </span>
+        );
+    }
     return (
         <div className="w-fit max-w-full text-[#667085] dark:text-[#a0a9b4]" aria-label="本轮创作参数">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -445,30 +480,7 @@ function CreativeRunSummary({ run, modelNames }: { run?: CreativeAgentRun; model
                         {item.value}
                     </span>
                 ))}
-                <Popover
-                    trigger="click"
-                    placement="bottomLeft"
-                    arrow={false}
-                    content={
-                        <div className="w-[min(280px,calc(100vw-56px))] py-1">
-                            <p className="mb-2 text-sm font-semibold text-[#20242a] dark:text-[#f3f5f7]">本轮创作详情</p>
-                            <dl className="space-y-2">
-                                {items.map((item) => (
-                                    <div key={item.key} className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 text-xs leading-5">
-                                        <dt className="text-[#8b949f] dark:text-[#7f8996]">{item.label}</dt>
-                                        <dd className="min-w-0 break-words text-[#3c4652] dark:text-[#d5dae0]">{item.value}</dd>
-                                    </div>
-                                ))}
-                                {duration ? (
-                                    <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 text-xs leading-5">
-                                        <dt className="text-[#8b949f] dark:text-[#7f8996]">生成耗时</dt>
-                                        <dd className="text-[#3c4652] dark:text-[#d5dae0]">{duration}</dd>
-                                    </div>
-                                ) : null}
-                            </dl>
-                        </div>
-                    }
-                >
+                <Popover trigger="click" placement="bottomLeft" arrow={false} content={detail}>
                     <button
                         type="button"
                         className="inline-flex size-6 items-center justify-center rounded-md text-[#98a2b3] transition-colors duration-150 hover:bg-[#f4f5f7] hover:text-[#344054] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#615cff]/30 dark:text-[#7f8996] dark:hover:bg-[#252a31] dark:hover:text-white"

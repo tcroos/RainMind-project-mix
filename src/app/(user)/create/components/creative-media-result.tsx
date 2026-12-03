@@ -13,14 +13,14 @@ import { CreativeResultSwitcher, useSelectedCreativeResult } from "./creative-re
 
 const ACTIONS_MIN_WIDTH = 352;
 
-export function CreativeMediaResult({ assets, fallbackRatio, renderActions }: { assets: CreativeAsset[]; fallbackRatio?: string; renderActions?: (activeAsset: CreativeAsset) => ReactNode }) {
+export function CreativeMediaResult({ assets, fallbackRatio, renderActions, size = "default" }: { assets: CreativeAsset[]; fallbackRatio?: string; renderActions?: (activeAsset: CreativeAsset) => ReactNode; size?: "default" | "large" }) {
     const results = useMemo(() => assets.filter((asset) => asset.status === "ready" && asset.type !== "text" && assetUrl(asset)), [assets]);
     const { selectedResult: activeAsset, selectedIndex, selectResult } = useSelectedCreativeResult(results);
     const [loadedDimensions, setLoadedDimensions] = useState<Record<string, { width: number; height: number }>>({});
     if (!activeAsset) return null;
 
     const sourceDimensions = validDimensions(activeAsset) || loadedDimensions[activeAsset.id] || {};
-    const variant = activeAsset.type === "video" ? "video-result" : "image-result";
+    const variant = activeAsset.type === "video" ? (size === "large" ? "video-result-large" : "video-result") : size === "large" ? "image-result-large" : "image-result";
     const layout = creativeAssetLayout(sourceDimensions, { variant, ratio: fallbackRatio });
     const mediaWidth = activeAsset.type === "audio" ? `${ACTIONS_MIN_WIDTH}px` : String(layout?.container.width || `${ACTIONS_MIN_WIDTH}px`);
     const url = assetUrl(activeAsset);
