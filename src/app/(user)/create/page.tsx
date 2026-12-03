@@ -124,6 +124,7 @@ export default function CreatePage() {
     const selectedModels = modelOptions.filter((model) => selectedModelIds.includes(model.id));
     const selectedVideoModels = selectedModels.filter((model) => model.capability === "video");
     const defaultVideoModelId = config.videoModel || publicSettings?.defaultModels?.videoModel || "";
+    const defaultImageModelId = config.imageModel || publicSettings?.defaultModels?.imageModel || "";
     const defaultVideoModel = modelOptions.find((model) => model.id.toLowerCase() === defaultVideoModelId.toLowerCase());
     const videoCapabilityModels = selectedVideoModels.length ? selectedVideoModels : defaultVideoModel ? [defaultVideoModel] : [];
     const videoReferenceProfile = creativeSelectedModelProfile(videoCapabilityModels, "video");
@@ -193,6 +194,16 @@ export default function CreatePage() {
             active = false;
         };
     }, []);
+
+    /* 首页生图/生视频：用户未手动选模型时，默认选中后台配置的默认模型 */
+    useEffect(() => {
+        if (creationMode !== "image" && creationMode !== "video") return;
+        if (selectedModelIds.length > 0) return;
+        const defaultId = creationMode === "video" ? defaultVideoModelId : defaultImageModelId;
+        if (!defaultId) return;
+        const target = modelOptions.find((model) => model.id.toLowerCase() === defaultId.toLowerCase() && model.capability === creationMode);
+        if (target) setSelectedModelIds([target.id]);
+    }, [creationMode, defaultImageModelId, defaultVideoModelId, modelOptions, selectedModelIds]);
 
     useEffect(() => {
         if (initialConversationRestoredRef.current) return;
