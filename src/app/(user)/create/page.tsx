@@ -796,8 +796,8 @@ export default function CreatePage() {
             creationMode={creationMode}
             openSkillPickerSignal={skillPickerSignal}
             allowSkills={showConversation || homeTab === "canvas"}
-            modeOptions={showConversation ? undefined : homeTab === "canvas" ? ["agent"] : ["image", "video"]}
-            placeholder={showConversation ? undefined : homeTab === "canvas" ? "描述你的创作需求，Agent 会在一块新画布上帮你拆解并编排图片、视频和音频" : creationMode === "video" ? "请描述你想生成的视频" : "请描述你想生成的图片"}
+            modeOptions={showConversation ? undefined : ["image", "video", "audio"]}
+            placeholder={showConversation ? undefined : creationMode === "video" ? "请描述你想生成的视频" : creationMode === "audio" ? "请描述你想生成的音频" : "请描述你想生成的图片"}
             generationPreferences={generationPreferences}
             referenceProfile={videoReferenceActive ? videoReferenceProfile : undefined}
             estimatedVideoCost={videoReferenceActive ? estimatedVideoCost : estimatedImageCost}
@@ -1025,40 +1025,6 @@ export default function CreatePage() {
                                     <div className="relative z-10 text-center">
                                         <h1 className="sr-only">{siteTitle} 创作 Agent</h1>
                                         <CreateHeroHeadline />
-                                        <div role="tablist" aria-label="创作方式" data-testid="create-home-tabs" className="relative mx-auto mt-3 inline-flex rounded-full bg-black/[0.06] p-0 backdrop-blur-xl dark:bg-white/20 sm:mt-3.5">
-                                            {/* 选中态滑块：圆头胶囊，四周 2px 内边距，悬在轨道里；浅色纯白、深色叠柔光渐变 */}
-                                            <span
-                                                aria-hidden
-                                                className="pointer-events-none absolute inset-y-[2px] w-[calc(50%-4px)] overflow-hidden rounded-full bg-white transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)]"
-                                                style={{ left: homeTab === "canvas" ? "calc(50% + 2px)" : "2px" }}
-                                            >
-                                                <span
-                                                    aria-hidden
-                                                    className="absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
-                                                    style={{ background: "radial-gradient(130% 170% at 10% 35%, #ffd8b0 0%, rgba(255,216,176,0) 55%), radial-gradient(130% 170% at 90% 65%, #c9e2ff 0%, rgba(201,226,255,0) 55%), #ffffff" }}
-                                                />
-                                            </span>
-                                            {([
-                                                { key: "generate", label: "生成" },
-                                                { key: "canvas", label: "Agent 画布" },
-                                            ] as const).map((tab) => (
-                                                <button
-                                                    key={tab.key}
-                                                    type="button"
-                                                    role="tab"
-                                                    aria-selected={homeTab === tab.key}
-                                                    onClick={() => changeHomeTab(tab.key)}
-                                                    /* 全局 .workspace-shell button 的文字色带 !important，选中态的反色只能写在 style 里 */
-                                                    style={homeTab === tab.key ? { color: "#1f2328" } : undefined}
-                                                    className={cn(
-                                                        "relative z-10 h-9 w-[120px] rounded-full px-6 text-[14px] font-medium transition-colors duration-300 sm:w-[150px]",
-                                                        homeTab === tab.key ? "" : "text-[var(--ink-2)] hover:text-[var(--ink-1)]",
-                                                    )}
-                                                >
-                                                    {tab.label}
-                                                </button>
-                                            ))}
-                                        </div>
                                     </div>
                                     <div
                                         ref={composerHostRef}
