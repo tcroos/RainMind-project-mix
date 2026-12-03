@@ -335,7 +335,7 @@ function CreativeMediaRound({
                                 <CreativeRunSummary run={run} modelNames={modelNames} />
                             </>
                         ) : null}
-                        <div data-testid="creative-result-group" className="mt-3 flex w-fit max-w-full flex-col items-start">
+                        <div data-testid="creative-result-group" className={cn("flex max-w-full flex-col", presentation === "gen" ? "mt-4 w-full items-stretch" : "mt-3 w-fit items-start")}>
                             {isFailedMediaRound ? (
                                 <CreativeGenerationFailure message={failedTasks.length === 1 ? failedTasks[0]?.error || displayContent : displayContent} onRetry={() => onRetryMessage(assistantMessage, run)} />
                             ) : assistantMessage.status === "running" ? (
