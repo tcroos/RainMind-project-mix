@@ -1267,7 +1267,7 @@ function CreateHeroHeadline() {
             {HERO_HEADLINES.map((text, i) => (
                 <span
                     key={text}
-                    className={cn("absolute inset-x-0 whitespace-nowrap transition-[opacity,transform] duration-500", i === index ? "translate-y-0 opacity-100 delay-500" : "-translate-y-1 opacity-0 delay-0")}
+                    className={cn("absolute left-1/2 -translate-x-1/2 whitespace-nowrap transition-[opacity,transform] duration-500", i === index ? "translate-y-0 opacity-100 delay-500" : "-translate-y-1 opacity-0 delay-0")}
                 >
                     {text}
                 </span>
