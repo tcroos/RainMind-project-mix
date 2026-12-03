@@ -193,15 +193,30 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
     const selectVideoTier = (next: string) => {
         storeVideoTier(next);
         setVideoTier(next);
-        // Changing the display tier must not rewrite an existing node's selected
-        // model. Keep the node model/parameters intact until the user explicitly
-        // chooses a model from the picker.
-        onConfigChange(node.id, { videoTier: next });
+        // 切换档位时必须让模型跟着档位走：若当前模型不在新档位的模型列表里
+        // （例如「官方原生」→「低价福利（按次）」），立刻换成新档位的第一个模型。
+        // 否则选择器会继续显示一个不属于该档位的旧模型，模型名变长把参数行挤爆
+        // （参数、积分、发送粘连在一起）；当前模型仍属于新档位时保持不动，避免改写已有节点。
+        const nextModels = tierModels.get(next) || [];
+        // 换模型时一并按新模型能力校正尺寸/清晰度/秒数，否则旧模型的参数会残留到新模型上
+        const patch: Partial<CanvasNodeData["metadata"]> =
+            nextModels.length && !nextModels.includes(config.model)
+                ? { ...canvasModelConfigPatch(config, nextModels[0], "video"), videoTier: next }
+                : { videoTier: next };
+        onConfigChange(node.id, patch);
     };
 
-    // Do not auto-rewrite the node's model when the tier changes. The tier is a
-    // browsing filter; existing generated/running nodes must retain the model
-    // and parameters they were created with.
+    /* 图片档位同理：切档位后如果当前模型不属于新档位，立刻换成新档位第一个模型 */
+    const selectImageTier = (next: string) => {
+        storeImageTier(next);
+        setImageTier(next);
+        const nextModels = imageTierModels.get(next) || [];
+        const patch: Partial<CanvasNodeData["metadata"]> =
+            nextModels.length && !nextModels.includes(config.model)
+                ? { ...canvasModelConfigPatch(config, nextModels[0], "image"), imageTier: next }
+                : { imageTier: next };
+        onConfigChange(node.id, patch);
+    };
 
     useEffect(() => {
         setPrompt(node.metadata?.sourcePrompt || node.metadata?.prompt || "");
@@ -401,9 +416,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                     themeText={theme.node.text}
                                     activeBackground={controlPalette.activeBg}
                                     onChange={(next) => {
-                                        storeImageTier(next);
-                                        setImageTier(next);
-                                        onConfigChange(node.id, { imageTier: next });
+                                        selectImageTier(next);
                                     }}
                                 />
                             ) : null}

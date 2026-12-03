@@ -7,6 +7,19 @@ async function source(name: string) {
 }
 
 describe("Canvas prompt panel reference sizing", () => {
+    it("switches to the tier's first model when the current model does not belong to the new tier", async () => {
+        const panel = await source("canvas-node-prompt-panel.tsx");
+        // 切档位后模型必须跟着档位走，否则选择器显示不属于该档位的旧模型、模型名变长把参数行挤爆
+        expect(panel).toContain("const selectVideoTier = (next: string) => {");
+        expect(panel).toContain("const selectImageTier = (next: string) => {");
+        expect(panel).toContain("const nextModels = tierModels.get(next) || [];");
+        expect(panel).toContain("const nextModels = imageTierModels.get(next) || [];");
+        expect(panel.match(/nextModels\.length && !nextModels\.includes\(config\.model\)/g)?.length).toBe(2);
+        // 换模型时同时按新模型能力校正尺寸/清晰度/秒数，避免旧模型参数残留
+        expect(panel).toContain('canvasModelConfigPatch(config, nextModels[0], "video")');
+        expect(panel).toContain('canvasModelConfigPatch(config, nextModels[0], "image")');
+    });
+
     it("sizes the panel from the node width instead of a fixed 960px panel", async () => {
         const node = await source("canvas-node.tsx");
         expect(node).toContain("Math.max(685, Math.min(760, data.width))");
