@@ -31,8 +31,8 @@ VOZEB PRO 主应用：Next.js 16 App Router + React 19 + antd 6 + Tailwind 4 + z
 ### 3.1 依赖与代码
 
 ```bash
-git clone https://github.com/tcroos/RainMind_new.git
-cd RainMind_old
+git clone https://github.com/tcroos/RainMind-project.git
+cd RainMind-project
 pnpm install
 ```
 
