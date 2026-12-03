@@ -645,9 +645,9 @@ export function CreativeComposer({
                             open={modePickerOpen}
                             onOpenChange={setModePickerOpen}
                             content={
-                                <div className="hide-scrollbar max-h-[calc(100vh-160px)] w-[min(300px,calc(100vw-40px))] overflow-y-auto p-1.5">
-                                    <p className="px-3 pb-1.5 pt-1 text-[12.5px] font-semibold text-[var(--ink-2)]">创作类型</p>
-                                    <div className="grid gap-0.5">
+                                <div className="hide-scrollbar max-h-[calc(100vh-160px)] w-[calc(100vw-56px)] max-w-[300px] overflow-y-auto py-1 sm:w-72 sm:max-w-none">
+                                    <p className="px-2 pb-2 text-sm font-semibold text-[#20242a] dark:text-[#f3f5f7]">创作类型</p>
+                                    <div className="space-y-1">
                                         {visibleModeOptions.map((option) => {
                                             const selected = option.value === creationMode;
                                             return (
@@ -655,8 +655,8 @@ export function CreativeComposer({
                                                     key={option.value}
                                                     type="button"
                                                     className={cn(
-                                                        "group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors duration-150",
-                                                        selected ? "bg-[var(--surface-inset)]" : "hover:bg-[var(--surface-soft)]",
+                                                        "flex min-h-12 w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-[#eef3f6] dark:hover:bg-[#29323a]",
+                                                        selected ? "text-[#20242a] dark:text-white" : "text-[#4f5a67] dark:text-[#bec6cf]",
                                                     )}
                                                     onClick={() => {
                                                         onChangeCreationMode(option.value);
@@ -665,17 +665,17 @@ export function CreativeComposer({
                                                 >
                                                     <span
                                                         className={cn(
-                                                            "grid size-9 shrink-0 place-items-center rounded-lg transition-colors",
-                                                            selected ? "bg-[var(--brand-soft)] text-[var(--brand-600)]" : "bg-[var(--surface-inset)] text-[var(--ink-3)] group-hover:text-[var(--ink-1)]",
+                                                            "grid size-8 shrink-0 place-items-center rounded-lg",
+                                                            selected ? "bg-white text-[#28738e] shadow-sm dark:bg-[#394550] dark:text-[#8ec7da]" : "bg-[#f2f4f6] text-[#7b8692] dark:bg-[#30363e] dark:text-[#a0aab5]",
                                                         )}
                                                     >
                                                         <CreativeModeIcon mode={option.value} />
                                                     </span>
                                                     <span className="min-w-0 flex-1">
-                                                        <span className="block text-[13px] font-medium text-[var(--ink-1)]">{option.label}</span>
-                                                        <span className="mt-0.5 block truncate text-[11px] text-[var(--ink-3)]">{option.description}</span>
+                                                        <span className="block text-xs font-medium">{option.label}</span>
+                                                        <span className="mt-0.5 block truncate text-[11px] text-[#8b949f] dark:text-[#7f8996]">{option.description}</span>
                                                     </span>
-                                                    {selected ? <Check className="size-4 shrink-0 text-[var(--brand-600)]" strokeWidth={2.4} /> : null}
+                                                    {selected ? <Check className="size-4 shrink-0" /> : null}
                                                 </button>
                                             );
                                         })}
