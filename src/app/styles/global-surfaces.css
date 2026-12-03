@@ -549,9 +549,11 @@ html.announcement-bar-dismissed {
 /* 底色同理，但更容易被忽略：antd reset 的 a{background-color:transparent} 也在无层级里，
  * 把 @layer utilities 的 bg-[var(--surface-inset)] 一并压掉 —— 实测当前页算出来是 rgba(0,0,0,0)，
  * 只有文字变深、没有灰底，肉眼几乎判断不出选中。悬停态同样失效。
- * 只挑导航条目与底部账号入口，顶部的 logo 链接不能跟着出现灰块。 */
+ * 只挑导航条目与底部账号入口，顶部的 logo 链接不能跟着出现灰块。
+ * `aside > div a` 原本会把品牌栏（品牌行也是 aside 的直接 div 子元素）里的链接一起命中，
+ * 悬停标题时就冒出 #eceef0 的灰块；品牌链接统一挂 .sidebar-brand 并在选择器里排除。 */
 .workspace-shell aside nav a:hover,
-.workspace-shell aside > div a:hover {
+.workspace-shell aside > div a:not(.sidebar-brand):hover {
     background-color: var(--rail-hover-bg);
 }
 

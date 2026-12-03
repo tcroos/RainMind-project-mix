@@ -82,15 +82,15 @@ export function AppSidebar({
         >
             {expanded ? (
                 <div className="flex h-14 shrink-0 items-center justify-between gap-2 pl-[17px] pr-3">
-                    <Link href="/create" className="flex min-w-0 items-center" aria-label={siteTitle}>
-                        <span className="ml-2.5 min-w-0 truncate text-[15px] font-semibold">{siteTitle}</span>
+                    <Link href="/create" className="sidebar-brand flex min-w-0 items-center" aria-label={siteTitle}>
+                        <span className="ml-2.5 min-w-0 truncate pr-1.5 text-[15px] font-semibold">{siteTitle}</span>
                     </Link>
                     <SidebarToggle expanded onToggle={onToggleExpanded} className="size-8" />
                 </div>
             ) : (
                 /* 收起 / 紧凑态不额外占一行：折叠图标平时透明，指针落到品牌图标上才换出来。 */
                 <div className="group relative flex h-14 shrink-0 items-center justify-center px-2">
-                    <Link href="/create" className="flex items-center justify-center transition-opacity group-hover:opacity-0" aria-label={siteTitle}>
+                    <Link href="/create" className="sidebar-brand flex items-center justify-center transition-opacity group-hover:opacity-0" aria-label={siteTitle}>
                         <SiteLogo logoUrl={site.logoUrl} className="size-8 shrink-0" />
                     </Link>
                     <SidebarToggle
