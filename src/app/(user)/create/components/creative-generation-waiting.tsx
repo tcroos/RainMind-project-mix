@@ -66,20 +66,26 @@ export function CreativeGenerationRunning({ run }: { run?: CreativeAgentRun }) {
     return (
         <div data-testid="creative-generation-waiting" className="mb-3 w-full min-w-0">
             {(() => {
-                const columns = Math.max(1, Math.min(4, skeleton.count));
+                const count = Math.max(1, Math.min(4, skeleton.count));
+                const label = <span className="absolute left-2.5 top-2 z-10 text-[12px] font-medium text-white/85">生成中，请稍候</span>;
+                if (count === 1) {
+                    return (
+                        <div className="flex">
+                            <div className="creative-gen-card relative overflow-hidden" style={{ aspectRatio: skeleton.ratio, width: skeleton.ratio >= 1 ? "min(680px,100%)" : "min(420px,100%)" }}>
+                                <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
+                                {label}
+                            </div>
+                        </div>
+                    );
+                }
                 return (
-                    <div className="creative-gen-card relative w-full overflow-hidden rounded-[14px]" style={{ aspectRatio: columns * skeleton.ratio }}>
-                        <div className="grid size-full" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-                            {Array.from({ length: columns }, (_, index) => (
-                                <div key={index} className="relative overflow-hidden">
-                                    <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
-                                    {index > 0 ? <span aria-hidden className="absolute inset-y-0 left-0 w-px bg-white/10" /> : null}
-                                </div>
-                            ))}
-                        </div>
-                        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
-                            <span className="text-[13px] font-medium text-white/85">生成中，请稍候</span>
-                        </div>
+                    <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${count}, minmax(0,1fr))` }}>
+                        {Array.from({ length: count }, (_, index) => (
+                            <div key={index} className="creative-gen-card relative overflow-hidden" style={{ aspectRatio: skeleton.ratio }}>
+                                <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
+                                {index === 0 ? label : null}
+                            </div>
+                        ))}
                     </div>
                 );
             })()}
