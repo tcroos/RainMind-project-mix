@@ -103,8 +103,8 @@ describe("create Agent home layout", () => {
         expect(composer).not.toContain("<ReferenceUploadButton");
         expect(composer).toContain("onClick={onReferenceUpload}");
         expect(composer).toContain("创作类型");
-        expect(composer).toContain("transition hover:bg-[#eef3f6] dark:hover:bg-[#29323a]");
-        expect(composer).toContain('selected ? "text-[#20242a] dark:text-white"');
+        expect(composer).toContain("bg-[var(--brand-soft)]");
+        expect(composer).toContain("size-9 shrink-0 place-items-center rounded-lg");
         expect(composer).not.toContain('selected ? "bg-[#eef3f6]');
         expect(composer).toContain('const composerPopoverPlacement = (centered ? "bottomLeft" : "topLeft")');
         expect(composer).toContain("placement={composerPopoverPlacement}");
