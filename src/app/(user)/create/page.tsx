@@ -44,7 +44,7 @@ import { CreateInspirationGallery } from "./components/create-inspiration-galler
 import { CreateSidePanel } from "./components/create-side-panel";
 import { CreativeEmptyChat } from "./components/creative-empty-chat";
 import { CREATIVE_RESULT_ACTION_EVENT, type CreativeResultAction } from "./components/creative-media-result";
-import { CreativeMessages } from "./components/creative-messages";
+import { CreativeMessages, CREATIVE_USE_PROMPT_EVENT } from "./components/creative-messages";
 import { publicCreativeAssetPrompt, remapCreativeAssetReferences } from "./components/creative-asset-mention";
 import { createConversationHref, createConversationIdFromSearch } from "./create-conversation-navigation";
 import { creativeConversationScrollTransition } from "./create-conversation-scroll";
@@ -733,6 +733,18 @@ export default function CreatePage() {
         window.addEventListener(CREATIVE_RESULT_ACTION_EVENT, onAction);
         return () => window.removeEventListener(CREATIVE_RESULT_ACTION_EVENT, onAction);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- agent.selectAsset 每次渲染都是新函数，只需最新闭包
+    }, [updatePrompt]);
+
+    /* 生成结果「使用提示词」：把该轮提示词填回输入框 */
+    useEffect(() => {
+        const onUsePrompt = (event: Event) => {
+            const text = (event as CustomEvent<{ text?: string }>).detail?.text;
+            if (typeof text !== "string" || !text.trim()) return;
+            updatePrompt(text);
+            window.requestAnimationFrame(() => inputRef.current?.focus());
+        };
+        window.addEventListener(CREATIVE_USE_PROMPT_EVENT, onUsePrompt);
+        return () => window.removeEventListener(CREATIVE_USE_PROMPT_EVENT, onUsePrompt);
     }, [updatePrompt]);
 
     /* ⌘K / Ctrl+K 聚焦输入框 */

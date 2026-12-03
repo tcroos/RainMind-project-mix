@@ -31,6 +31,8 @@ import { formatCreativeMessageTime } from "./creative-result-presentation";
 import { creativeRunDuration, creativeRunMode, creativeRunPresentation } from "./creative-run-presentation";
 import { CreativeVideoResult } from "./creative-video-result";
 
+export const CREATIVE_USE_PROMPT_EVENT = "creative:use-prompt";
+
 export function CreativeMessages({
     messages,
     assets,
@@ -106,12 +108,13 @@ export function CreativeMessages({
         for (const entry of entries) {
             if (entry.type !== "round") continue;
             const outputAssets = assetsForAssistant(entry.assistant, assetsByMessage);
-            if (!isMediaCreativeRound(entry.run, outputAssets)) continue;
+            /* 生成模式：本轮一定按媒体卡片渲染，避免先闪一帧 agent 气泡再跳到卡片 */
+            if (presentation !== "gen" && !isMediaCreativeRound(entry.run, outputAssets)) continue;
             byUserMessage.set(entry.user.id, entry);
             assistantMessageIds.add(entry.assistant.id);
         }
         return { byUserMessage, assistantMessageIds };
-    }, [assetsByMessage, entries]);
+    }, [assetsByMessage, entries, presentation]);
 
     useEffect(() => {
         if (followLatest) endRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
@@ -286,11 +289,26 @@ function CreativeMediaRound({
                 {presentation === "gen" ? (
                     <div data-testid="creative-round-request" className="min-w-0">
                         {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
-                        <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--ink-1)]">
-                            {userMessage.content}
-                            {" "}
-                            <CreativeRunSummary run={run} modelNames={modelNames} inline />
-                        </p>
+                        <div className="group/prompt relative">
+                            <p className="line-clamp-2 whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--ink-1)]">{userMessage.content}</p>
+                            <div className="mt-1">
+                                <CreativeRunSummary run={run} modelNames={modelNames} inline />
+                            </div>
+                            {/* 悬停提示词：向下展开完整提示词、浮在卡片之上，附「使用提示词」 */}
+                            <div className="pointer-events-none absolute inset-x-0 top-0 z-30 rounded-xl border border-[var(--hairline)] bg-[var(--surface-panel)] p-3 opacity-0 shadow-[0_16px_40px_-16px_rgba(17,17,19,0.35)] transition-opacity duration-150 group-hover/prompt:pointer-events-auto group-hover/prompt:opacity-100">
+                                <p className="whitespace-pre-wrap break-words text-[14px] leading-6 text-[var(--ink-1)]">{userMessage.content}</p>
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                    <CreativeRunSummary run={run} modelNames={modelNames} inline />
+                                    <button
+                                        type="button"
+                                        onClick={() => window.dispatchEvent(new CustomEvent(CREATIVE_USE_PROMPT_EVENT, { detail: { text: userMessage.content } }))}
+                                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-inset)] px-3 text-[12px] font-medium text-[var(--ink-1)] transition hover:opacity-80"
+                                    >
+                                        使用提示词
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 ) : (
                     <div data-testid="creative-round-request" className="ml-auto min-w-0 max-w-[640px] text-right">
