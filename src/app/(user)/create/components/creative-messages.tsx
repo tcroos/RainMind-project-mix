@@ -25,7 +25,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { creativeAssetLayout } from "./creative-asset-layout";
 import { creativeConversationEntries, isMediaCreativeRound, type CreativeConversationEntry } from "./creative-conversation-rounds";
 import { OPEN_MODEL_PICKER_EVENT } from "./creative-generation-controls";
-import { CreativeGenerationWaiting } from "./creative-generation-waiting";
+import { CreativeGenerationRunning, CreativeGenerationWaiting } from "./creative-generation-waiting";
 import { CreativeMediaResult } from "./creative-media-result";
 import { formatCreativeMessageTime } from "./creative-result-presentation";
 import { creativeRunDuration, creativeRunMode, creativeRunPresentation } from "./creative-run-presentation";
@@ -52,6 +52,7 @@ export function CreativeMessages({
     olderLoading,
     onLoadOlder,
     followLatest = true,
+    presentation = "agent",
 }: {
     messages: CreativeMessage[];
     assets: CreativeAsset[];
@@ -73,6 +74,8 @@ export function CreativeMessages({
     olderLoading?: boolean;
     onLoadOlder?: () => void;
     followLatest?: boolean;
+    /** agent = 对话气泡式；gen = 纯生图/生视频的「提示词 + 结果卡片」式 */
+    presentation?: "agent" | "gen";
 }) {
     const endRef = useRef<HTMLDivElement>(null);
     const models = useCreativeAgentModels();
@@ -138,6 +141,7 @@ export function CreativeMessages({
                             referencedAssets={referencedAssets}
                             outputAssets={outputAssets}
                             run={mediaRound.run}
+                            presentation={presentation}
                             modelNames={modelNames}
                             projectLinks={projectLinks}
                             projectErrors={projectErrors}
@@ -225,6 +229,7 @@ function CreativeMediaRound({
     referencedAssets,
     outputAssets,
     run,
+    presentation,
     modelNames,
     projectLinks,
     projectErrors,
@@ -244,6 +249,7 @@ function CreativeMediaRound({
     referencedAssets: CreativeAsset[];
     outputAssets: CreativeAsset[];
     run?: CreativeAgentRun;
+    presentation: "agent" | "gen";
     modelNames: ReadonlyMap<string, string>;
     projectLinks: Record<string, MaterializedCreativeProject>;
     projectErrors: Record<string, string>;
@@ -267,7 +273,7 @@ function CreativeMediaRound({
     const textOutputs = outputAssets.filter((asset) => asset.type === "text" && asset.status === "ready" && asset.textContent?.trim());
     /* 失败（包括还没建出 run 就失败的，比如未配置模型）统一走失败卡片，不再出现「已为你生成…」标题 + 红字 */
     const isFailedMediaRound = assistantMessage.status === "failed" && (!run || run.status === "failed") && !mediaOutputs.length && !textOutputs.length;
-    const showAssistantText = Boolean(displayContent.trim()) && !(assistantMessage.status === "completed" && (mediaOutputs.length || textOutputs.length));
+    const showAssistantText = presentation !== "gen" && Boolean(displayContent.trim()) && !(assistantMessage.status === "completed" && (mediaOutputs.length || textOutputs.length));
     const mode = creativeRunMode(run);
     const taskTitle = run?.tasks.find((task) => task.type === mode)?.title.trim();
     const resultTitle = taskTitle?.startsWith("生成") ? `已为你${taskTitle}` : mode === "video" ? "已为你生成视频" : mode === "audio" ? "已为你生成音频" : "已为你生成图片";
@@ -277,21 +283,31 @@ function CreativeMediaRound({
     return (
         <section data-testid="creative-media-round" className="pb-8 sm:pb-11">
             <div className="w-full min-w-0 space-y-5 sm:space-y-6">
-                <div data-testid="creative-round-request" className="ml-auto min-w-0 max-w-[640px] text-right">
-                    <div className="flex items-start justify-end gap-3">
-                        <div className="min-w-0 max-w-[520px]">
-                            {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
-                            <p className="whitespace-pre-wrap break-words rounded-[18px] border border-[#ececf0] bg-white px-[18px] py-3 text-left leading-6 text-[#111827] shadow-[0_2px_10px_rgba(17,17,19,0.05)] dark:border-[#33383f] dark:bg-[#262a30] dark:text-[#f3f5f7] dark:shadow-[0_2px_12px_rgba(0,0,0,0.35)]">
-                                {userMessage.content}
-                            </p>
-                            <CreativeUserMessageMeta message={userMessage} />
+                {presentation === "gen" ? (
+                    <div data-testid="creative-round-request" className="min-w-0">
+                        {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
+                        <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--ink-1)]">{userMessage.content}</p>
+                        <div className="mt-1.5">
+                            <CreativeRunSummary run={run} modelNames={modelNames} />
                         </div>
                     </div>
-                </div>
+                ) : (
+                    <div data-testid="creative-round-request" className="ml-auto min-w-0 max-w-[640px] text-right">
+                        <div className="flex items-start justify-end gap-3">
+                            <div className="min-w-0 max-w-[520px]">
+                                {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
+                                <p className="whitespace-pre-wrap break-words rounded-[18px] border border-[#ececf0] bg-white px-[18px] py-3 text-left leading-6 text-[#111827] shadow-[0_2px_10px_rgba(17,17,19,0.05)] dark:border-[#33383f] dark:bg-[#262a30] dark:text-[#f3f5f7] dark:shadow-[0_2px_12px_rgba(0,0,0,0.35)]">
+                                    {userMessage.content}
+                                </p>
+                                <CreativeUserMessageMeta message={userMessage} />
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 <div className="flex min-w-0 items-start">
                     <div className="min-w-0 flex-1">
-                        {!isFailedMediaRound && assistantMessage.status !== "running" ? (
+                        {presentation !== "gen" && !isFailedMediaRound && assistantMessage.status !== "running" ? (
                             <>
                                 <div className="mb-2 flex w-fit max-w-full flex-wrap items-baseline gap-x-3 gap-y-0.5">
                                     <h2 className="truncate text-[17px] font-semibold leading-7 text-[#1f2937] dark:text-[#f3f5f7]">{resultTitle}</h2>
@@ -304,7 +320,7 @@ function CreativeMediaRound({
                             {isFailedMediaRound ? (
                                 <CreativeGenerationFailure message={failedTasks.length === 1 ? failedTasks[0]?.error || displayContent : displayContent} onRetry={() => onRetryMessage(assistantMessage, run)} />
                             ) : assistantMessage.status === "running" ? (
-                                <CreativeGenerationWaiting run={run} message={assistantMessage} />
+                                presentation === "gen" ? <CreativeGenerationRunning run={run} /> : <CreativeGenerationWaiting run={run} message={assistantMessage} />
                             ) : showAssistantText ? (
                                 <div
                                     className={cn(

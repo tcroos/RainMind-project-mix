@@ -993,6 +993,7 @@ export default function CreatePage() {
                         ) : showConversation ? (
                             <CreativeMessages
                                 messages={agent.messages}
+                                presentation={creationMode === "agent" ? "agent" : "gen"}
                                 assets={agent.assets}
                                 loading={agent.conversationLoading}
                                 projectLinks={agent.projectLinks}

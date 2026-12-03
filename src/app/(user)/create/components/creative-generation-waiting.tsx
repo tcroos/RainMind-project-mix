@@ -59,8 +59,36 @@ export function CreativeGenerationWaiting({ run, message }: { run?: CreativeAgen
     );
 }
 
-export function creativeGenerationWaitingCopy({ mode, runStatus, progressText, elapsedSeconds }: { mode?: "text" | "image" | "video" | "audio"; runStatus?: CreativeAgentRun["status"]; progressText: string; elapsedSeconds: number }) {
-    const progress = progressText.trim();
+/** 纯生图/生视频的等待卡片：缓慢流动的光效卡片 + 「生成中，请稍候」（参照设计稿） */
+export function CreativeGenerationRunning({ run }: { run?: CreativeAgentRun }) {
+    const mode = creativeRunMode(run);
+    const skeleton = creativeWaitingSkeleton(run, mode);
+    const isVideo = mode === "video";
+    return (
+        <div data-testid="creative-generation-waiting" className="mb-3 w-full min-w-0">
+            <div className="mb-2 inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--ink-2)]">
+                {isVideo ? <Film className="size-4" aria-hidden /> : <ImageIcon className="size-4" aria-hidden />}
+                {isVideo ? "视频" : "图片"}
+            </div>
+            <div className="flex flex-wrap gap-2.5">
+                {Array.from({ length: Math.max(1, skeleton.count) }, (_, index) => (
+                    <div
+                        key={index}
+                        className="creative-gen-card relative overflow-hidden rounded-[14px]"
+                        style={{ aspectRatio: skeleton.ratio, width: skeleton.count > 1 ? (skeleton.ratio >= 1 ? 220 : 160) : skeleton.ratio >= 1 ? 360 : 240, maxWidth: "100%" }}
+                    >
+                        <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
+                        <div className="relative z-10 grid size-full place-items-center px-3 text-center">
+                            <span className="text-[13px] font-medium text-white/85">生成中，请稍候</span>
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+export function creativeGenerationWaitingCopy({ mode, runStatus, progressText, elapsedSeconds }: { mode?: "text" | "image" | "video" | "audio"; runStatus?: CreativeAgentRun["status"]; progressText: string; elapsedSeconds: number }) {    const progress = progressText.trim();
     if (runStatus === "paused" || /任务已暂停/.test(progress)) return "主人，任务已经替你暂停，进度好好保存着，想继续时叫我就好。";
     if (/连接暂时中断|无法确认实时状态/.test(progress)) return "主人，连接刚刚有些不稳，不过任务仍在后台继续，我正在替你确认。";
     if (/连接已恢复|恢复连接/.test(progress)) return "主人，连接恢复啦，我会继续守着这次创作。";
