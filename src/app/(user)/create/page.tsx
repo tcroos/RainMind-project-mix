@@ -345,8 +345,6 @@ export default function CreatePage() {
     }, [agent.conversationId, agent.conversationLoading, agent.messages.length]);
 
     const openConversation = (id: string) => {
-        /* 首页默认是「生成·图片」；回到历史对话时恢复 Agent 模式 */
-        setCreationMode("agent");
         router.push(createConversationHref(id));
         void openAgentConversation(id).catch((error) => {
             message.error(error instanceof Error ? error.message : "打开对话失败");
@@ -358,7 +356,6 @@ export default function CreatePage() {
     const newConversation = () => {
         // 先立标记再清消息，避免清空到路由生效之间闪一帧主页
         setNewChatPending(true);
-        setCreationMode("agent");
         newAgentConversation();
         setHistoryOpen(false);
         setAssetsOpen(false);
@@ -796,7 +793,7 @@ export default function CreatePage() {
             creationMode={creationMode}
             openSkillPickerSignal={skillPickerSignal}
             allowSkills={showConversation || homeTab === "canvas"}
-            modeOptions={showConversation ? undefined : homeTab === "canvas" ? ["agent"] : ["image", "video", "audio"]}
+            modeOptions={homeTab === "canvas" ? ["agent"] : ["image", "video", "audio"]}
             placeholder={showConversation ? undefined : homeTab === "canvas" ? "描述你的创作需求，Agent 会在一块新画布上帮你拆解并编排图片、视频和音频" : creationMode === "video" ? "请描述你想生成的视频" : creationMode === "audio" ? "请描述你想生成的音频" : "请描述你想生成的图片"}
             generationPreferences={generationPreferences}
             referenceProfile={videoReferenceActive ? videoReferenceProfile : undefined}
