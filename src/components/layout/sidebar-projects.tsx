@@ -1,7 +1,7 @@
 "use client";
 
 import { App, Dropdown, Input, Modal } from "antd";
-import { Ellipsis, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Ellipsis, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,7 @@ import { createCanvasProject, deleteCanvasProjects, listCanvasProjectSummaries, 
  * 不往画布域里塞全局 store 依赖。 */
 export const PROJECTS_CHANGED_EVENT = "vozeb:canvas-projects-changed";
 const MAX_RECENT_PROJECTS = 8;
+const PROJECTS_COLLAPSE_STORAGE_KEY = "sidebar_recent_projects_collapsed";
 
 /** 顶部「+ 新建项目」：直接创建一张画布并进入，不再先跳到列表页再二次跳转。 */
 export function SidebarNewProject({ expanded }: { expanded: boolean }) {
@@ -74,6 +75,7 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
     const [renameTarget, setRenameTarget] = useState<CanvasProjectSummary | null>(null);
     const [renameValue, setRenameValue] = useState("");
     const [renameSaving, setRenameSaving] = useState(false);
+    const [collapsed, setCollapsed] = useState(false);
 
     const load = useCallback(async () => {
         try {
@@ -101,6 +103,26 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
         window.addEventListener("resize", sync);
         return () => window.removeEventListener("resize", sync);
     }, []);
+
+    useEffect(() => {
+        try {
+            setCollapsed(window.localStorage.getItem(PROJECTS_COLLAPSE_STORAGE_KEY) === "1");
+        } catch {
+            /* localStorage 不可用时默认展开 */
+        }
+    }, []);
+
+    const toggleCollapsed = () => {
+        setCollapsed((current) => {
+            const next = !current;
+            try {
+                window.localStorage.setItem(PROJECTS_COLLAPSE_STORAGE_KEY, next ? "1" : "0");
+            } catch {
+                /* 忽略写入失败 */
+            }
+            return next;
+        });
+    };
 
     const startRename = (project: CanvasProjectSummary) => {
         setRenameTarget(project);
@@ -147,7 +169,15 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
     return (
         <section aria-label="最近项目" className="min-w-0">
             <div className="group/recent-projects mb-1.5 flex items-center justify-between gap-2 px-3">
-                <span className="text-[12px] font-normal text-[var(--ink-3)]">最近项目</span>
+                <button
+                    type="button"
+                    onClick={toggleCollapsed}
+                    aria-expanded={!collapsed}
+                    className="flex min-w-0 items-center gap-1 text-[12px] font-normal text-[var(--ink-3)] transition-colors hover:text-[var(--ink-2)]"
+                >
+                    <span className="truncate">最近项目</span>
+                    <ChevronDown className={cn("size-3 shrink-0 transition-transform duration-200", collapsed && "-rotate-90")} aria-hidden />
+                </button>
                 <Link
                     href="/canvas"
                     className="text-[12px] text-[var(--ink-3)] opacity-0 transition-opacity hover:text-[var(--ink-1)] focus-visible:opacity-100 group-hover/recent-projects:opacity-100"
@@ -155,7 +185,7 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
                     全部
                 </Link>
             </div>
-            <div className="space-y-0.5">
+            <div className={cn("space-y-0.5", collapsed && "hidden")}>
                 {projects.slice(0, limit).map((project) => {
                     const cover = project.previews?.find((item) => item.kind === "image")?.url || project.previews?.[0]?.url;
                     const title = project.title || "未命名画布";
