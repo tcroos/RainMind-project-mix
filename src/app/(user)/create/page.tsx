@@ -947,19 +947,6 @@ export default function CreatePage() {
                 {/* 右侧浮层展开时给对话让出宽度，消息不会被面板压住 */}
                 <div className={cn("relative flex min-w-0 flex-1 flex-col transition-[padding] duration-200", (historyOpen || assetsOpen) && "lg:pr-[calc(var(--announcement-drawer-width,340px)+28px)]")}>
                     {/* 主页只留首屏内容：历史 / 资产是「对话里」的工具，进了对话才出现 */}
-                    {showConversation && hasConversation ? (
-                        <CreateConversationTitle
-                            title={agent.conversations.find((item) => item.id === agent.conversationId)?.title || "新对话"}
-                            onRename={async (title) => {
-                                if (!agent.conversationId) return;
-                                try {
-                                    await agent.renameConversation(agent.conversationId, title);
-                                } catch (error) {
-                                    message.error(error instanceof Error ? error.message : "修改标题失败");
-                                }
-                            }}
-                        />
-                    ) : null}
                     <div className={cn("pointer-events-none absolute right-3 top-3 z-30 flex items-center gap-0.5 sm:right-5", !showConversation && "hidden")} data-testid="creative-page-tools">
                         {hasConversation ? (
                             <Tooltip title="新建对话" placement="bottom">
@@ -1295,41 +1282,4 @@ function canvasTitleFromPrompt(text: string) {
     return firstLine.length > 18 ? `${firstLine.slice(0, 18)}…` : firstLine || "未命名画布";
 }
 
-/** 对话页顶部标题：点一下就地改名，回车保存，Esc 取消 */
-function CreateConversationTitle({ title, onRename }: { title: string; onRename: (title: string) => Promise<void> }) {
-    const [editing, setEditing] = useState(false);
-    const [draft, setDraft] = useState(title);
-    useEffect(() => {
-        if (!editing) setDraft(title);
-    }, [editing, title]);
-    const commit = async () => {
-        const value = draft.trim();
-        setEditing(false);
-        if (value && value !== title) await onRename(value);
-    };
-    return (
-        <div data-testid="creative-conversation-title" className="pointer-events-none absolute left-1/2 top-3 z-30 flex h-9 max-w-[min(480px,calc(100%-220px))] -translate-x-1/2 items-center">
-            {editing ? (
-                <input
-                    autoFocus
-                    value={draft}
-                    maxLength={60}
-                    aria-label="对话标题"
-                    onChange={(event) => setDraft(event.target.value)}
-                    onBlur={() => void commit()}
-                    onKeyDown={(event) => {
-                        if (event.key === "Enter") void commit();
-                        if (event.key === "Escape") setEditing(false);
-                    }}
-                    className="pointer-events-auto h-8 w-80 max-w-full rounded-lg bg-[var(--surface-panel)] px-3 text-center text-[14px] font-medium text-[var(--ink-1)] shadow-[inset_0_0_0_1.5px_var(--ink-3)] outline-none"
-                />
-            ) : (
-                <Tooltip title="点击重命名" placement="bottom">
-                    <button type="button" onClick={() => setEditing(true)} className="pointer-events-auto h-8 max-w-full truncate rounded-lg px-3 text-[14px] font-medium text-[var(--ink-1)] transition-colors hover:bg-[var(--surface-soft)]">
-                        {title}
-                    </button>
-                </Tooltip>
-            )}
-        </div>
-    );
-}
+
