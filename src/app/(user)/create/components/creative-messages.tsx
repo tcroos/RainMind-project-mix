@@ -292,15 +292,13 @@ function CreativeMediaRound({
 
     return (
         <section data-testid="creative-media-round" className="pb-8 sm:pb-11">
-            <div className="w-full min-w-0 space-y-5 sm:space-y-6">
+            <div className={cn("w-full min-w-0", presentation === "gen" ? "space-y-3" : "space-y-5 sm:space-y-6")}>
                 {presentation === "gen" ? (
                     <div data-testid="creative-round-request" className="min-w-0">
                         {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
-                        <div className="group/prompt relative">
-                            <p className="line-clamp-2 whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--ink-1)]">{userMessage.content}</p>
-                            <div className="mt-1">
-                                <CreativeRunSummary run={run} modelNames={modelNames} inline />
-                            </div>
+                        <div className="group/prompt relative flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                            <p className="line-clamp-2 min-w-0 whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--ink-1)]">{userMessage.content}</p>
+                            <CreativeRunSummary run={run} modelNames={modelNames} inline />
                             {/* 悬停提示词：向下展开完整提示词、浮在卡片之上，附「使用提示词」 */}
                             <div className="pointer-events-none absolute inset-x-0 top-0 z-30 rounded-xl border border-[var(--hairline)] bg-[var(--surface-panel)] p-3 opacity-0 shadow-[0_16px_40px_-16px_rgba(17,17,19,0.35)] transition-opacity duration-150 group-hover/prompt:pointer-events-auto group-hover/prompt:opacity-100">
                                 <p className="whitespace-pre-wrap break-words text-[14px] leading-6 text-[var(--ink-1)]">{userMessage.content}</p>
@@ -342,7 +340,7 @@ function CreativeMediaRound({
                                 <CreativeRunSummary run={run} modelNames={modelNames} />
                             </>
                         ) : null}
-                        <div data-testid="creative-result-group" className={cn("flex max-w-full flex-col", presentation === "gen" ? "mt-4 w-full items-stretch" : "mt-3 w-fit items-start")}>
+                        <div data-testid="creative-result-group" className={cn("flex max-w-full flex-col", presentation === "gen" ? "mt-0 w-full items-stretch" : "mt-3 w-fit items-start")}>
                             {isFailedMediaRound ? (
                                 <CreativeGenerationFailure message={failedTasks.length === 1 ? failedTasks[0]?.error || displayContent : displayContent} onRetry={() => onRetryMessage(assistantMessage, run)} />
                             ) : assistantMessage.status === "running" ? (
