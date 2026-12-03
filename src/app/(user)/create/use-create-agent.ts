@@ -24,6 +24,7 @@ import {
     type CreativeAgentRun,
 } from "@/services/api/creative";
 import { getMaterializedCreativeProject, materializeCreativeProjectHandoff, type MaterializedCreativeProject } from "@/services/creative-project-handoff";
+import { CONVERSATIONS_CHANGED_EVENT } from "@/components/layout/sidebar-conversations";
 import { agentRequirementAcknowledgement } from "@/lib/agent-requirement-acknowledgement";
 
 import { getCreateDraftAttachment, useCreateDraftAttachmentsStore } from "./use-create-draft-attachments-store";
@@ -124,6 +125,7 @@ export function useCreateAgent() {
             const page = await listCreativeConversationPage({ source: "agent" });
             setConversations(page.conversations);
             setHistoryHasMore(page.hasMore);
+            if (typeof window !== "undefined") window.dispatchEvent(new Event(CONVERSATIONS_CHANGED_EVENT));
         } finally {
             setHistoryLoading(false);
         }

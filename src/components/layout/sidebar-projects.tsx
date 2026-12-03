@@ -146,7 +146,15 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
 
     return (
         <section aria-label="最近项目" className="min-w-0">
-            <div className="mb-1.5 px-3 text-[12px] font-normal text-[var(--ink-3)]">最近项目</div>
+            <div className="group/recent-projects mb-1.5 flex items-center justify-between gap-2 px-3">
+                <span className="text-[12px] font-normal text-[var(--ink-3)]">最近项目</span>
+                <Link
+                    href="/canvas"
+                    className="text-[12px] text-[var(--ink-3)] opacity-0 transition-opacity hover:text-[var(--ink-1)] focus-visible:opacity-100 group-hover/recent-projects:opacity-100"
+                >
+                    全部
+                </Link>
+            </div>
             <div className="space-y-0.5">
                 {projects.slice(0, limit).map((project) => {
                     const cover = project.previews?.find((item) => item.kind === "image")?.url || project.previews?.[0]?.url;

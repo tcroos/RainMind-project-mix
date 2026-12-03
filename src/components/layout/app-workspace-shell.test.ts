@@ -67,7 +67,8 @@ describe("workspace sidebar", () => {
         const [sidebar, nav, projects] = await Promise.all([layoutFile("app-sidebar.tsx"), layoutFile("workspace-nav-list.tsx"), layoutFile("sidebar-projects.tsx")]);
 
         expect(sidebar).toContain("<SidebarNewProject expanded={expanded} />");
-        expect(sidebar).toContain("footer={<SidebarRecentProjects expanded={expanded} />}");
+        expect(sidebar).toContain("<SidebarRecentConversations expanded={expanded} />");
+        expect(sidebar).toContain("<SidebarRecentProjects expanded={expanded} />");
         // 分组只用来定顺序，不再渲染小字标题；两种形态共用一份渲染
         expect(nav).toContain("FLAT_TOOLS");
         expect(nav).toContain("navigationGroups.flatMap");
