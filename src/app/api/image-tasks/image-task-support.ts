@@ -780,9 +780,13 @@ export async function imageReferenceToFile(reference: ImageTaskReference, name: 
             if (/^blob:/i.test(value)) throw new Error("参考图已失效，请重新上传");
             const fetchUrl = value.startsWith("/") ? `${origin}${value}` : value;
             if (!isRemoteMediaUrl(fetchUrl)) throw new Error("参考图地址无效，请重新上传参考图");
+            // A signed URL to our own asset routes (e.g. a generated image used as a video reference) is absolute on
+            // this site's origin. Read it in-process like a relative path; the outbound guard rejects loopback/private
+            // hosts, which made every such reference fail with 「出站地址不允许访问」 before the job was ever submitted.
+            const internal = value.startsWith("/") || isSameOrigin(fetchUrl, origin);
             const workerHeaders = maintenanceWorkerContextHeaders(cookie);
-            const response = await (value.startsWith("/") ? fetchInternalApi : fetchSafeOutbound)(fetchUrl, {
-                headers: value.startsWith("/") ? workerHeaders || (cookie ? { cookie } : undefined) : undefined,
+            const response = await (internal ? fetchInternalApi : fetchSafeOutbound)(fetchUrl, {
+                headers: internal ? workerHeaders || (cookie ? { cookie } : undefined) : undefined,
                 cache: "no-store",
                 signal: AbortSignal.timeout(INLINE_IMAGE_TIMEOUT_MS),
             });
@@ -800,6 +804,15 @@ export async function imageReferenceToFile(reference: ImageTaskReference, name: 
         }
     }
     throw lastError instanceof Error ? lastError : new Error("参考图读取失败");
+}
+
+function isSameOrigin(value: string, origin: string) {
+    if (!origin) return false;
+    try {
+        return new URL(value).origin === new URL(origin).origin;
+    } catch {
+        return false;
+    }
 }
 
 export async function imageReferenceToDataUrl(reference: ImageTaskReference, name: string, origin: string, cookie: string) {

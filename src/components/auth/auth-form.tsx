@@ -30,6 +30,12 @@ type AuthFormProps = {
     inviteError?: string;
 };
 
+/** 登录 ↔ 注册互相切换时带上回跳地址：从「立即开始创作」进来的新用户注册完应回到原目标，而不是一律落到 /create */
+export function authSwitchHref(target: "/login" | "/register", nextPath?: string) {
+    if (!nextPath || nextPath === "/create" || !nextPath.startsWith("/") || nextPath.startsWith("//") || nextPath.startsWith("/\\")) return target;
+    return `${target}?next=${encodeURIComponent(nextPath)}`;
+}
+
 export function AuthForm({
     mode,
     nextPath = "/create",
@@ -330,14 +336,14 @@ export function AuthForm({
                     {isRegister ? (
                         <>
                             已有账号？{" "}
-                            <Link href="/login" className="font-medium text-stone-950 hover:underline dark:text-white">
+                            <Link href={authSwitchHref("/login", nextPath)} className="font-medium text-stone-950 hover:underline dark:text-white">
                                 直接登录
                             </Link>
                         </>
                     ) : (
                         <>
                             还没有账号？{" "}
-                            <Link href="/register" className="font-medium text-stone-950 hover:underline dark:text-white">
+                            <Link href={authSwitchHref("/register", nextPath)} className="font-medium text-stone-950 hover:underline dark:text-white">
                                 立即注册
                             </Link>
                         </>

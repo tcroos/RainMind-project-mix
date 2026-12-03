@@ -6,8 +6,11 @@
  *   能放在画布正中就放正中，放不下就在车道内夹边，绝不压到两侧控件。
  * - 车道放不下完整 Dock 时，先把缩放控件收成紧凑态（隐藏滑杆），
  *   还放不下再按优先级把次要按钮收进「更多」。
- * - 删除 / 下载 / 选择 是常驻按钮（pinned），不进「更多」；
- *   它们在没有选区时置灰而不是消失，所以 Dock 宽度不随选区跳变。
+ * - 选择 + 三个主创建（视频 / 图片 / 文字）是常驻按钮（pinned），不进「更多」。
+ *   以前常驻的是「选择 / 下载 / 删除」：Agent 停靠后的 1024 宽只剩车道 ~240px，Dock 上只剩选择、两个置灰的下载/删除和「更多」，
+ *   新建图片/视频/文字全进了「更多」（第 20 条）。下载/删除在节点悬停条、多选工具条、右键菜单、Delete 键都有入口，
+ *   没选区时还是置灰的，所以挤不下时它们先进「更多」；放得下时位置和置灰行为不变。
+ * - 「清空画布」是低频的破坏性操作，最先收进「更多」。
  *
  * 这里只有纯函数和常量，组件和单测共用同一套数字。
  */
@@ -47,35 +50,34 @@ export const CANVAS_DOCK_ITEMS: readonly CanvasDockItemSpec[] = [
     { id: "tool-undo", group: 0 },
     { id: "tool-redo", group: 0 },
     { id: "tool-style", group: 1 },
-    { id: "tool-video", group: 2 },
-    { id: "tool-image", group: 2 },
-    { id: "tool-text", group: 2 },
+    { id: "tool-video", group: 2, pinned: true },
+    { id: "tool-image", group: 2, pinned: true },
+    { id: "tool-text", group: 2, pinned: true },
     { id: "tool-audio", group: 2 },
     { id: "tool-panorama", group: 2 },
     { id: "tool-upload", group: 2 },
     { id: "tool-assets", group: 3 },
     { id: "tool-auto-layout", group: 3 },
-    { id: "tool-download", group: 4, kind: "download", pinned: true },
-    { id: "tool-delete", group: 4, pinned: true },
+    { id: "tool-download", group: 4, kind: "download" },
+    { id: "tool-delete", group: 4 },
     { id: "tool-shortcuts", group: 5 },
     { id: "tool-clear", group: 5 },
 ];
 
 /** 空间不够时的收纳顺序：越靠前越先进「更多」 */
 export const CANVAS_DOCK_COLLAPSE_ORDER: readonly CanvasDockItemId[] = [
+    "tool-clear",
     "tool-shortcuts",
     "tool-panorama",
     "tool-audio",
     "tool-auto-layout",
     "tool-assets",
     "tool-style",
-    "tool-clear",
     "tool-redo",
+    "tool-download",
+    "tool-delete",
     "tool-upload",
-    "tool-video",
     "tool-undo",
-    "tool-text",
-    "tool-image",
 ];
 
 export type CanvasDockMetrics = {
@@ -182,7 +184,9 @@ export function placeCanvasDock({ containerWidth, width, laneStart, laneEnd }: {
     const laneWidth = Math.max(0, laneEnd - laneStart);
     if (width >= laneWidth) return { left: laneStart, maxWidth: laneWidth };
     const ideal = containerWidth / 2 - width / 2;
-    const left = Math.min(Math.max(ideal, laneStart), laneEnd - width);
+    /* 画布正中放得下就放正中；放不下时在车道里居中，而不是贴着车道一侧（以前会偏离中心 65–72px，视觉上明显歪） */
+    const fitsCentered = ideal >= laneStart && ideal + width <= laneEnd;
+    const left = fitsCentered ? ideal : laneStart + (laneWidth - width) / 2;
     return { left: Math.round(left), maxWidth: laneWidth };
 }
 

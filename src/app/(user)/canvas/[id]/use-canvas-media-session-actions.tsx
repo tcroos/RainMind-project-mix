@@ -8,6 +8,7 @@ import { readImageMeta } from "@/lib/image-utils";
 import { uploadMediaFile } from "@/services/file-storage";
 import { NODE_DEFAULT_SIZE } from "../constants";
 import { CanvasNodeType, type CanvasAssistantSession, type Position } from "../types";
+import { canvasUnsupportedFilesMessage } from "../utils/canvas-clipboard";
 import { nodeSizeFromAspect, videoNodeSizeFromNatural } from "../utils/canvas-node-size";
 import { PANORAMA_IMAGE_SIZE, isPanoramaRatio } from "../utils/canvas-panorama";
 
@@ -77,7 +78,7 @@ export function useCanvasMediaSessionActions({ state, interactions, files }: { s
             if (!file.type.startsWith("image/") && !file.type.startsWith("video/") && !isAudioFile(file)) {
                 uploadTargetRef.current = null;
                 event.target.value = "";
-                message.error("请选择图片、视频、MP3 或 WAV 文件");
+                message.error(canvasUnsupportedFilesMessage([file]) || "请选择图片、视频、MP3 或 WAV 文件");
                 return;
             }
 
@@ -180,7 +181,12 @@ export function useCanvasMediaSessionActions({ state, interactions, files }: { s
     const handleDrop = useCallback(
         (event: ReactDragEvent<HTMLDivElement>) => {
             if (!preventFileDragEvent(event)) return;
-            const files = droppedFiles(event, (item) => item.type.startsWith("image/") || item.type.startsWith("video/") || isAudioFile(item));
+            const accepts = (item: File) => item.type.startsWith("image/") || item.type.startsWith("video/") || isAudioFile(item);
+            const allFiles = droppedFiles(event);
+            const files = allFiles.filter(accepts);
+            /* 不支持的文件以前被静默丢掉；现在说清是哪些、为什么、支持什么 */
+            const unsupportedMessage = canvasUnsupportedFilesMessage(allFiles.filter((item) => !accepts(item)), { partial: files.length > 0 });
+            if (unsupportedMessage) message.warning({ key: "canvas-drop-unsupported", content: unsupportedMessage, duration: 6 });
             if (!files.length) return;
 
             const pos = screenToCanvas(event.clientX, event.clientY);

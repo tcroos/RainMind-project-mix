@@ -1,4 +1,10 @@
 import type { CanvasNodeData } from "../types";
+import { canvasNodesBounds, type CanvasBounds } from "./canvas-spatial-index";
+
+/** 组框相对成员外接矩形的世界坐标边距（与 canvas-surface 画组框用的同一组值） */
+export const GROUP_FRAME_PADDING_X = 18;
+export const GROUP_FRAME_PADDING_Y = 22;
+export const GROUP_NAME_MAX_LENGTH = 40;
 
 /**
  * 手动打组的纯函数集合。
@@ -22,15 +28,88 @@ export function commonGroupId(nodes: CanvasNodeData[], ids: Iterable<string>): s
     return count > 0 ? shared : null;
 }
 
-/** 按节点里首次出现的顺序给每个组编号：groupId -> "Group 1"、"Group 2"… */
+/**
+ * 组的显示名：用户改过名（成员上的 metadata.groupName）就用它；
+ * 否则按节点里首次出现的顺序编号「组 1」「组 2」…（编号只数未命名的组，命名的组不占号）。
+ */
 export function buildGroupLabels(nodes: CanvasNodeData[]): Map<string, string> {
     const labels = new Map<string, string>();
+    const named = new Map<string, string>();
+    for (const node of nodes) {
+        const groupId = node.metadata?.groupId;
+        const groupName = node.metadata?.groupName?.trim();
+        if (groupId && groupName && !named.has(groupId)) named.set(groupId, groupName);
+    }
+    let unnamed = 0;
     for (const node of nodes) {
         const groupId = node.metadata?.groupId;
         if (!groupId || labels.has(groupId)) continue;
-        labels.set(groupId, `Group ${labels.size + 1}`);
+        const name = named.get(groupId);
+        labels.set(groupId, name || `组 ${++unnamed}`);
     }
     return labels;
+}
+
+/** 组改名：写到该组所有成员的 metadata.groupName；空名 = 恢复默认「组 N」。名字没变时原样返回同一引用 */
+export function renameNodeGroup(nodes: CanvasNodeData[], groupId: string, input: string): CanvasNodeData[] {
+    const value = Array.from(input.replace(/\s+/g, " ").trim()).slice(0, GROUP_NAME_MAX_LENGTH).join("");
+    let changed = false;
+    const next = nodes.map((node) => {
+        if (node.metadata?.groupId !== groupId) return node;
+        if ((node.metadata.groupName || "") === value) return node;
+        changed = true;
+        const metadata = { ...node.metadata };
+        if (value) metadata.groupName = value;
+        else delete metadata.groupName;
+        return { ...node, metadata };
+    });
+    return changed ? next : nodes;
+}
+
+/** 组框的世界坐标范围：成员外接矩形 + 固定边距 */
+export function groupFrameBounds(members: readonly CanvasNodeData[]): CanvasBounds {
+    return canvasNodesBounds(members, GROUP_FRAME_PADDING_X, GROUP_FRAME_PADDING_Y);
+}
+
+const FRAME_CLEARANCE = 24;
+
+function overlaps(bounds: CanvasBounds, node: CanvasNodeData) {
+    return node.position.x < bounds.right && node.position.x + node.width > bounds.left && node.position.y < bounds.bottom && node.position.y + node.height > bounds.top;
+}
+
+/**
+ * 组框只框成员（第六批 D4）：打组时，凡是和新组框有重叠的非成员节点，
+ * 沿「挪动距离最短」的方向推到组框外（再留 24px 间隙），返回位置更新。
+ * 其它组的成员按整组一起推，不把别的组拆开。
+ */
+export function clearNonMembersFromGroupFrame(nodes: CanvasNodeData[], memberIds: Iterable<string>): Array<{ id: string; position: { x: number; y: number } }> {
+    const members = new Set(memberIds);
+    const memberNodes = nodes.filter((node) => members.has(node.id));
+    if (memberNodes.length < 2) return [];
+    const frame = groupFrameBounds(memberNodes);
+    /* 按「搬运单位」聚合：没有组的节点各自一份，同一别组的成员合成一份 */
+    const units = new Map<string, CanvasNodeData[]>();
+    for (const node of nodes) {
+        if (members.has(node.id)) continue;
+        const key = node.metadata?.groupId ? `g:${node.metadata.groupId}` : `n:${node.id}`;
+        const list = units.get(key);
+        if (list) list.push(node);
+        else units.set(key, [node]);
+    }
+    const updates: Array<{ id: string; position: { x: number; y: number } }> = [];
+    units.forEach((unitNodes) => {
+        if (!unitNodes.some((node) => overlaps(frame, node))) return;
+        const box = canvasNodesBounds(unitNodes, 0, 0);
+        const moves = [
+            { dx: frame.right + FRAME_CLEARANCE - box.left, dy: 0 },
+            { dx: frame.left - FRAME_CLEARANCE - box.right, dy: 0 },
+            { dx: 0, dy: frame.bottom + FRAME_CLEARANCE - box.top },
+            { dx: 0, dy: frame.top - FRAME_CLEARANCE - box.bottom },
+        ];
+        const best = moves.reduce((a, b) => (Math.abs(a.dx) + Math.abs(a.dy) <= Math.abs(b.dx) + Math.abs(b.dy) ? a : b));
+        for (const node of unitNodes) updates.push({ id: node.id, position: { x: node.position.x + best.dx, y: node.position.y + best.dy } });
+    });
+    return updates;
 }
 
 /** 取某个组的全部成员 id（保持 nodes 中的顺序）。 */
@@ -70,6 +149,7 @@ function pruneSingletonGroups(nodes: CanvasNodeData[]): CanvasNodeData[] {
         if (!groupId || (counts.get(groupId) || 0) >= 2) return node;
         const metadata = { ...node.metadata };
         delete metadata.groupId;
+        delete metadata.groupName;
         return { ...node, metadata };
     });
 }
@@ -83,6 +163,8 @@ export function applyNodeGroup(nodes: CanvasNodeData[], ids: Iterable<string>, g
     const next = nodes.map((node) => {
         if (!targets.has(node.id)) return node;
         const metadata = { ...node.metadata };
+        /* 组名跟着组走：解组或换进新组都不带旧组名 */
+        if (metadata.groupId !== groupId) delete metadata.groupName;
         if (groupId === null) delete metadata.groupId;
         else metadata.groupId = groupId;
         return { ...node, metadata };

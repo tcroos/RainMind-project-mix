@@ -63,15 +63,55 @@ function applyEntityChanges<T extends { id: string }>(previous: T[], upserts: T[
 // Canvas entities are updated immutably (spread + replace), so an entity's serialized
 // form can be cached by object identity. This keeps a save proportional to the number
 // of changed entities instead of re-serializing every node in a large canvas.
+//
+// The serialization is canonical (object keys sorted): projects read back from the
+// server come out of Postgres jsonb, which reorders object keys, while objects built in
+// the browser keep insertion order. Plain JSON.stringify made identical content compare
+// as different (false "unsaved changes" prompts after reload, and needless node upserts).
 const serializedCache = new WeakMap<object, string>();
 
 function serializeCached(value: unknown): string {
-    if (value === null || typeof value !== "object") return JSON.stringify(value);
+    if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "undefined";
     const cached = serializedCache.get(value);
     if (cached !== undefined) return cached;
-    const serialized = JSON.stringify(value);
+    const serialized = canonicalJson(value) ?? "undefined";
     serializedCache.set(value, serialized);
     return serialized;
+}
+
+/** JSON.stringify with sorted object keys; same omission rules (undefined/functions dropped from objects, null in arrays). */
+export function canonicalJson(value: unknown): string | undefined {
+    if (value === null) return "null";
+    if (value !== null && typeof value === "object" && typeof (value as { toJSON?: unknown }).toJSON === "function") {
+        return canonicalJson((value as { toJSON: () => unknown }).toJSON());
+    }
+    switch (typeof value) {
+        case "string":
+        case "number":
+        case "boolean":
+            return JSON.stringify(value);
+        case "object":
+            break;
+        default:
+            return undefined;
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map((item) => (item !== null && typeof item === "object" ? serializeCached(item) : (canonicalJson(item) ?? "null"))).join(",")}]`;
+    }
+    const record = value as Record<string, unknown>;
+    const parts: string[] = [];
+    for (const key of Object.keys(record).sort()) {
+        const item = record[key];
+        const serialized = item !== null && typeof item === "object" ? serializeCached(item) : canonicalJson(item);
+        if (serialized === undefined) continue;
+        parts.push(`${JSON.stringify(key)}:${serialized}`);
+    }
+    return `{${parts.join(",")}}`;
+}
+
+/** 键序无关的深比较（undefined 字段视同缺失），与保存 diff 用的是同一套规则 */
+export function canvasValuesEqual(left: unknown, right: unknown) {
+    return sameValue(left, right);
 }
 
 function sameValue(left: unknown, right: unknown) {

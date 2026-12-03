@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { CANVAS_TOP_BAR_SAFE_INSET } from "@/lib/canvas-layers";
-import { NODE_LABEL_WORLD_EXTENT, SELECTION_TOOLBAR_HEIGHT, SELECTION_TOOLBAR_SIDE_MARGIN, SELECTION_TOOLBAR_WIDTH, groupLabelScreenAnchor, nodeLabelClearance, selectionToolbarOffsetX, toolbarScreenAnchor } from "./canvas-toolbar-position";
+import { CANVAS_BOTTOM_DOCK_SAFE_INSET, NODE_LABEL_WORLD_EXTENT, SELECTION_TOOLBAR_HEIGHT, SELECTION_TOOLBAR_SIDE_MARGIN, SELECTION_TOOLBAR_WIDTH, groupLabelScreenAnchor, nodeLabelClearance, selectionToolbarOffsetX, toolbarScreenAnchor } from "./canvas-toolbar-position";
 
 const bounds = { left: 400, top: 100, right: 800, bottom: 300 };
 /** 离顶栏足够远的选区：工具栏能正常放在上方 */
@@ -52,7 +52,23 @@ describe("toolbarScreenAnchor", () => {
     });
 
     it("选区贴底边缘时仍留在可视区域内", () => {
-        expect(toolbarScreenAnchor({ left: 0, top: 900, right: 200, bottom: 1000 }, viewport, size).top).toBeLessThanOrEqual(size.height - 12);
+        expect(toolbarScreenAnchor({ left: 0, top: 900, right: 200, bottom: 1000 }, viewport, size).top).toBeLessThanOrEqual(size.height - CANVAS_BOTTOM_DOCK_SAFE_INSET - 12);
+    });
+
+    it("翻到选区下方时不进入底部 Dock（UX：900 高视口打组按钮 y=818–846 被 Dock 盖住）", () => {
+        /* 实测场景：选区上沿 y=100 压顶栏 → 翻到下方；选区下沿 y=770 → below = 822，修前 maxTop=888 放行，正好压在 Dock（上沿 821）上 */
+        const tall = { width: 1440, height: 900 };
+        const anchor = toolbarScreenAnchor({ left: 300, top: 100, right: 1080, bottom: 770 }, viewport, tall);
+        expect(anchor.top).toBeLessThanOrEqual(tall.height - CANVAS_BOTTOM_DOCK_SAFE_INSET - 12);
+        /* 下方放不下 → 贴在顶栏下沿 */
+        expect(anchor.top).toBe(MIN_TOOLBAR_BOTTOM);
+    });
+
+    it("下方空间足够时仍翻到选区下方，且底边在 Dock 上沿之上", () => {
+        const tall = { width: 1440, height: 900 };
+        const anchor = toolbarScreenAnchor({ left: 300, top: 100, right: 1080, bottom: 500 }, viewport, tall);
+        expect(anchor.top).toBe(500 + 12 + SELECTION_TOOLBAR_HEIGHT);
+        expect(anchor.top).toBeLessThanOrEqual(900 - CANVAS_BOTTOM_DOCK_SAFE_INSET - 12);
     });
 
     it("组激活时可自定义更大的间距，给组菜单让位", () => {

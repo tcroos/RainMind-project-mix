@@ -14,7 +14,7 @@ import { useCanvasUiStore } from "./stores/use-canvas-ui-store";
 import { resolveSiteTitle } from "@/lib/site-brand";
 import { usePublicSessionStore } from "@/stores/use-public-session-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { exportCanvasProjects } from "./utils/canvas-export";
+import { exportCanvasProjectsWithFeedback } from "./utils/canvas-export";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
@@ -48,8 +48,10 @@ export default function CanvasPage() {
     const mode = searchParams.get("mode");
     const agentMode = mode === "new" || mode === "recent" || mode === "choose";
     const agentQuery = agentMode ? `?${searchParams.toString()}` : "";
-    const enterProject = (id: string) => {
-        router.push(`/canvas/${id}${agentQuery}`);
+    const enterProject = (id: string, options?: { replace?: boolean }) => {
+        const href = `/canvas/${id}${agentQuery}`;
+        if (options?.replace) router.replace(href);
+        else router.push(href);
     };
     const createAndEnter = async () => {
         if (creating) return;
@@ -73,10 +75,7 @@ export default function CanvasPage() {
         if (!selectedIds.length || exporting) return;
         setExporting(true);
         try {
-            const selected = await Promise.all(selectedIds.map((id) => loadProject(id)));
-            await exportCanvasProjects(selected);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "画布导出失败");
+            await exportCanvasProjectsWithFeedback(message, () => Promise.all(selectedIds.map((id) => loadProject(id))), "canvas-export-batch");
         } finally {
             setExporting(false);
         }
@@ -93,7 +92,8 @@ export default function CanvasPage() {
             try {
                 const defaultName = `${siteTitle} 画布 ${total + 1}`;
                 const id = mode === "new" ? await createProject(defaultName, { insertIntoList: false }) : projects[0]?.id || (await createProject(defaultName, { insertIntoList: false }));
-                enterProject(id);
+                /* replace：/canvas?mode=new 只是「建好就进」的跳板，不能留在历史里，否则从画布点返回会再建一块新画布 */
+                enterProject(id, { replace: true });
             } catch (error) {
                 autoOpenRef.current = false;
                 message.error(error instanceof Error ? error.message : "画布打开失败");

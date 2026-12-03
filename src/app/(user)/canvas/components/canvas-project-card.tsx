@@ -9,7 +9,7 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { useCanvasStore, type CanvasProjectSummary } from "../stores/use-canvas-store";
 import { useCanvasUiStore } from "../stores/use-canvas-ui-store";
-import { exportCanvasProjects } from "../utils/canvas-export";
+import { exportCanvasProjectsWithFeedback } from "../utils/canvas-export";
 import { CanvasProjectCover } from "./canvas-project-cover";
 import { formatCanvasUpdatedDate } from "./canvas-project-format";
 
@@ -57,10 +57,7 @@ export function CanvasProjectCard({ project, selectable = false }: { project: Ca
         if (exporting) return;
         setExporting(true);
         try {
-            const detail = await loadProject(project.id);
-            await exportCanvasProjects([detail]);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "画布导出失败");
+            await exportCanvasProjectsWithFeedback(message, async () => [await loadProject(project.id)], `canvas-export-${project.id}`);
         } finally {
             setExporting(false);
         }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { VideoGenerationReference } from "./video-reference-contract";
-import { isVideoQuoteExpired, videoBillingInputIdentity, videoCharge, videoGenerationSemanticIdentity, videoQuoteKey, videoReferenceIdentity } from "./video-generation-quote";
+import { isVideoQuoteExpired, videoBillingInputIdentity, videoCharge, videoGenerationSemanticIdentity, videoQuoteGenerationConfig, videoQuoteKey, videoReferenceIdentity } from "./video-generation-quote";
 
 describe("video quote and consumption contract", () => {
+    it("drops only transport fields from the signed quote config", () => {
+        expect(videoQuoteGenerationConfig({ apiSource: "system", baseUrl: "/api/ai/system/c", apiKey: "", apiFormat: "openai", model: "video", size: "16:9", videoSeconds: "5", videoGenerateAudio: "true" })).toEqual({ model: "video", size: "16:9", videoSeconds: "5", videoGenerateAudio: "true" });
+    });
     it("requires reconfirmation when a quote is expired or has no trusted expiry", () => {
         expect(isVideoQuoteExpired({ expiresAt: 1 }, 2)).toBe(true);
         expect(isVideoQuoteExpired({ expiresAt: 2 }, 2)).toBe(true);

@@ -110,8 +110,8 @@ async function processCancelledLease(lease: GenerationTaskLease, workerId: strin
     if (lease.executionPhase === "cancel_requested") {
         if (!hasCancellableUpstreamTaskId(target.upstreamTaskId)) {
             const status = target.executionPhase === "created" ? "cancelled_before_submission" : "cancel_unconfirmed";
-            await finishCancelledLease(target, lease, workerId, status, currentGenerationTaskFence(lease.type, lease.id));
-            return status === "cancel_unconfirmed" ? "needs_review" : "completed";
+            const settled = await finishCancelledLease(target, lease, workerId, status, currentGenerationTaskFence(lease.type, lease.id));
+            return settled === "cancel_unconfirmed" ? "needs_review" : "completed";
         }
         const cancellation = await requestUpstreamGenerationCancellation(target, origin, "", target.userId);
         if (cancellation === "not_submitted") {
@@ -176,16 +176,52 @@ async function cancelledTaskTarget(lease: GenerationTaskLease): Promise<Generati
     return null;
 }
 
+/**
+ * A user stopped a task whose synchronous provider request was still in flight (no upstream task id). The task is
+ * already cancelled and the in-flight request lost its lease, so any late result is only kept as evidence and never
+ * delivered: the user will not receive anything for this charge. Settle it as a user cancellation and refund.
+ * Video submissions are not covered: they may already have created a provider job the platform cannot see, so those
+ * stay in review.
+ */
+export function isUserCancelledInFlightSyncTask(target: Pick<GenerationCancellationTarget, "type" | "upstreamTaskId" | "executionPhase">) {
+    return target.type !== "video" && !hasCancellableUpstreamTaskId(target.upstreamTaskId) && target.executionPhase !== "created";
+}
+
+const CANCEL_REVIEW_REASON = "已停止生成，但无法确认上游是否已执行，本次积分暂未退回，已转人工核对；确认未生成会退回积分";
+
 async function finishCancelledLease(target: GenerationCancellationTarget, lease: GenerationTaskLease, workerId: string, status: string, fence = currentGenerationTaskFence(lease.type, lease.id)) {
+    if (status === "cancel_unconfirmed" && isUserCancelledInFlightSyncTask(target)) {
+        try {
+            await scheduleGenerationTask(lease.type, lease.id, { lastUpstreamStatus: "cancelled_in_flight", nextPollAt: Date.now() }, { cancellation: true });
+            await attachInFlightChargeForRefund(target);
+            await refundCancelledTask(target);
+            status = "cancelled_in_flight";
+        } catch (error) {
+            console.error("Cancelled in-flight task refund failed; sending it to review", { taskId: target.taskId, type: target.type, error: safeError(error) });
+        }
+    }
     if (status === "cancel_unconfirmed") {
         await transitionStoredGenerationTask(lease.type, lease.id, target.userId, ["cancelled"], { status: "running" }, GENERATION_TASK_RETENTION_MS, undefined, fence);
-        await releaseGenerationTaskLease(lease.type, lease.id, workerId, { executionPhase: "needs_review", nextPollAt: undefined, lastUpstreamStatus: status, resultPayload: { ...lease.resultPayload, reviewReason: "取消结果尚未确认，原任务保留，请联系管理员核查；不会自动退款或重新生成" } }, { cancellation: true });
-        return;
+        await releaseGenerationTaskLease(lease.type, lease.id, workerId, { executionPhase: "needs_review", nextPollAt: undefined, lastUpstreamStatus: status, resultPayload: { ...lease.resultPayload, reviewReason: CANCEL_REVIEW_REASON } }, { cancellation: true });
+        return status;
     }
     await scheduleGenerationTask(lease.type, lease.id, { lastUpstreamStatus: status, nextPollAt: Date.now() }, { cancellation: true });
     if (status === "cancelled_before_submission") await refundCancelledTask(target);
     await releaseGenerationTaskLease(lease.type, lease.id, workerId, { executionPhase: "completed", nextPollAt: undefined, lastPollAt: Date.now(), lastUpstreamStatus: status }, { cancellation: true });
     await redactCancelledTaskSecret(target).catch((error) => console.warn("Cancelled generation task secret cleanup failed", { taskId: target.taskId, type: target.type, error: safeError(error) }));
+    return status;
+}
+
+/** Make the charge recorded by the proxy for the in-flight request the task's billing, so the normal refund applies. */
+async function attachInFlightChargeForRefund(target: GenerationCancellationTarget) {
+    const task = target.type === "image" ? await getImageTask(target.taskId) : target.type === "audio" ? await getAudioTask(target.taskId) : target.type === "text" ? await getTextTask(target.taskId) : null;
+    if (!task || task.billing?.pointsRecordId) return;
+    const charge = (task as { inFlightCharge?: { pointsRecordId?: string; pointsCost?: number } }).inFlightCharge;
+    if (!charge?.pointsRecordId) return;
+    const billing = { pointsRecordId: charge.pointsRecordId, pointsCost: Number(charge.pointsCost) || 0, refunded: false };
+    if (target.type === "image") await updateImageTask(target.taskId, { billing });
+    else if (target.type === "audio") await updateAudioTask(target.taskId, { billing });
+    else await updateTextTask(target.taskId, { billing });
 }
 
 async function refundCancelledTask(target: GenerationCancellationTarget) {

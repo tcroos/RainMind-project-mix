@@ -19,6 +19,7 @@ import { type CanvasImageUpscaleParams } from "../components/canvas-node-upscale
 import { NODE_DEFAULT_SIZE } from "../constants";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasNodeData } from "../types";
 import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "../utils/canvas-image-data";
+import { describeCanvasError } from "../utils/canvas-user-error";
 import { downloadCanvasMediaBundle, selectedCanvasMediaNodes } from "../utils/canvas-media-download";
 import { nodeSizeFromAspect } from "../utils/canvas-node-size";
 
@@ -411,7 +412,7 @@ export function useCanvasNodeMediaActions({ state, tasks, interactions }: { stat
                     setNodes((prev) => pauseCanvasGenerationReview(prev, [childId], errorDetails));
                     return;
                 }
-                message.error(errorDetails);
+                message.error({ key: `canvas-generation-failed-${childId}`, content: describeCanvasError(errorDetails).message });
                 setNodes((prev) =>
                     prev.map((item) =>
                         item.id === childId
@@ -470,7 +471,7 @@ export function useCanvasNodeMediaActions({ state, tasks, interactions }: { stat
                     setNodes((prev) => pauseCanvasGenerationReview(prev, [childId], errorDetails));
                     return;
                 }
-                message.error(errorDetails);
+                message.error({ key: `canvas-generation-failed-${childId}`, content: describeCanvasError(errorDetails).message });
                 setNodes((prev) => prev.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, imageTask: undefined } } : item)));
             } finally {
                 finishGenerationRequest(childId, controller);
@@ -533,7 +534,7 @@ export function useCanvasNodeMediaActions({ state, tasks, interactions }: { stat
                     setNodes((prev) => pauseCanvasGenerationReview(prev, [childId], errorDetails));
                     return;
                 }
-                message.error(errorDetails);
+                message.error({ key: `canvas-generation-failed-${childId}`, content: describeCanvasError(errorDetails).message });
                 setNodes((prev) =>
                     prev.map((item) =>
                         item.id === childId

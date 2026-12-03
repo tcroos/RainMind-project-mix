@@ -42,4 +42,31 @@ describe("Canvas Agent 消息清理", () => {
     it("removes historical planning details from visible chat", () => {
         expect(formatAgentMessageText("我会直接调整当前画面。\n\n我的选择：\n- 模型：gpt-image\n\n已安排 1 个任务")).toBe("我会直接调整当前画面。");
     });
+
+    it("Agent 计划无效不被「参数无效」规则误判成渠道拒绝", () => {
+        for (const raw of ["模型返回的任务参数无效", "模型返回的项目交接参数无效", "模型返回的创作计划无效"]) {
+            expect(friendlyAgentError(raw)).toBe("Agent 这次没能整理出可执行的创作计划，请重试或换个说法。");
+            expect(friendlyAgentError(new Error(raw))).not.toContain("渠道");
+            expect(formatAgentMessageText(JSON.stringify({ error: raw }))).toBe("Agent 这次没能整理出可执行的创作计划，请重试或换个说法。");
+        }
+    });
+
+    it("本地参数错误保留原文，不甩锅给渠道/管理员", () => {
+        expect(friendlyAgentError("图片尺寸参数无效")).toBe("图片尺寸参数无效");
+        expect(friendlyAgentError("视频计费参数无效")).toBe("视频计费参数无效");
+    });
+
+    it("真正的渠道参数错误仍然提示管理员核对", () => {
+        expect(friendlyAgentError("invalid parameter: size")).toBe("当前渠道拒绝了请求参数，请管理员核对所选协议与模型能力。");
+        expect(friendlyAgentError("上游返回：参数无效")).toBe("当前渠道拒绝了请求参数，请管理员核对所选协议与模型能力。");
+    });
+
+    it("租约失效换成用户能懂的话", () => {
+        expect(friendlyAgentError("任务租约已失效，旧执行器不能提交或退款")).toBe("这次运行中断了，请重试。");
+    });
+
+    it("后端新的计划无效文案原样展示（含退款说明）", () => {
+        const text = "Agent 这次没能整理出可执行的创作计划（模型输出的计划格式不对），本次规划费用已退回，请重试或换个说法";
+        expect(friendlyAgentError(text)).toBe(text);
+    });
 });

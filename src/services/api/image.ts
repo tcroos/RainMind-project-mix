@@ -140,8 +140,9 @@ export async function cancelServerImageGenerationTask(taskId: string) {
     throwIfClientSessionExpired(response);
     syncUserPointsFromHeaders(response.headers, "system");
     if (!response.ok) throw new GenerationTaskRequestError(await readFetchError(response, "图片任务取消失败"), response.status, false);
-    const payload = (await response.json()) as ImageTaskPayload;
+    const payload = (await response.json()) as ImageTaskPayload & { task?: { needsReview?: boolean; reviewReason?: string; refunded?: boolean } };
     if (payload.task?.status !== "cancelled") throw new Error(payload.error || "图片任务尚未取消");
+    return { needsReview: payload.task.needsReview === true, reviewReason: payload.task.reviewReason, refunded: payload.task.refunded === true };
 }
 
 export async function recoverImageGenerationTask(taskId: string, options?: Pick<RequestOptions, "signal">) {

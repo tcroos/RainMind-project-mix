@@ -192,7 +192,16 @@ async function confirmAgentVideoQuotes(request: Request, run: AgentRun, confirme
         10 * 60 * 1000,
         limit,
         async () => ({
-            updated: await updateAgentRunById(run.id, { status: "planning", executionId: undefined, tasks: refreshedTasks, videoQuoteDigest: nextDigest }, { type: "run.quote.confirmed" }, ["awaiting_confirmation"], undefined, run.videoQuoteDigest),
+            updated: await updateAgentRunById(
+                run.id,
+                { status: "planning", executionId: undefined, tasks: refreshedTasks, videoQuoteDigest: nextDigest, pendingCanvasPlan: undefined },
+                // The plan's canvas ops were held back while waiting for this confirmation; deliver them now so the
+                // output nodes exist before the executor reports results into them.
+                run.surface === "canvas" && run.pendingCanvasPlan?.ops.length ? { type: "canvas.ops", data: { ops: run.pendingCanvasPlan.ops, reply: run.pendingCanvasPlan.reply, quoteConfirmed: true } } : { type: "run.quote.confirmed" },
+                ["awaiting_confirmation"],
+                undefined,
+                run.videoQuoteDigest,
+            ),
         }),
         run.id,
     );

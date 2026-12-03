@@ -7,6 +7,8 @@ export function friendlyAgentError(value: unknown, fallback = "Agent 暂时无�
     const relayError = relayRequestBodyError(value);
     if (relayError) return relayError;
     const message = value instanceof Error ? value.message : typeof value === "string" ? value : "";
+    const agentSpecific = agentSpecificError(extractErrorMessage(message));
+    if (agentSpecific) return agentSpecific;
     const actionable = actionableErrorMessage(message);
     if (actionable) return actionable;
     const classified = classifiedTechnicalError(message);
@@ -19,6 +21,8 @@ export function friendlyAgentError(value: unknown, fallback = "Agent 暂时无�
 
 export function formatAgentMessageText(text: string) {
     if (isErrorPayload(text)) {
+        const agentSpecific = agentSpecificError(extractErrorMessage(text));
+        if (agentSpecific) return agentSpecific;
         const actionable = actionableErrorMessage(text);
         if (actionable) return actionable;
         const classified = classifiedTechnicalError(text);
@@ -47,6 +51,23 @@ export function formatAgentArtifactText(value: string) {
         .replace(/:::writing\{[^}\r\n]*\}[ \t]*(?:\r?\n)?/g, "")
         .replace(/(?:\r?\n)?[ \t]*:::[ \t]*$/g, "")
         .trim();
+}
+
+export const AGENT_PLAN_INVALID_MESSAGE = "Agent 这次没能整理出可执行的创作计划，请重试或换个说法。";
+export const AGENT_RUN_INTERRUPTED_MESSAGE = "这次运行中断了，请重试。";
+
+/**
+ * 先于「渠道/参数」通用规则判断的 Agent 自身错误。
+ * 例如「模型返回的任务参数无效」是 Agent 计划校验失败，不是渠道拒绝了请求参数；
+ * 「图片尺寸参数无效」「视频计费参数无效」是本地参数问题，原文就能看懂，不能改写成「渠道拒绝了请求参数，请管理员…」。
+ */
+function agentSpecificError(message: string) {
+    const text = message.trim();
+    if (!text) return "";
+    if (/^模型返回的[^，。；\n]{0,12}(?:无效|不完整|格式不对)/.test(text)) return AGENT_PLAN_INVALID_MESSAGE;
+    if (/任务租约已失效|旧执行器不能提交/.test(text)) return AGENT_RUN_INTERRUPTED_MESSAGE;
+    if (/^(?:图片|视频|音频)?(?:尺寸|计费|画幅|比例|时长|分辨率)参数无效/.test(text) && text.length <= 40) return text;
+    return "";
 }
 
 function isErrorPayload(value: string) {

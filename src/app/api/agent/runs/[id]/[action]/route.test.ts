@@ -309,6 +309,35 @@ describe("Agent Run resume concurrency", () => {
         expect(mocks.runGenerationTaskRecoveryBatch).toHaveBeenCalledWith(expect.objectContaining({ cookie: "worker-context:owner", taskIds: ["run"] }));
     });
 
+    it("delivers the held-back canvas plan ops when a canvas video quote is confirmed", async () => {
+        const quote = { copyIndex: 1, quote: { targetId: "run:task:1:1", outputSeconds: 5, referenceSeconds: 0, totalSeconds: 5, points: 3, units: 1, fingerprint: "fingerprint", expiresAt: Date.now() + 60_000, confirmation: "signature" } };
+        const ops = [{ type: "add_node", id: "output-run-0-0", nodeType: "image" }];
+        const run = { id: "run", userId: "user", surface: "canvas", status: "awaiting_confirmation", videoQuoteDigest: "digest", pendingCanvasPlan: { ops, reply: "好的" }, tasks: [{ id: "task", type: "video", status: "ready", videoQuotes: [quote], dependencies: [] }] };
+        mocks.getAgentRun.mockResolvedValue(run);
+        mocks.countActive.mockResolvedValue(0);
+        mocks.getAuthSettings.mockReset().mockResolvedValue({ generationConcurrency: { agent: 2 } });
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ ...run, ...patch }));
+
+        const response = await POST(new Request("http://localhost/api/agent/runs/run/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoteDigest: "digest" }) }), { params: Promise.resolve({ id: "run", action: "confirm" }) });
+
+        expect(response.status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", expect.objectContaining({ status: "planning", pendingCanvasPlan: undefined }), { type: "canvas.ops", data: { ops, reply: "好的", quoteConfirmed: true } }, ["awaiting_confirmation"], undefined, "digest");
+    });
+
+    it("keeps the plain confirmation event when no canvas plan is pending", async () => {
+        const quote = { copyIndex: 1, quote: { targetId: "run:task:1:1", outputSeconds: 5, referenceSeconds: 0, totalSeconds: 5, points: 3, units: 1, fingerprint: "fingerprint", expiresAt: Date.now() + 60_000, confirmation: "signature" } };
+        const run = { id: "run", userId: "user", surface: "chat", status: "awaiting_confirmation", videoQuoteDigest: "digest", tasks: [{ id: "task", type: "video", status: "ready", videoQuotes: [quote], dependencies: [] }] };
+        mocks.getAgentRun.mockResolvedValue(run);
+        mocks.countActive.mockResolvedValue(0);
+        mocks.getAuthSettings.mockReset().mockResolvedValue({ generationConcurrency: { agent: 2 } });
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ ...run, ...patch }));
+
+        const response = await POST(new Request("http://localhost/api/agent/runs/run/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ quoteDigest: "digest" }) }), { params: Promise.resolve({ id: "run", action: "confirm" }) });
+
+        expect(response.status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", expect.objectContaining({ status: "planning" }), { type: "run.quote.confirmed" }, ["awaiting_confirmation"], undefined, "digest");
+    });
+
     it("refreshes remaining video copy quotes against the in-flight attempt when resuming", async () => {
         const task = {
             id: "video-task",

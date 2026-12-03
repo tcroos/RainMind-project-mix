@@ -7,6 +7,15 @@ export function isVideoQuoteExpired(quote: Pick<VideoGenerationQuote, "expiresAt
     return !Number.isSafeInteger(quote.expiresAt) || Number(quote.expiresAt) <= now;
 }
 
+// Transport fields say how a caller reaches the generation API (the Agent executor sends the system proxy base URL,
+// the browser may not), never what is generated or billed. They must not be part of the signed quote identity, or a
+// quote taken by one caller can never be confirmed by the request that actually submits the job.
+const VIDEO_QUOTE_TRANSPORT_CONFIG_KEYS = new Set(["apiSource", "baseUrl", "apiKey", "apiFormat"]);
+
+export function videoQuoteGenerationConfig<T extends Record<string, unknown>>(config: T): T {
+    return Object.fromEntries(Object.entries(config).filter(([key]) => !VIDEO_QUOTE_TRANSPORT_CONFIG_KEYS.has(key))) as T;
+}
+
 // Only managed source identity is stable across short-lived read signatures.
 // External URLs retain their query: it may select different content.
 export function videoReferenceIdentity(value: string, origin?: string) {

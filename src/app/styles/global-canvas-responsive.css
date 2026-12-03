@@ -28,14 +28,23 @@
         -webkit-user-drag: none;
     }
 
+    /* 手机全屏 Agent（第 20 条）：浮层组件写了 inline zIndex=var(--canvas-z-agent)=60 和 bottom/height，
+     * 原来这条规则的 z-index:90 / height:100dvh 都被 inline 压掉——面板只有 660px 高，并且画在顶栏（70）下面，
+     * 标题栏的「历史对话」「关闭」被顶栏标题和头像挡住。这里用层级表的 agent-sheet（75，压住顶栏、低于菜单/Modal）并 !important 盖过 inline。 */
     .canvas-agent-panel-frame {
-        height: 100dvh;
-        inset: 0;
+        height: 100dvh !important;
+        inset: 0 !important;
         max-width: 100vw;
-        max-height: 100dvh;
+        max-height: 100dvh !important;
         position: fixed;
-        z-index: 90;
+        z-index: var(--canvas-z-agent-sheet, 75) !important;
         width: 100vw !important;
+        border-radius: 0 !important;
+    }
+
+    .canvas-agent-panel header {
+        padding-top: env(safe-area-inset-top);
+        box-sizing: content-box;
     }
 
     .canvas-agent-panel {

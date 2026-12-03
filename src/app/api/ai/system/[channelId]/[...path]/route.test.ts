@@ -29,7 +29,7 @@ vi.mock("@/lib/server/media-concurrency", () => ({ acquireMediaConcurrency: mock
 vi.mock("@/lib/server/safe-outbound-fetch", () => ({ fetchSafeOutbound: (...args: [string | URL, RequestInit?, unknown?]) => { mocks.safeFetch(...args); return fetch(args[0], args[1]); } }));
 vi.mock("@/lib/server/generation-media-access", () => ({ authorizeGenerationMediaProxyRequest: mocks.mediaAccess }));
 vi.mock("@/lib/server/generation-task-authorization", () => ({ userOwnsGenerationUpstreamTask: mocks.taskAccess }));
-vi.mock("@/lib/server/generation-task-store", () => ({ getStoredGenerationTaskRecord: mocks.taskRecord }));
+vi.mock("@/lib/server/generation-task-store", () => ({ getStoredGenerationTaskRecord: mocks.taskRecord, recordGenerationTaskInFlightCharge: vi.fn(async () => undefined) }));
 vi.mock("@/lib/server/security", () => ({
     checkMediaProxyRateLimit: mocks.checkMediaProxyRateLimit,
     isSafeOutboundUrl: mocks.safeUrl,

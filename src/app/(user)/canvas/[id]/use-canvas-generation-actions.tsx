@@ -8,9 +8,10 @@ import { resolveImageRequestSize } from "@/lib/image-size";
 import { readImageMeta } from "@/lib/image-utils";
 import { createAudioGenerationTask } from "@/services/api/audio";
 import { GenerationTaskNeedsReviewError, isGenerationTaskNeedsReviewError, isGenerationTaskTerminalError } from "@/services/api/generation-task-state";
-import { isDefinitiveGenerationTaskRequestFailure } from "@/services/api/generation-task-request-error";
+import { isConfirmedUnsubmittedVideoCreateFailure, isDefinitiveGenerationTaskRequestFailure } from "@/services/api/generation-task-request-error";
 import { ImageGenerationTaskTerminalError, isImageGenerationTaskDeferredError } from "@/services/api/image";
 import { createTextGenerationTask } from "@/services/api/text";
+import { canvasBatchFailureNotice, describeCanvasError } from "../utils/canvas-user-error";
 import { readGenerationTask } from "@/services/api/generation-tasks";
 import { createServerVideoGenerationTask, findServerVideoGenerationTask } from "@/services/api/video";
 import { VideoGenerationStorageError } from "@/services/api/video-types";
@@ -23,6 +24,7 @@ import { type CanvasNodeGenerationMode } from "../components/canvas-node-prompt-
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "../constants";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantImage, type CanvasNodeData, type Position } from "../types";
 import { applyCameraPrompt } from "../utils/canvas-camera";
+import { keepCustomTitle } from "../utils/canvas-node-identity";
 import { nodeSizeFromAspect, nodeSizeFromRatio, videoNodeSizeFromNatural } from "../utils/canvas-node-size";
 import { buildPanoramaPrompt } from "../utils/canvas-panorama";
 import { canvasVideoReferenceMetadata, resolveCanvasVideoGenerationReferences, restoreCanvasVideoGenerationReferences } from "../utils/canvas-video-references";
@@ -61,7 +63,7 @@ async function createCanvasVideoTask(...args: Parameters<typeof createServerVide
         return await createServerVideoGenerationTask(...args);
     } catch (error) {
         if (args[5]?.signal?.aborted) throw new DOMException("请求已取消", "AbortError");
-        if (isGenerationCanceled(error) || isDefinitiveGenerationTaskRequestFailure(error)) throw error;
+        if (isGenerationCanceled(error) || isDefinitiveGenerationTaskRequestFailure(error) || isConfirmedUnsubmittedVideoCreateFailure(error)) throw error;
         throw new GenerationTaskNeedsReviewError("视频创建结果暂未确认，请检查状态找回原任务；系统不会重新生成");
     }
 }
@@ -97,6 +99,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
         generationRequestsRef,
         projectSession,
         canvasTaskCommitIdentityByTargetRef,
+        requestFollowNodes,
     } = state;
     useEffect(() => {
         const stopVideoObservation = () => {
@@ -176,7 +179,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                     finishGenerationRequest(nodeId, runController);
                     setRunningNodeId(null);
                     setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails: error instanceof Error ? error.message : "参考图片读取失败" } } : node)));
-                    message.error(error instanceof Error ? error.message : "参考图片读取失败");
+                    message.error({ key: `canvas-generation-failed-${nodeId}`, content: describeCanvasError(error instanceof Error ? error.message : "", "参考图片读取失败，请重新上传参考图后重试").message });
                     return;
                 }
             }
@@ -288,13 +291,14 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                                             position: node.position,
                                             width: rootNode.width,
                                             height: rootNode.height,
-                                            title: rootNode.title,
+                                            /* 用户改过名的节点重新生成不覆盖名字 */
+                                            title: keepCustomTitle(node, rootNode.title),
                                             metadata: { ...node.metadata, ...rootNode.metadata, errorDetails: undefined },
                                         }
                                       : {
                                             ...node,
                                             type: CanvasNodeType.Text,
-                                            title: prompt.slice(0, 32) || "Prompt",
+                                            title: keepCustomTitle(node, prompt.slice(0, 32) || "Prompt"),
                                             width: parentConfig.width,
                                             height: parentConfig.height,
                                             metadata: { ...node.metadata, content: prompt, prompt, status: NODE_STATUS_SUCCESS, fontSize: 14, errorDetails: undefined },
@@ -305,11 +309,16 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                         ...childNodes,
                     ]);
                     setConnections((prev) => [...prev, ...batchConnections]);
+                    /* 链式生成：新结果节点（含批量子节点）落在视口外时平滑跟过去 */
+                    if (!reuseImageNode || childIds.length) requestFollowNodes(reuseImageNode ? childIds : [rootId, ...childIds]);
                     const controller = runController;
                     targetIds.forEach((targetId) => startGenerationRequest(targetId, nodeId, nodeId, controller));
                     if (count > 1) startGenerationRequest(rootId, nodeId, nodeId, controller);
                     let hasSuccess = false;
                     let hasFailure = false;
+                    let successCount = 0;
+                    let failureCount = 0;
+                    let firstFailure: string | undefined;
                     let hasReview = false;
                     let hasDeferred = false;
                     await Promise.all(
@@ -319,6 +328,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                                 await startAndCompleteImageTask(targetId, { ...imageGenerationConfig, count: "1" }, effectivePrompt, referenceImages, undefined, controller, undefined, taskIdentity);
                                 if (!canvasTaskCommitGuard(taskIdentity)) return false;
                                 hasSuccess = true;
+                                successCount += 1;
                                 if (isConfigNode) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS, errorDetails: undefined } } : node)));
                                 return true;
                             } catch (error) {
@@ -337,6 +347,8 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                                     return false;
                                 }
                                 hasFailure = true;
+                                failureCount += 1;
+                                firstFailure ??= errorDetails;
                                 setNodes((prev) => prev.map((node) => (node.id === targetId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails, imageTask: undefined } } : node)));
                             } finally {
                                 finishGenerationRequest(targetId, controller);
@@ -349,7 +361,10 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                         setNodes((prev) => prev.map((node) => (node.id === nodeId && isConfigNode && node.metadata?.status === NODE_STATUS_LOADING ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, errorDetails: undefined } } : node)));
                         return;
                     }
-                    if (hasFailure) message.error(hasSuccess ? "部分图片生成失败" : "全部图片生成失败");
+                    /* 一批只提示一次、同一节点用固定 key（重复触发替换而不是叠两条）；单张失败不说「全部」，并给出人话原因 */
+                    const failureNotice = hasFailure ? canvasBatchFailureNotice(targetIds.length, failureCount, successCount, firstFailure) : null;
+                    if (failureNotice) message.error({ key: `canvas-generation-failed-${nodeId}`, content: failureNotice });
+                    const batchFailedDetails = targetIds.length > 1 ? "这组图片都没有生成成功" : firstFailure || "图片生成失败";
                     setNodes((prev) =>
                         prev.map((node) =>
                             node.metadata?.status === NODE_STATUS_NEEDS_REVIEW
@@ -360,7 +375,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                                         metadata: {
                                             ...node.metadata,
                                             status: hasSuccess ? NODE_STATUS_SUCCESS : hasReview ? NODE_STATUS_IDLE : hasDeferred ? NODE_STATUS_LOADING : NODE_STATUS_ERROR,
-                                            errorDetails: hasSuccess || hasReview ? undefined : hasDeferred ? "图片仍在后台生成，系统会继续查询原任务" : "全部图片生成失败",
+                                            errorDetails: hasSuccess || hasReview ? undefined : hasDeferred ? "图片仍在后台生成，系统会继续查询原任务" : batchFailedDetails,
                                         },
                                     }
                                   : node.id === nodeId && reuseImageNode
@@ -369,7 +384,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                                           metadata: {
                                               ...node.metadata,
                                               status: hasSuccess ? NODE_STATUS_SUCCESS : hasReview ? NODE_STATUS_NEEDS_REVIEW : hasDeferred ? NODE_STATUS_LOADING : NODE_STATUS_ERROR,
-                                              errorDetails: hasSuccess ? undefined : node.metadata?.errorDetails || (hasDeferred ? "图片仍在后台生成，系统会继续查询原任务" : "全部图片生成失败"),
+                                              errorDetails: hasSuccess ? undefined : node.metadata?.errorDetails || (hasDeferred ? "图片仍在后台生成，系统会继续查询原任务" : batchFailedDetails),
                                           },
                                       }
                                     : node.id === rootId && !hasSuccess
@@ -378,7 +393,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                                             metadata: {
                                                 ...node.metadata,
                                                 status: hasReview ? NODE_STATUS_IDLE : hasDeferred ? NODE_STATUS_LOADING : NODE_STATUS_ERROR,
-                                                errorDetails: hasReview ? undefined : hasDeferred ? "图片仍在后台生成，系统会继续查询原任务" : "全部图片生成失败",
+                                                errorDetails: hasReview ? undefined : hasDeferred ? "图片仍在后台生成，系统会继续查询原任务" : batchFailedDetails,
                                             },
                                         }
                                       : node,
@@ -430,10 +445,13 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                     const controller = reuseVideoNode ? runController : startGenerationRequest(videoId, nodeId, nodeId, runController, undefined, videoIdentity);
                     setNodes((prev) =>
                         reuseVideoNode
-                            ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode } : node))
+                            ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode, title: keepCustomTitle(node, videoNode.title) } : node))
                             : [...prev.map((node) => (node.id === nodeId && !downstreamVideo ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode],
                     );
-                    if (!reuseVideoNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId }]);
+                    if (!reuseVideoNode) {
+                        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId }]);
+                        requestFollowNodes([videoId]);
+                    }
                     try {
                         const task = await createCanvasVideoTask(generationConfig, effectivePrompt, videoReferences.images, videoReferences.videos, videoReferences.audios, {
                             quoteScope: `canvas:${nodeId}`,
@@ -461,7 +479,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                                 if (oldVideoRequest) generationRequestsRef.current.set(videoId, oldVideoRequest);
                                 else generationRequestsRef.current.delete(videoId);
                                 if (oldVideoNode) setNodes(prev => prev.map(item => item.id === videoId ? oldVideoNode : item));
-                                message.error(error instanceof Error ? error.message : "视频任务创建失败");
+                                message.error({ key: `canvas-generation-failed-${videoId}`, content: describeCanvasError(error instanceof Error ? error.message : "", "视频任务创建失败，请重试").message });
                                 return;
                             }
                             const recovered = await findServerVideoGenerationTask(projectId, videoTaskRequest, { signal: controller.signal }).catch(() => null);
@@ -508,10 +526,13 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                     pendingChildIds = [audioId];
                     setNodes((prev) =>
                         isEmptyAudioNode
-                            ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode } : node))
+                            ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode, title: keepCustomTitle(node, audioNode.title) } : node))
                             : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), audioNode],
                     );
-                    if (!isEmptyAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
+                    if (!isEmptyAudioNode) {
+                        setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
+                        requestFollowNodes([audioId]);
+                    }
                     const audioIdentity = beginCanvasTaskAttempt(audioId, nodeId);
                     const controller = startGenerationRequest(audioId, nodeId, nodeId, runController, undefined, audioIdentity);
                     try {
@@ -557,6 +578,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                     }));
                     setNodes((prev) => [...prev.map((node) => (node.id === nodeId && isConfigNode ? { ...node, metadata: { ...node.metadata, prompt: effectivePrompt, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)), ...childNodes]);
                     setConnections((prev) => [...prev, ...childIds.map((childId) => ({ id: nanoid(), fromNodeId: nodeId, toNodeId: childId }))]);
+                    requestFollowNodes(childIds);
                 }
 
                 const controller = runController;
@@ -602,7 +624,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                             : node.id === nodeId && isConfigNode
                               ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } }
                               : node.id === nodeId && !editingTextNode
-                                ? { ...node, type: CanvasNodeType.Text, title: prompt.slice(0, 32) || "Generated Text", metadata: { ...node.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS, textTask: undefined } }
+                                ? { ...node, type: CanvasNodeType.Text, title: keepCustomTitle(node, prompt.slice(0, 32) || "Generated Text"), metadata: { ...node.metadata, content: answerByNodeId.get(node.id) || streamed, status: NODE_STATUS_SUCCESS, textTask: undefined } }
                                 : node,
                     ),
                 );
@@ -623,7 +645,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                     return;
                 }
                 const terminalVideoFailure = videoFailure ? isTerminalCanvasVideoTaskFailureKind(videoFailure) : false;
-                message.error(errorDetails);
+                message.error({ key: `canvas-generation-failed-${nodeId}`, content: describeCanvasError(errorDetails).message });
                 setNodes((prev) =>
                     prev.map((node) =>
                         node.id === nodeId || pendingChildIds.includes(node.id)
@@ -652,6 +674,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
             canvasTaskCommitGuard,
             canvasTaskCommitIdentityByTargetRef,
             registerCanvasTaskIdentity,
+            requestFollowNodes,
             currentProject?.creativeConversationId,
             deferVideoTask,
             effectiveConfig,
@@ -830,7 +853,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                         return;
                     }
                 } catch (error) {
-                    message.error(error instanceof Error ? error.message : "原任务查询失败，请稍后检查；不会重新生成");
+                    message.error({ key: `canvas-generation-failed-${node.id}`, content: `${describeCanvasError(error instanceof Error ? error.message : "", "暂时查不到原任务").message}。不会重新生成，请稍后再点「检查状态」` });
                     return;
                 }
             }
@@ -846,7 +869,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                     message.success("Agent 任务已重新生成");
                 } catch (error) {
                     const errorDetails = error instanceof Error ? error.message : "Agent 任务重试失败";
-                    message.error(errorDetails);
+                    message.error({ key: `canvas-generation-failed-${node.id}`, content: describeCanvasError(errorDetails, "Agent 任务重试失败").message });
                     setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails } } : item)));
                 } finally {
                     setRunningNodeId(null);
@@ -1023,7 +1046,7 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
                     pauseReviewedTasks([node.id], errorDetails);
                     return;
                 }
-                message.error(errorDetails);
+                message.error({ key: `canvas-generation-failed-${node.id}`, content: describeCanvasError(errorDetails).message });
                 setNodes((prev) =>
                     prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, imageTask: undefined, textTask: undefined, videoTask: undefined, audioTask: undefined } } : item)),
                 );
@@ -1090,8 +1113,9 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
             setSelectedNodeIds(new Set([configNode.id]));
             setSelectedConnectionId(null);
             setDialogNodeId(configNode.id);
+            requestFollowNodes([configNode.id]);
         },
-        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message],
+        [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, message, requestFollowNodes],
     );
 
     const insertAssistantImage = useCallback(

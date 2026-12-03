@@ -7,11 +7,16 @@ import { usePublicSessionStore } from "@/stores/use-public-session-store";
 import { useCanvasStore } from "../stores/use-canvas-store";
 import { autoLayoutCanvas, isAgentInternalNode } from "../utils/canvas-auto-layout";
 import { fitViewportToRects, nodeRect } from "../utils/canvas-node-placement";
-import { CANVAS_MIN_ZOOM } from "../utils/canvas-zoom";
+import { CANVAS_MIN_ZOOM, clampCanvasZoom, stepCanvasZoom } from "../utils/canvas-zoom";
+import { revealRectsAvoiding, toCanvasScreenRect } from "../utils/canvas-agent-viewport";
+
+/** 定位选项：avoid 为遮挡物（Agent 面板）的窗口坐标；includeIds 一起框进来；reveal=true 时只在看不见时平移且不改选中 */
+export type CanvasLocateOptions = { avoid?: { left: number; top: number; right: number; bottom: number } | null; includeIds?: string[]; reveal?: boolean };
 
 import { CanvasHistoryEntry } from "./canvas-page-elements";
 
 import type { CanvasPageState } from "./use-canvas-page-state";
+import { commitCanvasHistory } from "../utils/canvas-history-rebase";
 
 export function useCanvasNavigationActions({ state }: { state: CanvasPageState }) {
     const siteTitle = usePublicSessionStore((current) => resolveSiteTitle(current.payload?.settings?.site?.title));
@@ -46,6 +51,7 @@ export function useCanvasNavigationActions({ state }: { state: CanvasPageState }
         setHistoryState,
         nodesRef,
         viewportRef,
+        selectedNodeIdsRef,
     } = state;
 
     /** 缩放到全部内容（Shift+1）：带留白、最大 100%；空画布回到原点 100%。 */
@@ -56,23 +62,46 @@ export function useCanvasNavigationActions({ state }: { state: CanvasPageState }
         setViewport(fitViewportToRects(visible.map(nodeRect), canvasSize));
         setContextMenu(null);
     }, [containerRef, size.height, size.width]);
+    /** 缩放到选中（Shift+2，Figma 惯例）：没有选中时退回到「缩放到全部内容」。最大 100%，与 Shift+1 一致。 */
+    const fitCanvasToSelection = useCallback(() => {
+        const selected = nodesRef.current.filter((node) => selectedNodeIdsRef.current.has(node.id) && !isAgentInternalNode(node));
+        if (!selected.length) {
+            fitCanvasToContent();
+            return;
+        }
+        const measured = containerRef.current?.getBoundingClientRect();
+        const canvasSize = { width: measured?.width || size.width, height: measured?.height || size.height };
+        setViewport(fitViewportToRects(selected.map(nodeRect), canvasSize));
+        setContextMenu(null);
+    }, [containerRef, fitCanvasToContent, selectedNodeIdsRef, size.height, size.width]);
     /* 缩放条左侧按钮沿用 resetViewport 这个名字接线，行为已改为「缩放到全部内容」。 */
     const resetViewport = fitCanvasToContent;
 
     const locateCanvasNode = useCallback(
-        (nodeId: string) => {
+        (nodeId: string, options?: CanvasLocateOptions) => {
             const node = nodesRef.current.find((item) => item.id === nodeId);
             if (!node) return;
+            /* Agent 调用时带上面板的位置：定位到没被面板挡住的那块画布；reveal 只在目标看不见时平移、不改选中 */
+            if (options?.avoid || options?.includeIds?.length || options?.reveal) {
+                const ids = new Set([nodeId, ...(options.includeIds || [])]);
+                const targets = nodesRef.current.filter((item) => ids.has(item.id) && !isAgentInternalNode(item));
+                const measured = containerRef.current?.getBoundingClientRect();
+                const canvasSize = { width: measured?.width || size.width, height: measured?.height || size.height };
+                const next = revealRectsAvoiding(viewportRef.current, canvasSize, (targets.length ? targets : [node]).map(nodeRect), toCanvasScreenRect(options.avoid, measured), { onlyIfHidden: Boolean(options.reveal) });
+                if (!options.reveal) setSelectedNodeIds(new Set([nodeId]));
+                if (next) setViewport(next);
+                return;
+            }
             const k = Math.min(1, Math.max(0.45, viewportRef.current.k));
             setSelectedNodeIds(new Set([nodeId]));
             setViewport({ x: size.width / 2 - (node.position.x + node.width / 2) * k, y: size.height / 2 - (node.position.y + node.height / 2) * k, k });
         },
-        [size.height, size.width],
+        [containerRef, size.height, size.width],
     );
 
     const setZoomScale = useCallback(
         (scale: number) => {
-            const nextScale = Math.min(Math.max(scale, CANVAS_MIN_ZOOM), 5);
+            const nextScale = clampCanvasZoom(scale);
             setViewport((prev) => ({
                 x: size.width / 2 - ((size.width / 2 - prev.x) / prev.k) * nextScale,
                 y: size.height / 2 - ((size.height / 2 - prev.y) / prev.k) * nextScale,
@@ -83,8 +112,11 @@ export function useCanvasNavigationActions({ state }: { state: CanvasPageState }
         [size.height, size.width],
     );
 
-    /** 以视口中心为锚点缩放到 100%（Shift+0 / 点击缩放百分比）。 */
+    /** 以视口中心为锚点缩放到 100%（Shift+0 / Ctrl+0 / 点击缩放百分比）。 */
     const resetZoom = useCallback(() => setZoomScale(1), [setZoomScale]);
+
+    /** 放大 / 缩小一档（Ctrl/Cmd + = / -、缩放条 + / −），以视口中心为锚点 */
+    const stepZoom = useCallback((direction: 1 | -1) => setZoomScale(stepCanvasZoom(viewportRef.current.k, direction)), [setZoomScale]);
 
     const applyHistory = useCallback((entry: CanvasHistoryEntry) => {
         if (historyCommitTimerRef.current) {
@@ -114,9 +146,10 @@ export function useCanvasNavigationActions({ state }: { state: CanvasPageState }
             historyCommitTimerRef.current = null;
             const last = lastHistoryRef.current;
             if (last) {
-                historyRef.current.past.push(last);
-                lastHistoryRef.current = { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo };
-                historyRef.current.future = [];
+                /* 与防抖提交同一规则：其中的生成结果回写不成一步，也不会被这次撤销退回去 */
+                const committed = commitCanvasHistory(historyRef.current, last, { nodes, connections, chatSessions, activeChatId, backgroundMode, showImageInfo });
+                historyRef.current = committed.stack;
+                lastHistoryRef.current = committed.last;
             }
         }
         const previous = historyRef.current.past.pop();
@@ -180,6 +213,8 @@ export function useCanvasNavigationActions({ state }: { state: CanvasPageState }
         resetViewport,
         fitCanvasToContent,
         resetZoom,
+        fitCanvasToSelection,
+        stepZoom,
         locateCanvasNode,
         setZoomScale,
         applyHistory,

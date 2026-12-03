@@ -12,6 +12,13 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useCanvasStore, type CanvasProjectSaveState } from "../stores/use-canvas-store";
 
+/** 顶栏宽度低于这个值就切到紧凑布局（只留图标）。完整布局（标题 + 保存状态槽 140 + 资产/反馈文字 + 积分/消息/主题/头像）约需 760px */
+export const CANVAS_TOP_BAR_COMPACT_WIDTH = 760;
+
+export function isCanvasTopBarCompact(width: number) {
+    return width > 0 && width < CANVAS_TOP_BAR_COMPACT_WIDTH;
+}
+
 export function CanvasTopBar({
     title,
     titleDraft,
@@ -26,6 +33,8 @@ export function CanvasTopBar({
     onWorkbench,
     onDeleteProject,
     onImportImage,
+    onExport,
+    exporting = false,
     onUndo,
     onRedo,
     assetsOpen,
@@ -44,6 +53,9 @@ export function CanvasTopBar({
     onWorkbench: () => void;
     onDeleteProject: () => void;
     onImportImage: () => void;
+    /** 导出当前画布（含素材的 zip，与列表页「导出画布」同一格式） */
+    onExport?: () => void;
+    exporting?: boolean;
     onUndo: () => void;
     onRedo: () => void;
     assetsOpen: boolean;
@@ -54,6 +66,19 @@ export function CanvasTopBar({
     const titleRef = useRef<HTMLDivElement>(null);
     const menuTriggerRef = useRef<HTMLButtonElement>(null);
     const [menuOpen, setMenuOpen] = useState(false);
+    /* 第 20 条：顶栏的文字标签按视口断点（sm:）显示，Agent 停靠后画布只剩 ~600px，视口断点感知不到，
+     * 按钮互相压住、标题被挤到 0 宽。这里按顶栏自身宽度判断，窄时切成和手机一样的「只留图标」布局（CSS 见 global-canvas-overrides.css）。 */
+    const barRef = useRef<HTMLDivElement>(null);
+    const [compact, setCompact] = useState(false);
+    useEffect(() => {
+        const element = barRef.current;
+        if (!element || typeof ResizeObserver === "undefined") return;
+        const sync = () => setCompact(isCanvasTopBarCompact(element.getBoundingClientRect().width));
+        sync();
+        const observer = new ResizeObserver(sync);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
 
     useEffect(() => {
         if (!isTitleEditing) return;
@@ -79,7 +104,12 @@ export function CanvasTopBar({
 
     return (
         <>
-            <div className="canvas-topbar pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between gap-2 px-3 sm:h-20 sm:px-6" data-save-status={saveState?.status || "saved"}>
+            <div
+                ref={barRef}
+                className="canvas-topbar pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between gap-2 px-3 sm:h-20 sm:px-6"
+                data-save-status={saveState?.status || "saved"}
+                data-compact={compact ? "true" : "false"}
+            >
                 <div className="canvas-topbar-left pointer-events-auto flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
                     <Dropdown
                         rootClassName="canvas-topbar-menu"
@@ -93,6 +123,17 @@ export function CanvasTopBar({
                                 { key: "docs", icon: <BookOpen className="size-4" />, label: "使用帮助", onClick: () => window.location.assign("/help?section=canvas") },
                                 { type: "divider" },
                                 { key: "import", icon: <Upload className="size-4" />, label: "导入素材", onClick: onImportImage },
+                                ...(onExport
+                                    ? [
+                                          {
+                                              key: "export",
+                                              disabled: exporting,
+                                              icon: exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />,
+                                              label: exporting ? "正在导出…" : "导出画布",
+                                              onClick: onExport,
+                                          },
+                                      ]
+                                    : []),
                                 { type: "divider" },
                                 { key: "undo", disabled: !canUndo, icon: <Undo2 className="size-4" />, label: <MenuLabel text="撤销" shortcut="⌘ Z" />, onClick: onUndo },
                                 { key: "redo", disabled: !canRedo, icon: <Redo2 className="size-4" />, label: <MenuLabel text="重做" shortcut="⌘ ⇧ Z / ⌘ Y" />, onClick: onRedo },

@@ -19,6 +19,7 @@ import type { CanvasInteractionCore } from "./use-canvas-interaction-core";
 export function useCanvasNodeActions({ state, core }: { state: CanvasPageState; core: CanvasInteractionCore }) {
     const {
         clipboardRef,
+        quietPanelNodeIdRef,
         projectId,
         updateProject,
         flushProjectSave,
@@ -104,6 +105,8 @@ export function useCanvasNodeActions({ state, core }: { state: CanvasPageState; 
             setSelectedNodeIds(new Set([newNode.id]));
             setSelectedConnectionId(null);
             if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio) setDialogNodeId(newNode.id);
+            /* 返回新节点 id：空画布引导的示例提示词要在新节点上填好提示词 */
+            return newNode.id;
         },
         [effectiveConfig.canvasImageCount, effectiveConfig.count, effectiveConfig.imageModel, effectiveConfig.model, effectiveConfig.size, getCanvasCenter, placeCanvasNode, revealCanvasRect],
     );
@@ -208,6 +211,8 @@ export function useCanvasNodeActions({ state, core }: { state: CanvasPageState; 
             setNodes((prev) => [...prev, next]);
             setSelectedNodeIds(new Set([next.id]));
             setSelectedConnectionId(null);
+            /* 复制出来的节点只是被选中，面板不抢焦点，接着按 Delete / Ctrl+D 仍作用于节点 */
+            quietPanelNodeIdRef.current = next.id;
             setDialogNodeId(next.id);
             revealCanvasRect(nodeRect(next));
         },
@@ -257,6 +262,8 @@ export function useCanvasNodeActions({ state, core }: { state: CanvasPageState; 
         setSelectedNodeIds(new Set(nextNodes.map((node) => node.id)));
         setSelectedConnectionId(null);
         setContextMenu(null);
+        /* 粘贴节点同上：面板不抢焦点 */
+        quietPanelNodeIdRef.current = nextNodes.length === 1 ? nextNodes[0].id : null;
         setDialogNodeId(nextNodes.length === 1 ? nextNodes[0].id : null);
         revealCanvasRect({ x: target.x, y: target.y, width: bounds.width, height: bounds.height });
         return true;

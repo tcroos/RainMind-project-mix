@@ -61,3 +61,59 @@ export function arrangeCanvasNodes(nodes: CanvasNodeData[], ids: Iterable<string
         },
     }));
 }
+
+export type CanvasAlignMode = "left" | "center-x" | "right" | "top" | "center-y" | "bottom";
+export type CanvasDistributeMode = "horizontal" | "vertical";
+
+/**
+ * 多选对齐（第六批 D2）：以选区外接矩形为基准，左/水平居中/右/上/垂直居中/下。
+ * 只改对应轴的坐标，另一轴保持不动；已经对齐的节点不出更新。
+ */
+export function alignCanvasNodes(nodes: CanvasNodeData[], ids: Iterable<string>, mode: CanvasAlignMode): CanvasNodePositionUpdate[] {
+    const idSet = new Set(ids);
+    const selected = nodes.filter((node) => idSet.has(node.id));
+    if (selected.length < 2) return [];
+    const base = canvasNodesBounds(selected, 0, 0);
+    const centerX = (base.left + base.right) / 2;
+    const centerY = (base.top + base.bottom) / 2;
+    const updates: CanvasNodePositionUpdate[] = [];
+    for (const node of selected) {
+        let { x, y } = node.position;
+        if (mode === "left") x = base.left;
+        else if (mode === "right") x = base.right - node.width;
+        else if (mode === "center-x") x = centerX - node.width / 2;
+        else if (mode === "top") y = base.top;
+        else if (mode === "bottom") y = base.bottom - node.height;
+        else y = centerY - node.height / 2;
+        if (x !== node.position.x || y !== node.position.y) updates.push({ id: node.id, position: { x, y } });
+    }
+    return updates;
+}
+
+/**
+ * 等距分布：按该轴上的起点排序，首尾两个不动，中间节点让相邻节点之间的「空隙」相等（与 Figma 一致，按间距而不是按中心）。
+ * 少于 3 个节点没有可分布的中间项。节点总宽超过首尾跨度时空隙为负，仍保持等距（会重叠，和设计工具行为一致）。
+ */
+export function distributeCanvasNodes(nodes: CanvasNodeData[], ids: Iterable<string>, mode: CanvasDistributeMode): CanvasNodePositionUpdate[] {
+    const idSet = new Set(ids);
+    const selected = nodes.filter((node) => idSet.has(node.id));
+    if (selected.length < 3) return [];
+    const horizontal = mode === "horizontal";
+    const start = (node: CanvasNodeData) => (horizontal ? node.position.x : node.position.y);
+    const length = (node: CanvasNodeData) => (horizontal ? node.width : node.height);
+    const sorted = [...selected].sort((a, b) => start(a) - start(b) || a.id.localeCompare(b.id));
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    const span = start(last) + length(last) - start(first);
+    const total = sorted.reduce((sum, node) => sum + length(node), 0);
+    const gap = (span - total) / (sorted.length - 1);
+    const updates: CanvasNodePositionUpdate[] = [];
+    let cursor = start(first) + length(first) + gap;
+    for (const node of sorted.slice(1, -1)) {
+        const value = cursor;
+        cursor += length(node) + gap;
+        if (Math.abs(value - start(node)) < 0.001) continue;
+        updates.push({ id: node.id, position: horizontal ? { x: value, y: node.position.y } : { x: node.position.x, y: value } });
+    }
+    return updates;
+}

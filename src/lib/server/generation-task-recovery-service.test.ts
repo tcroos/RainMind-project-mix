@@ -121,6 +121,66 @@ describe("generation task recovery service", () => {
         expect(mocks.release).toHaveBeenCalledWith("video", task.id, "worker", expect.objectContaining({ executionPhase: "needs_review", nextPollAt: undefined }), { cancellation: true });
     });
 
+    it("settles a user-stopped in-flight image request: attaches the proxy charge, refunds it and completes", async () => {
+        const task: Record<string, unknown> = { id: "cancel-in-flight", userId: "user-one", status: "cancelled", upstream: undefined, inFlightCharge: { pointsRecordId: "debit-in-flight", pointsCost: 2 }, config: {} };
+        mocks.claim.mockResolvedValue([{ ...lease(), id: task.id, userId: task.userId, type: "image", status: "cancelled", executionPhase: "cancel_requested", resultPayload: { submissionPhase: "submitting" } }]);
+        mocks.getImageTask.mockImplementation(async () => task);
+        mocks.updateImageTask.mockImplementation(async (_id: string, patch: Record<string, unknown>) => Object.assign(task, patch));
+
+        const result = await runGenerationTaskRecoveryBatch({ origin: "http://internal", workerId: "worker" });
+
+        expect(result).toMatchObject({ completed: 1, needsReview: 0 });
+        expect(mocks.schedule).toHaveBeenCalledWith("image", task.id, expect.objectContaining({ lastUpstreamStatus: "cancelled_in_flight" }), { cancellation: true });
+        expect(mocks.updateImageTask).toHaveBeenCalledWith(task.id, { billing: { pointsRecordId: "debit-in-flight", pointsCost: 2, refunded: false } });
+        expect(mocks.refundImageTask).toHaveBeenCalledWith(expect.objectContaining({ billing: expect.objectContaining({ pointsRecordId: "debit-in-flight" }) }));
+        expect(mocks.transition).not.toHaveBeenCalled();
+        expect(mocks.release).toHaveBeenCalledWith("image", task.id, "worker", expect.objectContaining({ executionPhase: "completed", lastUpstreamStatus: "cancelled_in_flight" }), { cancellation: true });
+    });
+
+    it("sends a user-stopped in-flight image to review only when its refund fails", async () => {
+        const task = { id: "cancel-refund-fails", userId: "user-one", status: "cancelled", upstream: undefined, billing: { pointsRecordId: "debit-two", pointsCost: 2, refunded: false }, config: {} };
+        mocks.claim.mockResolvedValue([{ ...lease(), id: task.id, userId: task.userId, type: "image", status: "cancelled", executionPhase: "cancel_requested", resultPayload: { submissionPhase: "submitting" } }]);
+        mocks.getImageTask.mockResolvedValue(task);
+        mocks.refundImageTask.mockRejectedValueOnce(new Error("wallet unavailable"));
+
+        const result = await runGenerationTaskRecoveryBatch({ origin: "http://internal", workerId: "worker" });
+
+        expect(result).toMatchObject({ needsReview: 1, completed: 0 });
+        expect(mocks.release).toHaveBeenCalledWith("image", task.id, "worker", expect.objectContaining({ executionPhase: "needs_review", lastUpstreamStatus: "cancel_unconfirmed", resultPayload: expect.objectContaining({ reviewReason: expect.stringContaining("已转人工核对") }) }), { cancellation: true });
+    });
+
+    it.each([
+        ["text", "getTextTask", "updateTextTask", "refundTextTask"],
+        ["audio", "getAudioTask", "updateAudioTask", "refundAudioTask"],
+    ] as const)("settles a user-stopped in-flight %s request: refunds the proxy charge and completes without review", async (type, getter, updater, refunder) => {
+        const task: Record<string, unknown> = { id: `cancel-${type}-in-flight`, userId: "user-one", status: "cancelled", upstream: undefined, inFlightCharge: { pointsRecordId: `debit-${type}`, pointsCost: 1 }, config: {} };
+        mocks.claim.mockResolvedValue([{ ...lease(), id: task.id, userId: task.userId, type, status: "cancelled", executionPhase: "cancel_requested", resultPayload: { submissionPhase: "submitting" } }]);
+        mocks[getter].mockImplementation(async () => task);
+        mocks[updater].mockImplementation(async (_id: string, patch: Record<string, unknown>) => Object.assign(task, patch));
+
+        const result = await runGenerationTaskRecoveryBatch({ origin: "http://internal", workerId: "worker" });
+
+        expect(result).toMatchObject({ completed: 1, needsReview: 0 });
+        expect(mocks[updater]).toHaveBeenCalledWith(task.id, { billing: { pointsRecordId: `debit-${type}`, pointsCost: 1, refunded: false } });
+        expect(mocks[refunder]).toHaveBeenCalledWith(expect.objectContaining({ billing: expect.objectContaining({ pointsRecordId: `debit-${type}` }) }));
+        expect(mocks.refundImageTask).not.toHaveBeenCalled();
+        expect(mocks.transition).not.toHaveBeenCalled();
+        expect(mocks.release).toHaveBeenCalledWith(type, task.id, "worker", expect.objectContaining({ executionPhase: "completed", lastUpstreamStatus: "cancelled_in_flight" }), { cancellation: true });
+    });
+
+    it("sends a user-stopped in-flight text request to review (not silently dropped) when its refund fails", async () => {
+        const task = { id: "cancel-text-refund-fails", userId: "user-one", status: "cancelled", upstream: undefined, billing: { pointsRecordId: "debit-text", pointsCost: 1, refunded: false }, config: {} };
+        mocks.claim.mockResolvedValue([{ ...lease(), id: task.id, userId: task.userId, type: "text", status: "cancelled", executionPhase: "cancel_requested", resultPayload: { submissionPhase: "submitting" } }]);
+        mocks.getTextTask.mockResolvedValue(task);
+        mocks.refundTextTask.mockRejectedValueOnce(new Error("wallet unavailable"));
+
+        const result = await runGenerationTaskRecoveryBatch({ origin: "http://internal", workerId: "worker" });
+
+        expect(result).toMatchObject({ needsReview: 1, completed: 0 });
+        expect(mocks.transition).toHaveBeenCalledWith("text", task.id, task.userId, ["cancelled"], { status: "running" }, expect.anything(), undefined, expect.anything());
+        expect(mocks.release).toHaveBeenCalledWith("text", task.id, "worker", expect.objectContaining({ executionPhase: "needs_review", lastUpstreamStatus: "cancel_unconfirmed", resultPayload: expect.objectContaining({ reviewReason: expect.stringContaining("本次积分暂未退回") }) }), { cancellation: true });
+    });
+
     it("refunds an image cancelled before submission through the original debit record", async () => {
         const task = { id: "cancel-before-submit", userId: "user-one", status: "cancelled", upstream: undefined, billing: { pointsRecordId: "debit-one" }, config: {} };
         mocks.claim.mockResolvedValue([{ ...lease(), id: task.id, userId: task.userId, type: "image", status: "cancelled", executionPhase: "cancel_requested", resultPayload: { submissionPhase: "created" } }]);

@@ -85,7 +85,6 @@ export function useCanvasTaskRuntime({ state }: { state: CanvasPageState }) {
         setSelectedNodeIds,
         selectedConnectionId,
         setSelectedConnectionId,
-        hoveredNodeId,
         setHoveredNodeId,
         pendingConnectionCreate,
         setPendingConnectionCreate,
@@ -243,12 +242,24 @@ export function useCanvasTaskRuntime({ state }: { state: CanvasPageState }) {
         });
         setRunningNodeId((current) => (current === runningId ? null : current));
         if (!affectedNodeIds.size) return;
-        const imageTaskIds = nodesRef.current
-            .filter((node) => affectedNodeIds.has(node.id) && node.metadata?.status === NODE_STATUS_LOADING)
-            .map((node) => node.metadata?.imageTask?.id)
-            .filter((id): id is string => Boolean(id));
-        for (const taskId of new Set(imageTaskIds)) {
-            void cancelServerImageGenerationTask(taskId).catch(() => undefined);
+        const cancelledImageTasks = new Map<string, { nodeId: string; imageTask: NonNullable<CanvasNodeMetadata["imageTask"]> }>();
+        nodesRef.current.forEach((node) => {
+            const imageTask = node.metadata?.imageTask;
+            if (affectedNodeIds.has(node.id) && node.metadata?.status === NODE_STATUS_LOADING && imageTask?.id && !cancelledImageTasks.has(imageTask.id)) cancelledImageTasks.set(imageTask.id, { nodeId: node.id, imageTask });
+        });
+        for (const [taskId, { nodeId, imageTask }] of cancelledImageTasks) {
+            void cancelServerImageGenerationTask(taskId)
+                .then((outcome) => {
+                    if (outcome.needsReview) {
+                        // The stop could not be settled automatically: keep the task on the node so it shows 「结果待确认」 and the review poll follows it.
+                        const reason = outcome.reviewReason || "已停止生成，本次扣费待核对";
+                        setNodes((prev) => prev.map((node) => (node.id === nodeId && node.metadata?.status === NODE_STATUS_IDLE && !node.metadata?.imageTask ? { ...node, metadata: mergeCanvasNodeTaskState({ ...node.metadata, status: "needs_review" as const, errorDetails: reason, imageTask }, { taskId, status: "running" }) } : node)));
+                        message.warning({ content: reason, key: `canvas-stop-review-${taskId}`, duration: 6 });
+                    } else if (outcome.refunded) {
+                        message.success({ content: "已停止生成，本次积分已退回", key: `canvas-stop-refund-${taskId}`, duration: 3 });
+                    }
+                })
+                .catch(() => undefined);
         }
         setNodes((prev) =>
             prev.map((node) =>
@@ -257,7 +268,7 @@ export function useCanvasTaskRuntime({ state }: { state: CanvasPageState }) {
                     : node,
             ),
         );
-    }, []);
+    }, [message]);
 
     const confirmStopGeneration = useCallback(
         (nodeId: string) => {

@@ -19,7 +19,7 @@ function createState(kind: "image" | "video" | "audio" | "text") {
         effectiveConfig: { ...defaultConfig, model: "model", imageModel: "model", videoModel: "model" }, size: { width: 1200, height: 800 }, containerRef: { current: null },
         projectId: "project-1", projectSession: { current: { projectId: "project-1", token: "session" } }, canvasTaskCommitIdentityByTargetRef: { current: new Map() }, currentProject: {},
         isAiConfigReady: () => true, setRunningNodeId: vi.fn(), setSelectedNodeIds: vi.fn(), setSelectedConnectionId: vi.fn(), setDialogNodeId: vi.fn(), generationRequestsRef: { current: new Map() },
-        setNodes: (update: (nodes: CanvasNodeData[]) => CanvasNodeData[]) => { nodesRef.current = update(nodesRef.current); }, setConnections: vi.fn(), message: { error: vi.fn(), info: vi.fn(), warning: vi.fn() }, projectLoaded: true, generateNodeRef: { current: null }, autoOpenedAgentRef: { current: true },
+        setNodes: (update: (nodes: CanvasNodeData[]) => CanvasNodeData[]) => { nodesRef.current = update(nodesRef.current); }, setConnections: vi.fn(), requestFollowNodes: vi.fn(), message: { error: vi.fn(), info: vi.fn(), warning: vi.fn() }, projectLoaded: true, generateNodeRef: { current: null }, autoOpenedAgentRef: { current: true },
     };
     const recover = vi.fn(async () => {
         nodesRef.current = nodesRef.current.map(node => node.id === "node-1" ? { ...node, metadata: { ...node.metadata, status: "success", content: "/restored-result" } } : node);

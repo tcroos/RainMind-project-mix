@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { CanvasNodeType, type CanvasNodeData } from "../types";
-import { edgePath, expandCanvasDragNodeIds, findConnectionTarget, isBlockedConnectionDrop, isCanvasVideoControlPoint, nodeAnchor, previewPath, samePosition, selectNodesInBounds, worldFromScreen } from "./canvas-surface-geometry";
+import { edgePath, expandCanvasDragNodeIds, findConnectionTarget, isBlockedConnectionDrop, isCanvasVideoControlPoint, isPointOnFrameEdge, nodeAnchor, previewPath, samePosition, selectNodesInBounds, worldFromScreen } from "./canvas-surface-geometry";
 
 const source: CanvasNodeData = { id: "source", type: CanvasNodeType.Text, title: "来源", position: { x: 100, y: 120 }, width: 240, height: 160, metadata: {} };
 const target: CanvasNodeData = { id: "target", type: CanvasNodeType.Image, title: "目标", position: { x: 500, y: 220 }, width: 300, height: 200, metadata: {} };
@@ -127,5 +127,23 @@ describe("canvas surface geometry", () => {
             other,
         ];
         expect(expandCanvasDragNodeIds(grouped, [source.id]).sort()).toEqual([source.id, target.id]);
+    });
+
+    it("only treats the frame border band as a group/selection drag handle, not the empty interior", () => {
+        const bounds = { left: 0, top: 0, right: 400, bottom: 300 };
+        // 框内空白：应开始框选，而不是抓整组
+        expect(isPointOnFrameEdge({ x: 200, y: 150 }, bounds, 8)).toBe(false);
+        expect(isPointOnFrameEdge({ x: 20, y: 20 }, bounds, 8)).toBe(false);
+        // 边框线内外容差带里：可以抓整组
+        expect(isPointOnFrameEdge({ x: 3, y: 150 }, bounds, 8)).toBe(true);
+        expect(isPointOnFrameEdge({ x: -6, y: 150 }, bounds, 8)).toBe(true);
+        expect(isPointOnFrameEdge({ x: 200, y: 305 }, bounds, 8)).toBe(true);
+        // 框外远处：不命中
+        expect(isPointOnFrameEdge({ x: -20, y: 150 }, bounds, 8)).toBe(false);
+        expect(isPointOnFrameEdge({ x: 200, y: 320 }, bounds, 8)).toBe(false);
+    });
+
+    it("treats a frame thinner than twice the tolerance as all border", () => {
+        expect(isPointOnFrameEdge({ x: 5, y: 50 }, { left: 0, top: 0, right: 10, bottom: 100 }, 8)).toBe(true);
     });
 });

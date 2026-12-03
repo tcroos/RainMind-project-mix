@@ -34,3 +34,12 @@ export function isGenerationCapacityError(error: unknown) {
 export function isDefinitiveGenerationTaskRequestFailure(error: unknown): error is GenerationTaskRequestError {
     return error instanceof GenerationTaskRequestError && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status);
 }
+
+/**
+ * The video create endpoint answers 502 with canRetry=true only after it finalized the local task as failed because
+ * no provider accepted the job (nothing was submitted, nothing was charged). That is a definitive failure, not an
+ * unknown submission outcome, so the canvas must not park the node in 「结果待确认」.
+ */
+export function isConfirmedUnsubmittedVideoCreateFailure(error: unknown): error is GenerationTaskRequestError {
+    return error instanceof GenerationTaskRequestError && error.status === 502 && error.canRetry === true;
+}

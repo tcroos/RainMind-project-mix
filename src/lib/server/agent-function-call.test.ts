@@ -1,19 +1,41 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { parseAgentPlanCall, parseReviewCall } from "./agent-function-call";
+import { AgentPlanInvalidError, parseAgentPlanCall, parseReviewCall } from "./agent-function-call";
 
 describe("Agent Function Call parsing refunds", () => {
     it("refunds malformed planning JSON", async () => {
         const refund = vi.fn().mockResolvedValue(undefined);
 
-        await expect(parseAgentPlanCall({ arguments: "{" }, refund)).rejects.toBeInstanceOf(SyntaxError);
+        await expect(parseAgentPlanCall({ arguments: "{" }, refund)).rejects.toBeInstanceOf(AgentPlanInvalidError);
         expect(refund).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the real invalid-plan reason and says the planning charge was refunded", async () => {
+        const refund = vi.fn().mockResolvedValue(undefined);
+
+        const error = await parseAgentPlanCall({ arguments: JSON.stringify({ objective: "", deliverables: [] }) }, refund).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(AgentPlanInvalidError);
+        expect(error).toMatchObject({ detail: "模型返回的创作计划无效", refunded: true });
+        expect((error as Error).message).toContain("本次规划费用已退回");
+    });
+
+    it("does not let a failed refund (e.g. a fence error) replace the invalid-plan reason", async () => {
+        const refundError = Object.assign(new Error("任务租约已失效，旧执行器不能提交或退款"), { name: "GenerationTaskFenceLostError" });
+        const refund = vi.fn().mockRejectedValue(refundError);
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        const error = await parseAgentPlanCall({ arguments: JSON.stringify({ objective: "", deliverables: [] }) }, refund).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(AgentPlanInvalidError);
+        expect(error).toMatchObject({ detail: "模型返回的创作计划无效", refunded: false, refundError });
+        expect((error as Error).message).not.toContain("租约");
+        expect((error as Error).message).toContain("暂未退回");
+        log.mockRestore();
     });
 
     it("refunds a structurally invalid plan", async () => {
         const refund = vi.fn().mockResolvedValue(undefined);
 
-        await expect(parseAgentPlanCall({ arguments: JSON.stringify({ objective: "", deliverables: [] }) }, refund)).rejects.toThrow("模型返回的创作计划无效");
+        await expect(parseAgentPlanCall({ arguments: JSON.stringify({ objective: "", deliverables: [] }) }, refund)).rejects.toMatchObject({ detail: "模型返回的创作计划无效", refunded: true });
         expect(refund).toHaveBeenCalledTimes(1);
     });
 
@@ -29,7 +51,7 @@ describe("Agent Function Call parsing refunds", () => {
         const refund = vi.fn().mockResolvedValue(undefined);
         const plan = { objective: "制作商品视频", deliverables: [{ title: "误选主图", type: "image" as const, prompt: "生成商品主图" }] };
 
-        await expect(parseAgentPlanCall({ arguments: JSON.stringify(plan) }, refund, undefined, { requiredGenerationMode: "video" })).rejects.toThrow("创作类型与用户选择不一致");
+        await expect(parseAgentPlanCall({ arguments: JSON.stringify(plan) }, refund, undefined, { requiredGenerationMode: "video" })).rejects.toMatchObject({ detail: expect.stringContaining("创作类型与用户选择不一致") });
         expect(refund).toHaveBeenCalledTimes(1);
     });
 
@@ -76,6 +98,14 @@ describe("Agent Function Call parsing refunds", () => {
 
         await expect(parseReviewCall({ arguments: "not-json", pointsCost: 1 }, new Set(["image"]), refund)).resolves.toBeNull();
         expect(refund).toHaveBeenCalledTimes(1);
+    });
+
+    it("skips an invalid review even when its refund fails", async () => {
+        const refund = vi.fn().mockRejectedValue(new Error("任务租约已失效，旧执行器不能提交或退款"));
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        await expect(parseReviewCall({ arguments: "not-json", pointsCost: 1 }, new Set(["image"]), refund)).resolves.toBeNull();
+        log.mockRestore();
     });
 
     it("keeps only valid review task IDs without refunding", async () => {

@@ -22,6 +22,8 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         let settled = false;
         let paused: boolean | undefined;
         let latestStageKey: CanvasAgentStableStageKey = "planning";
+        /** 已经有任务开跑过：执行器中途被重新认领（worker 恢复）时也会发 run.resumed，这时保持当前进度文案 */
+        let executionStarted = false;
         let latestOutput: { nodeIds?: string[]; taskType?: "text" | "image" | "video" | "audio" } | undefined;
         const completedOutputNodeIds = new Set<string>();
         let latestFailedTask: { taskId: string; title?: string } | undefined;
@@ -113,6 +115,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         listen("task.running", (event) => {
             const payload = read<{ data?: { title?: string; attempts?: number; ops?: CanvasAgentOp[] } }>(event);
             if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            executionStarted = true;
             reportStage({ key: "executing", text: `正在执行「${payload.data?.title || "创作任务"}」${payload.data?.attempts ? `（第 ${payload.data.attempts} 次）` : ""}` });
         });
         listen("task.created", (event) => {
@@ -122,23 +125,25 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         listen("task.child.completed", (event) => {
             const payload = read<{ data?: ChildTaskEventData }>(event);
             if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            executionStarted = true;
             for (const nodeId of payload.data?.outputNodeIds || []) completedOutputNodeIds.add(nodeId);
-            latestOutput = { nodeIds: Array.from(completedOutputNodeIds), taskType: payload.data?.type };
-            const progress = childProgressText(payload.data);
-            reportStage({ key: "executing", text: progress });
-            handlers.onAssistant(progress, latestOutput);
+            latestOutput = { nodeIds: Array.from(completedOutputNodeIds), taskType: mergedOutputType(latestOutput?.taskType, payload.data?.type, completedOutputNodeIds.size) };
+            /* 进度句只写进对话一次（带结果节点，可定位）；运行行换成「还剩几项」，不再把同一句再显示一遍 */
+            handlers.onAssistant(childProgressText(payload.data), latestOutput);
+            reportStage({ key: "executing", text: childRemainingText(payload.data) });
         });
         listen("task.child.failed", (event) => {
             const payload = read<{ data?: ChildTaskEventData }>(event);
             if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
-            const progress = childProgressText(payload.data);
-            reportStage({ key: "executing", text: progress });
-            handlers.onAssistant(progress, latestOutput);
+            handlers.onAssistant(childProgressText(payload.data), latestOutput);
+            reportStage({ key: "executing", text: childRemainingText(payload.data) });
         });
         listen("task.completed", (event) => {
             const payload = read<{ data?: { message?: string; title?: string; outputNodeIds?: string[]; type?: "text" | "image" | "video" | "audio"; ops?: CanvasAgentOp[] } }>(event);
             if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
-            latestOutput = { nodeIds: payload.data?.outputNodeIds, taskType: payload.data?.type };
+            /* 累计所有任务的结果节点：最后那句「已完成 N 个创作任务」要带上全部结果的缩略图，而不只是最后一个任务的 */
+            for (const nodeId of payload.data?.outputNodeIds || []) completedOutputNodeIds.add(nodeId);
+            latestOutput = { nodeIds: Array.from(completedOutputNodeIds), taskType: mergedOutputType(latestOutput?.taskType, payload.data?.type, completedOutputNodeIds.size) };
             handlers.onAssistant(payload.data?.message || `「${payload.data?.title || "创作任务"}」已完成，正在继续处理。`, latestOutput);
         });
         listen("task.failed", (event) => {
@@ -181,8 +186,12 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             reportStage({ key: "paused", text: "任务已暂停，当前进度已经为你保存" });
         });
         listen("run.resumed", () => {
+            /* 服务端确认报价后、或恢复执行器时都会发 run.resumed；只有之前真的暂停过才说「已继续」 */
+            const wasPaused = paused === true;
             setPaused(false);
-            reportStage({ key: "executing", text: "欢迎回来，正在从刚才的进度继续…" });
+            if (!wasPaused && executionStarted) return;
+            executionStarted = true;
+            reportStage({ key: "executing", text: resumedStageText(wasPaused) });
         });
         listen("run.snapshot", (event) => {
             const payload = read<{ status?: string; tasks?: Array<{ id?: string; title?: string; status?: string; error?: string }> }>(event);
@@ -229,11 +238,32 @@ type ChildTaskEventData = {
     ops?: CanvasAgentOp[];
 };
 
-function childProgressText(data?: ChildTaskEventData) {
+export function childProgressText(data?: ChildTaskEventData) {
     const completed = nonNegativeCount(data?.completedCount);
     const failed = nonNegativeCount(data?.failedCount);
     const total = Math.max(1, nonNegativeCount(data?.totalCount));
     return `「${data?.title || "创作任务"}」已完成 ${completed}/${total}${failed ? `，失败 ${failed}` : ""}`;
+}
+
+/** 多个任务的结果合在一条消息里：有任何非文本结果就不按「纯文本」处理（纯文本结果不显示定位/缩略图） */
+function mergedOutputType(previous: OutputType | undefined, next: OutputType | undefined, count: number): OutputType | undefined {
+    if (!previous || count <= 1) return next || previous;
+    if (previous === "text") return next || previous;
+    return previous;
+}
+
+type OutputType = "text" | "image" | "video" | "audio";
+
+export function resumedStageText(wasPaused: boolean) {
+    return wasPaused ? "已继续，正在从暂停处接着执行…" : "开始执行创作步骤…";
+}
+
+export function childRemainingText(data?: ChildTaskEventData) {
+    const completed = nonNegativeCount(data?.completedCount);
+    const failed = nonNegativeCount(data?.failedCount);
+    const total = Math.max(1, nonNegativeCount(data?.totalCount));
+    const remaining = Math.max(0, total - completed - failed);
+    return remaining ? `正在生成「${data?.title || "创作任务"}」，还剩 ${remaining} 项…` : "正在整理生成结果…";
 }
 
 function nonNegativeCount(value: unknown) {

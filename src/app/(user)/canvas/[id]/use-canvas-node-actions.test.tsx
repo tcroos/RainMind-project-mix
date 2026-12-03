@@ -32,6 +32,7 @@ function setup(initialNodes: CanvasNodeData[] = [], initialConnections: CanvasCo
     const noop = () => undefined;
     const state = {
         clipboardRef: ref<CanvasClipboard | null>(null),
+        quietPanelNodeIdRef: ref<string | null>(null),
         projectId: "p",
         updateProject: noop,
         flushProjectSave: async () => undefined,
@@ -88,7 +89,7 @@ function setup(initialNodes: CanvasNodeData[] = [], initialConnections: CanvasCo
         nodesRef.current = store.nodes;
         connectionsRef.current = store.connections;
     };
-    return { actions: actions as unknown as CanvasNodeActions, store, sync, selectedNodeIdsRef };
+    return { actions: actions as unknown as CanvasNodeActions, store, sync, selectedNodeIdsRef, quietPanelNodeIdRef: (state as unknown as { quietPanelNodeIdRef: { current: string | null } }).quietPanelNodeIdRef };
 }
 
 function expectNoOverlap(nodes: CanvasNodeData[]) {
@@ -185,5 +186,13 @@ describe("useCanvasNodeActions clipboard and duplicate", () => {
         expect(copy.metadata?.groupId).toBeUndefined();
         expect(store.connections).toHaveLength(2);
         expectNoOverlap(store.nodes);
+    });
+
+    it("创建副本后打开的面板标记为安静：不抢焦点，接着 Delete/Ctrl+D 仍作用于节点", () => {
+        const { actions, store, quietPanelNodeIdRef } = setup([generating, text, outside], connections);
+        actions.duplicateNode("img-1");
+        const copy = store.nodes[3];
+        expect(store.dialogNodeId).toBe(copy.id);
+        expect(quietPanelNodeIdRef.current).toBe(copy.id);
     });
 });

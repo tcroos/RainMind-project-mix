@@ -9,7 +9,7 @@ async function componentSource(name: string) {
 describe("Canvas compact actions", () => {
     it("keeps result location actions icon-only and aligned beside the result text", async () => {
         const source = await componentSource("canvas-agent-chat-ui.tsx");
-        const section = source.slice(source.indexOf("const resultNodeIds"), source.indexOf('objectField(item.detail, "runId")'));
+        const section = source.slice(source.indexOf("const allResultNodeIds"), source.indexOf('objectField(item.detail, "runId")'));
 
         expect(section).toContain('objectField(item.detail, "taskType") === "text" ? []');
         expect(section).toContain('className="flex min-w-0 items-start gap-1"');
@@ -18,6 +18,9 @@ describe("Canvas compact actions", () => {
         expect(section).toContain("<Tooltip key={nodeId} title={locateLabel}");
         expect(section).toContain("aria-label={locateLabel}");
         expect(section).not.toMatch(/<Crosshair[^>]*\/>\s*\{locateLabel\}/);
+        // 有预览的结果改为缩略图，点击同样定位节点
+        expect(section).toContain("data-agent-result-thumb={thumb.nodeId}");
+        expect(section).toContain("onClick={() => onLocateNode?.(thumb.nodeId)}");
     });
 
     it("keeps node hover actions icon-only and exposes labels through tooltips", async () => {

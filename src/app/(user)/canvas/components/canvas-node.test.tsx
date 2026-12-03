@@ -75,20 +75,46 @@ describe("CanvasNode image border", () => {
         expect(markup).toContain("var(--rm-node-shadow");
         expect(markup).toContain("rounded-[inherit] overflow-hidden");
         expect(markup).toContain("/api/reference-assets/permanent/generated-image.png?format=webp&amp;width=320");
-        expect(markup).toContain('alt="" aria-label="画布图片"');
+        /* 图片是装饰性的（alt=""）：节点根元素的 aria-label 已念出「图片节点：标题」；不再同时带 aria-label（axe presentation-role-conflict） */
+        expect(markup).toContain('alt=""');
+        expect(markup).not.toContain('aria-label="画布图片"');
         expect(markup).not.toContain('alt="生成图片"');
         expect(markup).toContain('decoding="async"');
     });
 
-    it("uses a white active ring when the image is selected", () => {
+    it("draws a 2px selection-token ring (≥3:1) when the image is selected, constant in screen pixels", () => {
         const markup = renderImageNode({ isSelected: true });
 
         expect(markup).toContain('data-selected="true"');
-        expect(markup).toContain("0 0 0 1.5px #ffffff");
+        expect(markup).toContain("0 0 0 2px var(--canvas-selection, #075985)");
+        expect(markup).not.toContain("#ffffff");
+        /* 缩放 0.5 时世界坐标里画 4px，屏幕上仍是 2px */
+        expect(renderImageNode({ isSelected: true, scale: 0.5 })).toContain("0 0 0 4px var(--canvas-selection");
     });
 
-    it("keeps the muted highlight for a related image", () => {
-        expect(renderImageNode({ isRelated: true })).toContain(`0 0 0 1px ${canvasThemes.light.node.muted}66`);
+    it("shows hover / related as a 1px neutral ring that is distinct from selection", () => {
+        const hovered = renderImageNode({ isFocusRelated: true, isRelated: true });
+        expect(hovered).toContain('data-selected="false"');
+        expect(hovered).toContain('data-soft-active="true"');
+        expect(hovered).toContain("0 0 0 1px var(--canvas-hover-ring");
+        expect(hovered).not.toContain("var(--canvas-selection");
+        expect(renderImageNode({ isRelated: true })).toContain("0 0 0 1px var(--canvas-hover-ring");
+    });
+
+    it("exposes the node to keyboard and screen readers (roving tabindex)", () => {
+        const idle = renderImageNode();
+        expect(idle).toContain('role="group"');
+        expect(idle).toContain('aria-roledescription="画布节点"');
+        expect(idle).toContain('aria-label="图片节点：生成图片"');
+        expect(idle).toContain('tabindex="-1"');
+        expect(renderImageNode({ tabStop: true })).toContain('tabindex="0"');
+        expect(renderImageNode({ isSelected: true })).toContain('aria-label="图片节点：生成图片，已选中"');
+    });
+
+    it("hides the pointer-only resize corners from assistive tech", () => {
+        const markup = renderImageNode({ isSelected: true });
+        expect(markup).toContain('data-canvas-resize-corner="top-left" aria-hidden="true"');
+        expect(markup).not.toContain('aria-label="调整节点大小"');
     });
 
     it("does not apply the related highlight to a batch child", () => {
@@ -98,7 +124,7 @@ describe("CanvasNode image border", () => {
 
         expect(markup).toContain('class="rm-node-glass rm-node-fresnel relative h-full w-full overflow-visible rounded-[22px] border-2"');
         expect(markup).toContain("border-color:transparent");
-        expect(markup).not.toContain(`0 0 0 1px ${canvasThemes.light.node.muted}66`);
+        expect(markup).not.toContain("var(--canvas-hover-ring");
     });
 
     it("does not emit hover-tilt or spotlight markers on nodes", () => {
@@ -251,7 +277,10 @@ describe("CanvasNode error content", () => {
 
         const markup = renderImageNode({ data: reviewNode, onRetry: noop });
 
-        expect(markup).toContain("上游创建状态待确认");
+        // 后端术语（上游…）不直接展示，收进「详情」
+        expect(markup).not.toContain("上游创建状态待确认");
+        expect(markup).toContain("正在核对这次生成的结果");
+        expect(markup).toContain("详情");
         expect(markup).toContain("结果待确认");
         expect(markup).toContain("检查状态");
         expect(markup).not.toContain(">重试<");

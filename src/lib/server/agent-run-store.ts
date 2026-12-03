@@ -90,6 +90,11 @@ export type AgentRun = {
     requestedImageSize?: string;
     generationPreferences?: CreativeGenerationPreferences;
     videoQuoteDigest?: string;
+    /**
+     * Canvas plan ops held back while the run waits for video quote confirmation. They are emitted as the
+     * `canvas.ops` event when the quote is confirmed, so the canvas gets its output placeholders before results land.
+     */
+    pendingCanvasPlan?: { ops: Array<Record<string, unknown>>; reply?: string };
     assetIds: string[];
     status: AgentRunStatus;
     executionId?: string;
@@ -290,6 +295,7 @@ export async function updateAgentRunById(
             | "assetIds"
             | "videoQuoteDigest"
             | "timings"
+            | "pendingCanvasPlan"
         >
     >,
     event?: { type: string; data?: unknown },

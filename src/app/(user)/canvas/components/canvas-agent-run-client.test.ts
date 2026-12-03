@@ -171,15 +171,81 @@ describe("Canvas Agent 事件流", () => {
             { type: "update_node", id: "output-run-0-0", metadata: { status: "success" } },
             { type: "update_node", id: "output-run-0-1", metadata: { status: "error" } },
         ]);
+        /* 运行行不再重复对话里的进度句（审查 N-c5：「已完成 1/1」连续两遍） */
         expect(stages).toEqual([
-            { key: "executing", text: "「角色图」已完成 1/2" },
-            { key: "executing", text: "「角色图」已完成 1/2，失败 1" },
+            { key: "executing", text: "正在生成「角色图」，还剩 1 项…" },
+            { key: "executing", text: "正在整理生成结果…" },
         ]);
+        expect(stages.map((stage) => stage.text)).not.toContain(messages[0]?.text);
         expect(messages).toEqual([
             { text: "「角色图」已完成 1/2", detail: { nodeIds: ["output-run-0-0"], taskType: "image" } },
             { text: "「角色图」已完成 1/2，失败 1", detail: { nodeIds: ["output-run-0-0"], taskType: "image" } },
             { text: "可用结果已经返回", detail: { nodeIds: ["output-run-0-0"], taskType: "image" } },
         ]);
+    });
+
+    it("shows a start message (not 'welcome back') when run.resumed follows a quote confirmation", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const stages: CanvasAgentRunStage[] = [];
+        const controller = new AbortController();
+        const promise = watchCanvasAgentRun("run", { onPlan: () => undefined, onAssistant: () => undefined, onStage: (stage) => stages.push(stage), onPaused: () => undefined, onOps: () => undefined }, { signal: controller.signal });
+        FakeEventSource.instance.emit("run.resumed", {});
+        controller.abort();
+        await promise;
+        expect(stages).toEqual([{ key: "executing", text: "开始执行创作步骤…" }]);
+        expect(stages.some((stage) => stage.text.includes("欢迎回来"))).toBe(false);
+    });
+
+    it("says 'continued' only when the run was really paused before run.resumed", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const stages: CanvasAgentRunStage[] = [];
+        const pausedStates: boolean[] = [];
+        const controller = new AbortController();
+        const promise = watchCanvasAgentRun("run", { onPlan: () => undefined, onAssistant: () => undefined, onStage: (stage) => stages.push(stage), onPaused: (value) => pausedStates.push(value), onOps: () => undefined }, { signal: controller.signal });
+        FakeEventSource.instance.emit("run.paused", {});
+        FakeEventSource.instance.emit("run.resumed", {});
+        FakeEventSource.instance.emit("run.resumed", {});
+        controller.abort();
+        await promise;
+        expect(pausedStates).toEqual([true, false]);
+        expect(stages.map((stage) => stage.text)).toEqual(["任务已暂停，当前进度已经为你保存", "已继续，正在从暂停处接着执行…"]);
+    });
+
+    it("keeps the current progress when the executor is re-claimed mid-run (run.resumed after tasks already started)", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const stages: CanvasAgentRunStage[] = [];
+        const controller = new AbortController();
+        const promise = watchCanvasAgentRun("run", { onPlan: () => undefined, onAssistant: () => undefined, onStage: (stage) => stages.push(stage), onPaused: () => undefined, onOps: () => undefined }, { signal: controller.signal });
+        FakeEventSource.instance.emit("run.resumed", {});
+        FakeEventSource.instance.emit("task.running", { data: { title: "模拟视频", attempts: 1 } });
+        FakeEventSource.instance.emit("run.resumed", {});
+        controller.abort();
+        await promise;
+        expect(stages.map((stage) => stage.text)).toEqual(["开始执行创作步骤…", "正在执行「模拟视频」（第 1 次）"]);
+    });
+
+    it("attaches every task's result nodes to the final message (not only the last task's)", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const messages: Array<{ text: string; detail: unknown }> = [];
+        const promise = watchCanvasAgentRun("run", { onPlan: () => undefined, onAssistant: (text, detail) => messages.push({ text, detail }), onStage: () => undefined, onPaused: () => undefined, onOps: () => undefined });
+        FakeEventSource.instance.emit("task.completed", { data: { title: "图 1", outputNodeIds: ["img-1"], type: "image" } });
+        FakeEventSource.instance.emit("task.completed", { data: { title: "图 2", outputNodeIds: ["img-2"], type: "image" } });
+        FakeEventSource.instance.emit("task.completed", { data: { title: "视频", outputNodeIds: ["vid-1"], type: "video" } });
+        FakeEventSource.instance.emit("run.completed", { data: { reply: "已完成 3 个创作任务。" } });
+        await promise;
+        expect(messages.at(-1)).toEqual({ text: "已完成 3 个创作任务。", detail: { nodeIds: ["img-1", "img-2", "vid-1"], taskType: "image" } });
+    });
+
+    it("treats a paused snapshot as paused before run.resumed", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const stages: CanvasAgentRunStage[] = [];
+        const controller = new AbortController();
+        const promise = watchCanvasAgentRun("run", { onPlan: () => undefined, onAssistant: () => undefined, onStage: (stage) => stages.push(stage), onPaused: () => undefined, onOps: () => undefined }, { signal: controller.signal });
+        FakeEventSource.instance.emit("run.snapshot", { status: "paused" });
+        FakeEventSource.instance.emit("run.resumed", {});
+        controller.abort();
+        await promise;
+        expect(stages.at(-1)?.text).toBe("已继续，正在从暂停处接着执行…");
     });
 
     it("exposes planning failures as retryable run failures", async () => {

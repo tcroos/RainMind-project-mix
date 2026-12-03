@@ -3,7 +3,7 @@ import { Focus, Map as MapIcon, Minus, Plus } from "lucide-react";
 import { Button, Tooltip } from "antd";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { CANVAS_MIN_ZOOM } from "../utils/canvas-zoom";
+import { CANVAS_ZOOM_SLIDER_MAX, canvasSliderToZoom, canvasZoomToSlider, stepCanvasZoom } from "../utils/canvas-zoom";
 import { CANVAS_TOUCH_LAYOUT_QUERY, shouldCompactCanvasZoom } from "../utils/canvas-dock-layout";
 import { useThemeStore } from "@/stores/use-theme-store";
 
@@ -16,8 +16,6 @@ type CanvasZoomControlsProps = {
     onToggleMiniMap: () => void;
 };
 
-const MIN_PERCENT = Math.round(CANVAS_MIN_ZOOM * 100);
-const MAX_PERCENT = 500;
 const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 /**
@@ -64,10 +62,8 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
     };
     const percent = Math.round(scale * 100);
 
-    const nudge = (delta: number) => {
-        const next = Math.min(MAX_PERCENT, Math.max(MIN_PERCENT, percent + delta));
-        onScaleChange(next / 100);
-    };
+    /* − / + 按档位走（与 Ctrl/Cmd + - / = 相同），低倍时步子小，不会从 10% 一步跳到 2% */
+    const nudge = (direction: 1 | -1) => onScaleChange(stepCanvasZoom(scale, direction));
 
     return (
         <div ref={ref} data-compact={compact ? "true" : "false"} className="canvas-zoom-controls pointer-events-none absolute bottom-5 left-5 z-50" onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
@@ -78,15 +74,28 @@ export function CanvasZoomControls({ scale, onScaleChange, onReset, isMiniMapOpe
 
                 <span className="mx-0.5 h-6 w-px shrink-0" style={{ background: theme.toolbar.border }} aria-hidden="true" />
 
-                <Tooltip title="缩小">
-                    <Button type="text" className="!h-8 !w-8 !min-w-8 !rounded-[10px] !p-0" style={{ color: theme.toolbar.item }} icon={<Minus className="size-3.5" />} onClick={() => nudge(-10)} aria-label="缩小画布" />
+                <Tooltip title="缩小（Ctrl/⌘ −）">
+                    <Button type="text" className="!h-8 !w-8 !min-w-8 !rounded-[10px] !p-0" style={{ color: theme.toolbar.item }} icon={<Minus className="size-3.5" />} onClick={() => nudge(-1)} aria-label="缩小画布" />
                 </Tooltip>
-                {compact ? null : <input type="range" min={MIN_PERCENT} max={MAX_PERCENT} step="1" value={percent} className="canvas-zoom-slider w-20" onChange={(event) => onScaleChange(Number(event.target.value) / 100)} aria-label="放大/缩小画布" />}
-                <Tooltip title="放大">
-                    <Button type="text" className="!h-8 !w-8 !min-w-8 !rounded-[10px] !p-0" style={{ color: theme.toolbar.item }} icon={<Plus className="size-3.5" />} onClick={() => nudge(10)} aria-label="放大画布" />
+                {compact ? null : (
+                    /* 对数刻度：2%–500% 跨 250 倍，线性滑杆在 100% 以下几乎没有行程 */
+                    <input
+                        type="range"
+                        min={0}
+                        max={CANVAS_ZOOM_SLIDER_MAX}
+                        step="1"
+                        value={canvasZoomToSlider(scale)}
+                        className="canvas-zoom-slider w-20"
+                        onChange={(event) => onScaleChange(canvasSliderToZoom(Number(event.target.value)))}
+                        aria-label="画布缩放"
+                        aria-valuetext={`${percent}%`}
+                    />
+                )}
+                <Tooltip title="放大（Ctrl/⌘ +）">
+                    <Button type="text" className="!h-8 !w-8 !min-w-8 !rounded-[10px] !p-0" style={{ color: theme.toolbar.item }} icon={<Plus className="size-3.5" />} onClick={() => nudge(1)} aria-label="放大画布" />
                 </Tooltip>
 
-                <Tooltip title="缩放到 100%（Shift+0）">
+                <Tooltip title="缩放到 100%（Shift+0 / Ctrl+0）">
                     <button
                         type="button"
                         className="ml-0.5 min-w-[44px] cursor-pointer rounded-md border-0 px-1.5 py-1 text-center text-[11px] font-semibold tabular-nums"

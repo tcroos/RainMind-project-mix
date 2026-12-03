@@ -5,6 +5,41 @@ import { validateAgentPlan, validateAgentPlanGenerationMode, type AgentPlan } fr
 
 export type AgentFunctionCallResult = { arguments: string; protocol?: TextPlanningProtocol; elapsedMs?: number; pointsCost?: number; pointsRemaining?: number; pointsRecordId?: string; transport?: "stream" | "complete"; fallbackReason?: string };
 
+/**
+ * The planner model answered, but its plan failed validation. Carries whether the planning charge was refunded so the
+ * run can tell the user both the real reason and what happened to their points, instead of a refund/lease error.
+ */
+export class AgentPlanInvalidError extends Error {
+    readonly detail: string;
+    readonly refunded: boolean;
+    readonly refundError?: unknown;
+    constructor(cause: unknown, refunded: boolean, refundError?: unknown) {
+        const detail = cause instanceof Error && cause.message.trim() ? cause.message.trim() : "模型返回的创作计划无效";
+        // User-facing: say what happened and what happened to the points. The model-level detail (which can contain
+        // words like 「参数无效」 that the client maps to channel errors) stays in `detail` for logs/candidateFailures.
+        super(
+            refunded
+                ? "Agent 这次没能整理出可执行的创作计划（模型输出的计划格式不对），本次规划费用已退回，请重试或换个说法"
+                : "Agent 这次没能整理出可执行的创作计划（模型输出的计划格式不对），规划费用暂未退回，已记录待核对，请重试或换个说法",
+        );
+        this.name = "AgentPlanInvalidError";
+        this.detail = detail;
+        this.refunded = refunded;
+        this.refundError = refundError;
+    }
+}
+
+/** Run the refund for an invalid model answer without letting a refund failure replace the real validation error. */
+async function refundInvalidCall(onInvalid: () => Promise<unknown>, label: string) {
+    try {
+        await onInvalid();
+        return { refunded: true as const };
+    } catch (refundError) {
+        console.error(`${label} refund failed`, refundError instanceof Error ? refundError.message : refundError);
+        return { refunded: false as const, refundError };
+    }
+}
+
 export async function parseAgentPlanCall(
     call: AgentFunctionCallResult,
     onInvalid: () => Promise<unknown>,
@@ -34,8 +69,8 @@ export async function parseAgentPlanCall(
         validateAgentPlanGenerationMode(plan, options?.requiredGenerationMode);
         return plan;
     } catch (error) {
-        await onInvalid();
-        throw error;
+        const refund = await refundInvalidCall(onInvalid, "Agent plan");
+        throw new AgentPlanInvalidError(error, refund.refunded, refund.refunded ? undefined : refund.refundError);
     }
 }
 
@@ -57,7 +92,7 @@ export async function parseReviewCall(call: AgentFunctionCallResult, validIds: S
         if (!review) throw new Error("模型返回的复盘结构无效");
         return review;
     } catch {
-        await onInvalid();
+        await refundInvalidCall(onInvalid, "Creative review");
         return null;
     }
 }

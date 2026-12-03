@@ -53,6 +53,9 @@ export function CreateFeatureRow() {
     );
 }
 
+/** 「新建空白画布」的落点：画布列表页识别 mode=new，建好空白画布后直接进入 */
+export const NEW_BLANK_CANVAS_HREF = "/canvas?mode=new";
+
 /* 注意：antd 的 a 标签基础样式不在 CSS layer 里，会压过 Tailwind 的背景/文字色，所以这两枚链接按钮的关键样式加了 !。 */
 /**
  * 第一列引导卡（对应 Seko 的深灰引导卡）：我们是白底，所以不用深色块，
@@ -73,8 +76,9 @@ function StartCard({ latestHref, latestLabel, hasLatest }: { latestHref: string;
             </span>
             {/* 一个主按钮 + 一行文字链接：不再两个等宽按钮挤在一起 */}
             <span className="relative flex flex-col items-start gap-2">
+                {/* 直接新建并进入画布（/canvas?mode=new 会建好画布后 replace 进去），不再先落到画布列表再点一次 */}
                 <Link
-                    href="/canvas"
+                    href={NEW_BLANK_CANVAS_HREF}
                     className="inline-flex !h-8 items-center justify-center gap-1.5 rounded-full !bg-[#18181b] px-4 text-[13px] font-medium !text-white transition-opacity hover:opacity-85 dark:!bg-white dark:!text-[#18181b]"
                 >
                     <Plus className="size-3.5 shrink-0" strokeWidth={2.2} />
