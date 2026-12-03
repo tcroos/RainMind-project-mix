@@ -71,7 +71,7 @@ export function CreativeGenerationRunning({ run }: { run?: CreativeAgentRun }) {
                 if (count === 1) {
                     return (
                         <div className="flex">
-                            <div className="creative-gen-card relative overflow-hidden" style={{ aspectRatio: skeleton.ratio, width: skeleton.ratio >= 1 ? "min(680px,100%)" : "min(420px,100%)" }}>
+                            <div className="creative-gen-card relative overflow-hidden" style={{ aspectRatio: skeleton.ratio, width: skeleton.ratio >= 1 ? "min(440px,100%)" : "min(320px,100%)" }}>
                                 <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
                                 {label}
                             </div>
