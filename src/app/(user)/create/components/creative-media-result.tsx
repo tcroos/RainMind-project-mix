@@ -19,6 +19,28 @@ export function CreativeMediaResult({ assets, fallbackRatio, renderActions, size
     const [loadedDimensions, setLoadedDimensions] = useState<Record<string, { width: number; height: number }>>({});
     if (!activeAsset) return null;
 
+    /* 生成模式一次出多张图时，全部平铺展示（与生成中的骨架同布局），不再用「一张主图 + 缩略图切换」 */
+    if (size === "large" && results.length > 1 && results.every((asset) => asset.type === "image")) {
+        const ratio = parseCreativeRatio(fallbackRatio) || ratioFromDimensions(results[0]);
+        const count = Math.min(results.length, 4);
+        return (
+            <div data-testid="creative-media-result" data-results-count={results.length} className="w-full min-w-0">
+                <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}>
+                    {results.slice(0, count).map((asset, index) => {
+                        const url = assetUrl(asset);
+                        if (!url) return null;
+                        return (
+                            <figure key={asset.id} className="relative overflow-hidden bg-[var(--surface-inset)]" style={{ aspectRatio: ratio }}>
+                                <AgentMediaPreview type="image" url={url} title={asset.title || `生成结果 ${index + 1}`} className="size-full" fit="cover" />
+                            </figure>
+                        );
+                    })}
+                </div>
+                {renderActions ? <div className="mt-2">{renderActions(results[0])}</div> : null}
+            </div>
+        );
+    }
+
     const sourceDimensions = validDimensions(activeAsset) || loadedDimensions[activeAsset.id] || {};
     const variant = activeAsset.type === "video" ? (size === "large" ? "video-result-large" : "video-result") : size === "large" ? "image-result-large" : "image-result";
     const layout = creativeAssetLayout(sourceDimensions, { variant, ratio: fallbackRatio });
@@ -102,6 +124,16 @@ function validDimensions(asset: Pick<CreativeAsset, "width" | "height">) {
     const width = Number(asset.width);
     const height = Number(asset.height);
     return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : undefined;
+}
+
+function parseCreativeRatio(value: string | undefined) {
+    const match = /^(\d+(?:\.\d+)?)\s*[:x×]\s*(\d+(?:\.\d+)?)$/i.exec(value || "");
+    return match ? Number(match[1]) / Number(match[2]) : undefined;
+}
+
+function ratioFromDimensions(asset: Pick<CreativeAsset, "width" | "height">) {
+    const dims = validDimensions(asset);
+    return dims ? dims.width / dims.height : 1;
 }
 
 function assetUrl(asset: CreativeAsset) {
