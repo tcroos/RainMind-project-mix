@@ -2,11 +2,12 @@
 
 import { SlidersHorizontal } from "lucide-react";
 
-import { CreativeGenerationPreferences, generationPreferenceSummary, type CreativeGenerationPreferencePatch } from "@/components/creative-generation-preferences";
+import { PreferencePanel, generationPreferenceSummary, type CreativeGenerationPreferencePatch } from "@/components/creative-generation-preferences";
 import type { CreativeGenerationPreferences as GenerationPreferences } from "@/lib/creative-runtime-contract";
 import type { AiConfig } from "@/stores/use-config-store";
 import { useCreativeComposerPopoverPlacement, type CreativeComposerPopoverPlacement } from "@/components/creative-composer-popover";
 import { canvasModelCapabilityProfile } from "../utils/canvas-model-capabilities";
+import { CanvasSettingsPopoverShell, type CanvasSettingsPopoverPlacement } from "./canvas-settings-popover-shell";
 
 type CanvasImageSettingsPopoverProps = {
     config: AiConfig;
@@ -38,25 +39,31 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
     const summary = canvasImagePreferenceSummary(preferences, fixedSizeLabel);
     const fullSummary = fixedSizeLabel ? `${fixedSizeLabel} · ${imageQualityLabel(preferences.image?.quality)} · ${preferences.image?.count || 1}张` : generationPreferenceSummary("image", preferences);
 
+    const shellPlacement = (responsivePlacement as CanvasSettingsPopoverPlacement) || "topLeft";
     return (
-        <CreativeGenerationPreferences
-            capability="image"
+        <CanvasSettingsPopoverShell
+            label={summary}
+            icon={<SlidersHorizontal className="size-4" />}
+            buttonClassName={buttonClassName}
+            defaultButtonClassName="canvas-composer-settings !h-8 !min-w-0 !max-w-full !flex-none !justify-start !rounded-lg !px-3"
+            placement={shellPlacement}
             open={open}
-            unifiedPanel
-            panelClassName="!w-[280px]"
-            preferences={preferences}
-            capabilityProfile={canvasModelCapabilityProfile(config)}
-            triggerLabel={summary}
-            triggerAriaLabel={`图片设置：${fullSummary}`}
-            triggerIcon={<SlidersHorizontal className="size-4" />}
-            triggerClassName={buttonClassName}
-            triggerLabelClassName="whitespace-nowrap text-left !overflow-visible !text-clip"
-            placement={responsivePlacement}
-            autoAdjustOverflow={false}
-            fixedSizeLabel={fixedSizeLabel}
             onOpenChange={onOpenChange}
-            onChange={(patch) => applyImagePreferencePatch(patch, onConfigChange)}
-        />
+            syncKey={preferences.image?.size}
+            buttonAriaLabel={`图片设置：${fullSummary}`}
+        >
+            {() => (
+                <PreferencePanel
+                    capability="image"
+                    preferences={preferences}
+                    capabilityProfile={canvasModelCapabilityProfile(config)}
+                    fixedSizeLabel={fixedSizeLabel}
+                    compact={false}
+                    showCount
+                    onChange={(patch) => applyImagePreferencePatch(patch, onConfigChange)}
+                />
+            )}
+        </CanvasSettingsPopoverShell>
     );
 }
 

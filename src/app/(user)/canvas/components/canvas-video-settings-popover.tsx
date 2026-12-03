@@ -2,7 +2,7 @@
 
 import { SlidersHorizontal } from "lucide-react";
 
-import { CreativeGenerationPreferences, generationPreferenceSummary, type CreativeGenerationPreferencePatch } from "@/components/creative-generation-preferences";
+import { PreferencePanel, generationPreferenceSummary, type CreativeGenerationPreferencePatch } from "@/components/creative-generation-preferences";
 import { useCreativeComposerPopoverPlacement, type CreativeComposerPopoverPlacement } from "@/components/creative-composer-popover";
 import { canvasThemes } from "@/lib/canvas-theme";
 import type { CreativeGenerationPreferences as GenerationPreferences } from "@/lib/creative-runtime-contract";
@@ -16,6 +16,7 @@ import { canvasVideoReferenceModeLabel, normalizeCanvasVideoReferenceMode } from
 import { canvasModelCapabilityProfile } from "../utils/canvas-model-capabilities";
 import { canvasVideoSizeRatio } from "../utils/canvas-node-config";
 import { CanvasVideoReferenceSettings } from "./canvas-video-reference-settings";
+import { CanvasSettingsPopoverShell, type CanvasSettingsPopoverPlacement } from "./canvas-settings-popover-shell";
 
 type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
@@ -48,27 +49,32 @@ export function CanvasVideoSettingsPopover({ config, metadata, references, onCon
     const fullSummary = generationPreferenceSummary("video", preferences);
     const referenceLabel = canvasVideoReferenceModeLabel(metadata?.videoReferenceMode);
 
+    const shellPlacement = (responsivePlacement as CanvasSettingsPopoverPlacement) || "topLeft";
     return (
-        <CreativeGenerationPreferences
-            capability="video"
+        <CanvasSettingsPopoverShell
+            label={summary}
+            icon={<SlidersHorizontal className="size-4" />}
+            buttonClassName={buttonClassName}
+            defaultButtonClassName="canvas-composer-settings !h-8 !min-w-0 !max-w-full !flex-none !justify-start !rounded-lg !px-3"
+            placement={shellPlacement}
             open={open}
             onOpenChange={onOpenChange}
-            unifiedPanel
-            hideVideoReference={externalReference}
-            panelClassName="!w-[280px]"
-            preferences={preferences}
-            capabilityProfile={canvasModelCapabilityProfile(config)}
-            triggerLabel={summary}
-            triggerAriaLabel={`视频设置：${referenceLabel} · ${fullSummary}`}
-            triggerIcon={<SlidersHorizontal className="size-4" />}
-            triggerClassName={buttonClassName}
-            triggerLabelClassName="whitespace-nowrap text-left !overflow-visible !text-clip"
-            placement={responsivePlacement}
-            autoAdjustOverflow={false}
-            showCount={false}
-            videoReferenceContent={<CanvasVideoReferenceSettings metadata={metadata} references={references} theme={theme} compact onChange={onMetadataChange} />}
-            onChange={(patch) => applyVideoPreferencePatch(patch, onConfigChange)}
-        />
+            syncKey={preferences.video?.size}
+            buttonAriaLabel={`视频设置：${referenceLabel} · ${fullSummary}`}
+        >
+            {() => (
+                <PreferencePanel
+                    capability="video"
+                    preferences={preferences}
+                    capabilityProfile={canvasModelCapabilityProfile(config)}
+                    compact={false}
+                    showCount={false}
+                    hideVideoReference={externalReference}
+                    videoReferenceContent={<CanvasVideoReferenceSettings metadata={metadata} references={references} theme={theme} compact onChange={onMetadataChange} />}
+                    onChange={(patch) => applyVideoPreferencePatch(patch, onConfigChange)}
+                />
+            )}
+        </CanvasSettingsPopoverShell>
     );
 }
 

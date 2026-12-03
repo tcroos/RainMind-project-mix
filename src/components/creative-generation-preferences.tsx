@@ -368,7 +368,7 @@ export function CreativeGenerationPreferences({
     );
 }
 
-function PreferencePanel({
+export function PreferencePanel({
     hideVideoReference,
     capability,
     preferences,

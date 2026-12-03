@@ -1049,3 +1049,13 @@
     min-width: 52px !important;
     width: 52px !important;
 }
+
+@layer base {
+    /* 画布设置弹层（壳 portal 到 body）：选中项统一用画布的浅蓝填充 */
+    .canvas-image-settings-popover button[aria-pressed="true"],
+    .canvas-image-settings-popover button[aria-pressed="true"]:hover {
+        background: var(--canvas-control-active, #eaf1f5) !important;
+        color: var(--canvas-control-active-text, #315d78) !important;
+        box-shadow: none !important;
+    }
+}
