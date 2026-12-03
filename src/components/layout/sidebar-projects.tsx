@@ -1,7 +1,7 @@
 "use client";
 
 import { App, Dropdown, Input, Modal } from "antd";
-import { ChevronDown, Ellipsis, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Ellipsis, Loader2, Pencil, Pin, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,33 @@ import { createCanvasProject, deleteCanvasProjects, listCanvasProjectSummaries, 
 export const PROJECTS_CHANGED_EVENT = "vozeb:canvas-projects-changed";
 const MAX_RECENT_PROJECTS = 8;
 const PROJECTS_COLLAPSE_STORAGE_KEY = "sidebar_recent_projects_collapsed";
+const PINNED_STORAGE_KEY = "sidebar_recent_projects_pinned";
+const INITIAL_VISIBLE = 5;
+
+function readPinnedIds(key: string): string[] {
+    try {
+        const raw = window.localStorage.getItem(key);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : [];
+    } catch {
+        return [];
+    }
+}
+
+function persistPinnedIds(key: string, ids: string[]) {
+    try {
+        window.localStorage.setItem(key, JSON.stringify(ids));
+    } catch {
+        /* 忽略写入失败 */
+    }
+}
+
+function sortByPinned<T extends { id: string }>(items: T[], pinned: string[]): T[] {
+    if (!pinned.length) return items;
+    const pinnedSet = new Set(pinned);
+    const pinnedItems = pinned.map((id) => items.find((item) => item.id === id)).filter((item): item is T => Boolean(item));
+    return [...pinnedItems, ...items.filter((item) => !pinnedSet.has(item.id))];
+}
 
 /** 顶部「+ 新建项目」：直接创建一张画布并进入，不再先跳到列表页再二次跳转。 */
 export function SidebarNewProject({ expanded }: { expanded: boolean }) {
@@ -69,7 +96,10 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
     const { message, modal } = App.useApp();
     const inCanvas = pathname.startsWith("/canvas");
     const [projects, setProjects] = useState<CanvasProjectSummary[]>([]);
-    const [limit, setLimit] = useState(6);
+    const [total, setTotal] = useState(0);
+    const [showAll, setShowAll] = useState(false);
+    const [pinned, setPinned] = useState<string[]>([]);
+    const [loadingMore, setLoadingMore] = useState(false);
     const [preview, setPreview] = useState<{ url: string; title: string; top: number } | null>(null);
     const [previewBroken, setPreviewBroken] = useState(false);
     const [renameTarget, setRenameTarget] = useState<CanvasProjectSummary | null>(null);
@@ -81,6 +111,7 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
         try {
             const page = await listCanvasProjectSummaries({ page: 1, pageSize: MAX_RECENT_PROJECTS });
             setProjects(page.projects);
+            setTotal(page.total);
         } catch {
             /* 未登录 / 接口暂时不可用时，最近项目安静留空，不影响主导航 */
             setProjects([]);
@@ -98,30 +129,57 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
     }, [load]);
 
     useEffect(() => {
-        const sync = () => setLimit(Math.max(3, Math.min(MAX_RECENT_PROJECTS, Math.floor((window.innerHeight - 560) / 34))));
-        sync();
-        window.addEventListener("resize", sync);
-        return () => window.removeEventListener("resize", sync);
-    }, []);
-
-    useEffect(() => {
         try {
             setCollapsed(window.localStorage.getItem(PROJECTS_COLLAPSE_STORAGE_KEY) === "1");
         } catch {
             /* localStorage 不可用时默认展开 */
         }
+        setPinned(readPinnedIds(PINNED_STORAGE_KEY));
     }, []);
 
     const toggleCollapsed = () => {
-        setCollapsed((current) => {
-            const next = !current;
-            try {
-                window.localStorage.setItem(PROJECTS_COLLAPSE_STORAGE_KEY, next ? "1" : "0");
-            } catch {
-                /* 忽略写入失败 */
-            }
+        const next = !collapsed;
+        setCollapsed(next);
+        try {
+            window.localStorage.setItem(PROJECTS_COLLAPSE_STORAGE_KEY, next ? "1" : "0");
+        } catch {
+            /* 忽略写入失败 */
+        }
+        /* 收起后再展开回到「只显示 5 条」 */
+        if (next) setShowAll(false);
+    };
+
+    const togglePin = (id: string) => {
+        setPinned((current) => {
+            const next = current.includes(id) ? current.filter((value) => value !== id) : [id, ...current];
+            persistPinnedIds(PINNED_STORAGE_KEY, next);
             return next;
         });
+    };
+
+    const loadNextPage = async () => {
+        if (loadingMore) return;
+        setLoadingMore(true);
+        try {
+            const page = await listCanvasProjectSummaries({ page: Math.floor(projects.length / MAX_RECENT_PROJECTS) + 1, pageSize: MAX_RECENT_PROJECTS });
+            setProjects((current) => {
+                const seen = new Set(current.map((item) => item.id));
+                return [...current, ...page.projects.filter((item) => !seen.has(item.id))];
+            });
+            setTotal(page.total);
+        } catch {
+            /* 忽略单次加载失败 */
+        } finally {
+            setLoadingMore(false);
+        }
+    };
+
+    const handleMore = () => {
+        if (!showAll) {
+            setShowAll(true);
+            return;
+        }
+        void loadNextPage();
     };
 
     const startRename = (project: CanvasProjectSummary) => {
@@ -158,11 +216,21 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
             okButtonProps: { danger: true },
             onOk: async () => {
                 await deleteCanvasProjects([project.id]);
+                setPinned((current) => {
+                    const next = current.filter((id) => id !== project.id);
+                    persistPinnedIds(PINNED_STORAGE_KEY, next);
+                    return next;
+                });
                 await load();
                 message.success("项目已删除");
             },
         });
     };
+
+    const hasMore = projects.length < total;
+    const sorted = sortByPinned(projects, pinned);
+    const visible = showAll ? sorted : sorted.slice(0, INITIAL_VISIBLE);
+    const moreVisible = showAll ? hasMore : projects.length > INITIAL_VISIBLE || hasMore;
 
     if (!expanded) return null;
 
@@ -186,20 +254,22 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
                 </Link>
             </div>
             <div className={cn("space-y-0.5", collapsed && "hidden")}>
-                {projects.slice(0, limit).map((project) => {
+                {visible.map((project) => {
                     const cover = project.previews?.find((item) => item.kind === "image")?.url || project.previews?.[0]?.url;
                     const title = project.title || "未命名画布";
+                    const isPinned = pinned.includes(project.id);
                     return (
                         <div key={project.id} className="group/recent relative">
                             <Link
                                 href={`/canvas/${project.id}`}
-                                className="sidebar-recent-link flex h-9 items-center rounded-lg px-3 text-[13px] transition-colors"
+                                className="sidebar-recent-link flex h-9 items-center gap-1.5 rounded-lg px-3 pr-9 text-[13px] transition-colors"
                                 onMouseEnter={(event) => {
                                     setPreviewBroken(false);
                                     setPreview(cover ? { url: cover, title, top: Math.max(8, Math.min(event.currentTarget.getBoundingClientRect().top - 12, window.innerHeight - 210)) } : null);
                                 }}
                                 onMouseLeave={() => setPreview(null)}
                             >
+                                {isPinned ? <Pin className="size-3 shrink-0 text-[var(--ink-3)]" aria-hidden /> : null}
                                 <span className="min-w-0 flex-1 truncate">{title}</span>
                             </Link>
                             <Dropdown
@@ -208,10 +278,12 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
                                 rootClassName="sidebar-recent-menu"
                                 menu={{
                                     items: [
+                                        { key: "pin", label: isPinned ? "取消置顶" : "置顶", icon: <Pin className="size-3.5" /> },
                                         { key: "rename", label: "重命名", icon: <Pencil className="size-3.5" /> },
                                         { key: "delete", label: "删除", icon: <Trash2 className="size-3.5" />, danger: true },
                                     ],
                                     onClick: ({ key }) => {
+                                        if (key === "pin") togglePin(project.id);
                                         if (key === "rename") startRename(project);
                                         if (key === "delete") removeProject(project);
                                     },
@@ -230,6 +302,15 @@ export function SidebarRecentProjects({ expanded }: { expanded: boolean }) {
                         </div>
                     );
                 })}
+                {moreVisible ? (
+                    <button
+                        type="button"
+                        onClick={handleMore}
+                        className="flex h-8 w-full items-center rounded-lg px-3 text-[12px] text-[var(--ink-3)] transition-colors hover:text-[var(--ink-1)]"
+                    >
+                        {loadingMore ? "加载中…" : "更多"}
+                    </button>
+                ) : null}
             </div>
 
             {preview ? (
