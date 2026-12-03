@@ -44,7 +44,7 @@ import { CreateInspirationGallery } from "./components/create-inspiration-galler
 import { CreateSidePanel } from "./components/create-side-panel";
 import { CreativeEmptyChat } from "./components/creative-empty-chat";
 import { CREATIVE_RESULT_ACTION_EVENT, type CreativeResultAction } from "./components/creative-media-result";
-import { CreativeMessages, CREATIVE_USE_PROMPT_EVENT } from "./components/creative-messages";
+import { CreativeMessages, CREATIVE_DELETE_ROUND_EVENT, CREATIVE_REEDIT_EVENT, CREATIVE_REGENERATE_EVENT, CREATIVE_USE_PROMPT_EVENT } from "./components/creative-messages";
 import { publicCreativeAssetPrompt, remapCreativeAssetReferences } from "./components/creative-asset-mention";
 import { createConversationHref, createConversationIdFromSearch } from "./create-conversation-navigation";
 import { creativeConversationScrollTransition } from "./create-conversation-scroll";
@@ -746,6 +746,55 @@ export default function CreatePage() {
         window.addEventListener(CREATIVE_USE_PROMPT_EVENT, onUsePrompt);
         return () => window.removeEventListener(CREATIVE_USE_PROMPT_EVENT, onUsePrompt);
     }, [updatePrompt]);
+
+    /* 重新编辑：回填提示词，并恢复该轮的创作类型、参数与模型 */
+    useEffect(() => {
+        const onReedit = (event: Event) => {
+            const detail = (event as CustomEvent<{ text?: string; mode?: CreativeGenerationMode; preferences?: CreativeGenerationPreferences; modelIds?: string[] }>).detail || {};
+            if (typeof detail.text !== "string" || !detail.text.trim()) return;
+            updatePrompt(detail.text);
+            if (detail.mode) setCreationMode(detail.mode);
+            if (detail.preferences) setGenerationPreferences(detail.preferences);
+            if (detail.modelIds?.length) setSelectedModelIds(detail.modelIds);
+            window.requestAnimationFrame(() => inputRef.current?.focus());
+        };
+        window.addEventListener(CREATIVE_REEDIT_EVENT, onReedit);
+        return () => window.removeEventListener(CREATIVE_REEDIT_EVENT, onReedit);
+    }, [updatePrompt]);
+
+    /* 重新生成：用同一提示词、参数与模型再跑一次 */
+    useEffect(() => {
+        const onRegenerate = (event: Event) => {
+            const detail = (event as CustomEvent<{ text?: string; assetIds?: string[]; preferences?: CreativeGenerationPreferences; modelIds?: string[] }>).detail || {};
+            if (typeof detail.text !== "string" || !detail.text.trim()) return;
+            void agent
+                .submit(detail.text, {
+                    publicPrompt: publicCreativeAssetPrompt(detail.text),
+                    ...(detail.assetIds?.length ? { assetIds: detail.assetIds } : {}),
+                    ...(detail.preferences ? { preferences: detail.preferences } : {}),
+                    ...(detail.modelIds?.length ? { modelIds: detail.modelIds } : {}),
+                })
+                .catch((error: unknown) => message.error(error instanceof Error ? error.message : "重新生成失败"));
+        };
+        window.addEventListener(CREATIVE_REGENERATE_EVENT, onRegenerate);
+        return () => window.removeEventListener(CREATIVE_REGENERATE_EVENT, onRegenerate);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 事件里取最新的 agent.submit
+    }, [agent.submit, message]);
+
+    /* 删除本批次：后端清库 + 本地移除该轮 */
+    useEffect(() => {
+        const onDeleteRound = (event: Event) => {
+            const { runId, messageIds } = (event as CustomEvent<{ runId?: string; messageIds?: string[] }>).detail || {};
+            if (!runId) return;
+            void agent
+                .removeRound(runId, messageIds || [])
+                .then(() => message.success("已删除本批次"))
+                .catch((error: unknown) => message.error(error instanceof Error ? error.message : "删除本批次失败"));
+        };
+        window.addEventListener(CREATIVE_DELETE_ROUND_EVENT, onDeleteRound);
+        return () => window.removeEventListener(CREATIVE_DELETE_ROUND_EVENT, onDeleteRound);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [agent.removeRound, message]);
 
     /* ⌘K / Ctrl+K 聚焦输入框 */
     useEffect(() => {

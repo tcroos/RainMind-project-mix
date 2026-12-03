@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isCreativeProjectHandoff, type CreativeAsset, type CreativeConversation, type CreativeGenerationPreferences, type CreativeMessage, type CreativeProjectHandoff } from "@/lib/creative-runtime-contract";
 import {
     deleteCreativeConversations,
+    deleteCreativeRound,
     controlCreativeAgentRun,
     confirmCreativeAgentRun,
     createCreativeAgentRun,
@@ -671,6 +672,32 @@ export function useCreateAgent() {
         [newConversation, refreshConversations],
     );
 
+    /** 删除某一轮生成：先调后端清库，再本地移除该 run 的消息 / 资产 / 详情。 */
+    const removeRound = useCallback(
+        async (runId: string, messageIds: string[] = []) => {
+            const conversationId = activeConversationRef.current || "";
+            const generation = conversationGenerationRef.current;
+            if (!runId) return;
+            if (conversationId) await deleteCreativeRound(conversationId, runId).catch(() => undefined);
+            if (!isCurrentConversation(conversationId, generation)) return;
+            const ids = new Set([runId, ...messageIds]);
+            setMessages((current) => current.filter((message) => message.runId !== runId && !ids.has(message.id)));
+            setAssets((current) => current.filter((asset) => asset.sourceRunId !== runId && !(asset.messageId && ids.has(asset.messageId))));
+            setRunDetails((current) => {
+                if (!(runId in current)) return current;
+                const next = { ...current };
+                delete next[runId];
+                return next;
+            });
+            if (activeRunId === runId) {
+                stopWatching();
+                setActiveRunId(undefined);
+                setActiveRunStatus(undefined);
+            }
+        },
+        [activeRunId, isCurrentConversation, stopWatching],
+    );
+
     return {
         conversations,
         messages,
@@ -704,6 +731,7 @@ export function useCreateAgent() {
         newConversation,
         renameConversation,
         deleteConversations,
+        removeRound,
         projectLinks,
         projectErrors,
         materializingProjectId,

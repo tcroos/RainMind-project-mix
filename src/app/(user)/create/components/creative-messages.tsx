@@ -1,7 +1,7 @@
 "use client";
 
 import { App, Button, Dropdown, Popover, Tooltip } from "antd";
-import { Check, Clapperboard, Clock3, Copy, Download, ExternalLink, FileAudio2, Film, Info, Link2, MoreHorizontal, PanelsTopLeft, RotateCw, TriangleAlert } from "lucide-react";
+import { Check, Clapperboard, Clock3, Copy, Download, ExternalLink, FileAudio2, Film, Info, Link2, MessageSquareWarning, MoreHorizontal, PanelsTopLeft, Pencil, RotateCw, Trash2, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -12,6 +12,7 @@ import { formatAgentArtifactText, formatAgentMessageText, friendlyAgentError } f
 import { AgentMediaPreview } from "@/components/agent/agent-media-preview";
 import { CreativeRunQuoteConfirmation } from "@/components/agent/creative-run-quote-confirmation";
 import { SiteLogo } from "@/components/layout/site-logo";
+import { FEEDBACK_FORM_URL } from "@/constant/site-links";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useCreativeAgentModels } from "@/hooks/use-creative-agent-options";
 import { isCreativeProjectHandoff, type CreativeAsset, type CreativeMessage, type CreativeProjectHandoff } from "@/lib/creative-runtime-contract";
@@ -32,6 +33,10 @@ import { creativeRunDuration, creativeRunMode, creativeRunPresentation } from ".
 import { CreativeVideoResult } from "./creative-video-result";
 
 export const CREATIVE_USE_PROMPT_EVENT = "creative:use-prompt";
+/** 本批次结果操作：重新编辑（回填提示词与参数）、重新生成、删除本批次 */
+export const CREATIVE_REEDIT_EVENT = "creative:reedit";
+export const CREATIVE_REGENERATE_EVENT = "creative:regenerate";
+export const CREATIVE_DELETE_ROUND_EVENT = "creative:delete-round";
 
 export function CreativeMessages({
     messages,
@@ -280,8 +285,10 @@ function CreativeMediaRound({
     const mode = creativeRunMode(run);
     const taskTitle = run?.tasks.find((task) => task.type === mode)?.title.trim();
     const resultTitle = taskTitle?.startsWith("生成") ? `已为你${taskTitle}` : mode === "video" ? "已为你生成视频" : mode === "audio" ? "已为你生成音频" : "已为你生成图片";
-    const renderRoundActions = (activeAsset: CreativeAsset) =>
-        activeAsset.status === "ready" ? <CreativeRoundActions outputAssets={outputAssets} activeAsset={activeAsset} run={run} selectedAssetIds={selectedAssetIds} onToggleAsset={onToggleAsset} /> : null;
+    const renderRoundActions = (activeAsset: CreativeAsset) => {
+        if (presentation === "gen") return <CreativeGenRoundActions run={run} userMessage={userMessage} assistantMessage={assistantMessage} />;
+        return activeAsset.status === "ready" ? <CreativeRoundActions outputAssets={outputAssets} activeAsset={activeAsset} run={run} selectedAssetIds={selectedAssetIds} onToggleAsset={onToggleAsset} /> : null;
+    };
 
     return (
         <section data-testid="creative-media-round" className="pb-8 sm:pb-11">
@@ -530,6 +537,64 @@ function CreativeRunTiming({ run, time }: { run?: CreativeAgentRun; time: number
 export function creativeReferenceAction(activeAsset: CreativeAsset | undefined, selectedAssetIds: readonly string[]) {
     if (!activeAsset || activeAsset.status !== "ready" || activeAsset.type === "text") return undefined;
     return { assetId: activeAsset.id, referenced: selectedAssetIds.includes(activeAsset.id) };
+}
+
+function CreativeGenRoundActions({ run, userMessage, assistantMessage }: { run?: CreativeAgentRun; userMessage: CreativeMessage; assistantMessage: CreativeMessage }) {
+    const text = userMessage.content;
+    const mode = creativeRunMode(run);
+    const preferences = run?.generationPreferences;
+    const modelIds = run?.requestedModelIds;
+    const referencedAssetIds = Array.isArray(userMessage.metadata.assetIds) ? userMessage.metadata.assetIds.filter((id): id is string => typeof id === "string") : [];
+    const messageIds = [userMessage.id, assistantMessage.id];
+    const actionClass =
+        "inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--surface-inset)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-soft)] hover:text-[var(--ink-1)] disabled:cursor-not-allowed disabled:opacity-50";
+    const menuItems = [
+        ...(run ? [{ key: "delete", label: "删除本批次", icon: <Trash2 className="size-4" /> }] : []),
+        { key: "feedback", label: "反馈生成问题", icon: <MessageSquareWarning className="size-4" /> },
+    ];
+    return (
+        <div data-testid="creative-gen-round-actions" className="mt-2 flex w-max items-center gap-2" aria-label="本批次操作">
+            <button
+                type="button"
+                className={actionClass}
+                disabled={!text.trim()}
+                onClick={() => {
+                    if (!text.trim()) return;
+                    window.dispatchEvent(new CustomEvent(CREATIVE_REEDIT_EVENT, { detail: { text, mode, preferences, modelIds } }));
+                    window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".creative-composer textarea")?.focus());
+                }}
+            >
+                <Pencil className="size-3.5" /> 重新编辑
+            </button>
+            <button
+                type="button"
+                className={actionClass}
+                disabled={!text.trim()}
+                onClick={() => {
+                    if (!text.trim()) return;
+                    window.dispatchEvent(new CustomEvent(CREATIVE_REGENERATE_EVENT, { detail: { text, preferences, modelIds, assetIds: referencedAssetIds } }));
+                }}
+            >
+                <RotateCw className="size-3.5" /> 重新生成
+            </button>
+            <Dropdown
+                trigger={["click"]}
+                menu={{
+                    items: menuItems,
+                    onClick: ({ key }) => {
+                        if (key === "delete" && run) {
+                            window.dispatchEvent(new CustomEvent(CREATIVE_DELETE_ROUND_EVENT, { detail: { runId: run.id, conversationId: userMessage.conversationId, messageIds } }));
+                        }
+                        if (key === "feedback") window.open(FEEDBACK_FORM_URL, "_blank", "noopener,noreferrer");
+                    },
+                }}
+            >
+                <button type="button" className={cn(actionClass, "w-9 justify-center px-0")} aria-label="更多本批次操作">
+                    <MoreHorizontal className="size-4" />
+                </button>
+            </Dropdown>
+        </div>
+    );
 }
 
 function CreativeRoundActions({ outputAssets, activeAsset, run, selectedAssetIds, onToggleAsset }: { outputAssets: CreativeAsset[]; activeAsset?: CreativeAsset; run?: CreativeAgentRun; selectedAssetIds: string[]; onToggleAsset: (id: string) => void }) {
