@@ -217,7 +217,7 @@ type CanvasTopBarTheme = (typeof canvasThemes)[keyof typeof canvasThemes];
  * 槽位宽度恒定、标签在槽内左对齐，状态切换时右侧的分隔线与「资产」按钮不再跟着跳（N3）。
  * 窄屏（< sm）只显示图标，槽位收成 32px。
  */
-export const SAVE_STATUS_SLOT_CLASS = "canvas-save-status-slot flex h-7 w-8 shrink-0 items-center justify-start sm:w-[140px]";
+export const SAVE_STATUS_SLOT_CLASS = "canvas-save-status-slot flex h-7 w-8 shrink-0 items-center justify-start sm:w-auto sm:min-w-[64px]";
 
 /** 浅色下画布主题的 danger（#dc2626）在 #fff1f2 上只有 4.40:1，12px 字不够 4.5，换深一档 */
 const LIGHT_DANGER_TEXT = "#b91c1c";
