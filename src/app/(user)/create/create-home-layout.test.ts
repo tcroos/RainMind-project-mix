@@ -85,7 +85,7 @@ describe("create Agent home layout", () => {
         expect(page).toContain("<CreateDotField />");
         expect(page).not.toContain("onUseAsset");
         expect(page).toContain("usePublicImage");
-        expect(composer).toContain('centered ? "max-w-[800px]"');
+        expect(composer).toContain('centered ? "max-w-[900px]"');
         expect(composer).toContain('data-compact={compact ? "true" : "false"}');
         expect(composer).toContain('const mediaAttachments = visibleAttachments.filter((asset) => asset.type !== "text")');
         expect(composer).toContain("<ComposerMediaThumbnail key={asset.id} asset={asset} onRemove={onRemoveAttachment} />");
