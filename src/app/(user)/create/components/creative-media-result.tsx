@@ -7,38 +7,54 @@ import { AgentMediaPreview } from "@/components/agent/agent-media-preview";
 import type { CreativeAsset } from "@/lib/creative-runtime-contract";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { cn } from "@/lib/utils";
+import type { CreativeAgentRun } from "@/services/api/creative";
 
 import { creativeAssetLayout } from "./creative-asset-layout";
+import { CreativeResultStack } from "./creative-result-stack";
+import { buildCreativeStackSlots, emitCreativeResultAction } from "./creative-result-stack-model";
+import stackStyles from "./creative-result-stack.module.css";
 import { CreativeResultSwitcher, useSelectedCreativeResult } from "./creative-result-switcher";
 
 const ACTIONS_MIN_WIDTH = 352;
 
-export function CreativeMediaResult({ assets, fallbackRatio, renderActions, size = "default" }: { assets: CreativeAsset[]; fallbackRatio?: string; renderActions?: (activeAsset: CreativeAsset) => ReactNode; size?: "default" | "large" }) {
+export function CreativeMediaResult({
+    assets,
+    fallbackRatio,
+    renderActions,
+    size = "default",
+    run,
+    expanded,
+    onExpandedChange,
+    animateIn = false,
+}: {
+    assets: CreativeAsset[];
+    fallbackRatio?: string;
+    renderActions?: (activeAsset: CreativeAsset) => ReactNode;
+    size?: "default" | "large";
+    /** 用来把失败的任务补成「失败」占位（只在 large 多图折叠时用到） */
+    run?: CreativeAgentRun;
+    /** 折叠/展开状态可由外层托管，这样生成中 → 完成时保持用户的选择 */
+    expanded?: boolean;
+    onExpandedChange?: (expanded: boolean) => void;
+    /** 刚从生成中变成结果时淡入 */
+    animateIn?: boolean;
+}) {
     const results = useMemo(() => assets.filter((asset) => asset.status === "ready" && asset.type !== "text" && assetUrl(asset)), [assets]);
     const { selectedResult: activeAsset, selectedIndex, selectResult } = useSelectedCreativeResult(results);
     const [loadedDimensions, setLoadedDimensions] = useState<Record<string, { width: number; height: number }>>({});
+    const [localExpanded, setLocalExpanded] = useState(false);
     if (!activeAsset) return null;
 
-    /* 生成模式一次出多张图时，全部平铺展示（与生成中的骨架同布局），不再用「一张主图 + 缩略图切换」 */
-    if (size === "large" && results.length > 1 && results.every((asset) => asset.type === "image")) {
-        const ratio = parseCreativeRatio(fallbackRatio) || ratioFromDimensions(results[0]);
-        const count = Math.min(results.length, 4);
-        return (
-            <div data-testid="creative-media-result" data-results-count={results.length} className="w-full min-w-0">
-                <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}>
-                    {results.slice(0, count).map((asset, index) => {
-                        const url = assetUrl(asset);
-                        if (!url) return null;
-                        return (
-                            <figure key={asset.id} className="relative overflow-hidden bg-[var(--surface-inset)]" style={{ aspectRatio: ratio }}>
-                                <AgentMediaPreview type="image" url={url} title={asset.title || `生成结果 ${index + 1}`} className="size-full" fit="cover" />
-                            </figure>
-                        );
-                    })}
+    /* 生成模式一次出多张图：默认折叠成微信式卡片堆，点开是按比例自适应的网格（失败的那几张也占位显示） */
+    if (size === "large" && results.every((asset) => asset.type === "image")) {
+        const slots = buildCreativeStackSlots({ assets, run, fallbackRatio, running: false });
+        if (slots.length > 1) {
+            return (
+                <div data-testid="creative-media-result" data-results-count={results.length} className="w-full min-w-0">
+                    <CreativeResultStack slots={slots} expanded={expanded ?? localExpanded} onExpandedChange={onExpandedChange || setLocalExpanded} renderActions={renderActions ? (asset) => renderActions(asset || results[0]!) : undefined} />
                 </div>
-                {renderActions ? <div className="mt-2">{renderActions(results[0])}</div> : null}
-            </div>
-        );
+            );
+        }
     }
 
     const sourceDimensions = validDimensions(activeAsset) || loadedDimensions[activeAsset.id] || {};
@@ -65,7 +81,7 @@ export function CreativeMediaResult({ assets, fallbackRatio, renderActions, size
                     data-rendered-width={layout?.width}
                     data-rendered-height={layout?.height}
                     style={layout?.container}
-                    className="relative col-start-1 row-start-1 max-w-full flex-none overflow-hidden rounded-xl border border-[#e4e7ec] bg-[#f8f9fb] shadow-[0_4px_18px_rgba(15,23,42,0.035)] dark:border-[#303640] dark:bg-[#15181c] dark:shadow-black/15"
+                    className={cn(animateIn && stackStyles.enterFade, "relative col-start-1 row-start-1 max-w-full flex-none overflow-hidden rounded-xl border border-[#e4e7ec] bg-[#f8f9fb] shadow-[0_4px_18px_rgba(15,23,42,0.035)] dark:border-[#303640] dark:bg-[#15181c] dark:shadow-black/15")}
                 >
                     <AgentMediaPreview
                         type={activeAsset.type}
@@ -126,26 +142,15 @@ function validDimensions(asset: Pick<CreativeAsset, "width" | "height">) {
     return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : undefined;
 }
 
-function parseCreativeRatio(value: string | undefined) {
-    const match = /^(\d+(?:\.\d+)?)\s*[:x×]\s*(\d+(?:\.\d+)?)$/i.exec(value || "");
-    return match ? Number(match[1]) / Number(match[2]) : undefined;
-}
-
-function ratioFromDimensions(asset: Pick<CreativeAsset, "width" | "height">) {
-    const dims = validDimensions(asset);
-    return dims ? dims.width / dims.height : 1;
-}
-
 function assetUrl(asset: CreativeAsset) {
     return asset.serverUrl || asset.remoteUrl || "";
 }
 
 
-export const CREATIVE_RESULT_ACTION_EVENT = "creative:result-action";
-export type CreativeResultAction = "edit" | "video";
+export { CREATIVE_RESULT_ACTION_EVENT, type CreativeResultAction } from "./creative-result-stack-model";
 
-function emitResultAction(action: CreativeResultAction, assetId: string) {
-    window.dispatchEvent(new CustomEvent(CREATIVE_RESULT_ACTION_EVENT, { detail: { action, assetId } }));
+function emitResultAction(action: "edit" | "video", assetId: string) {
+    emitCreativeResultAction(action, assetId);
 }
 
 function ResultHoverButton({ icon, label, onClick }: { icon: ReactNode; label: string; onClick: () => void }) {

@@ -234,6 +234,7 @@ src/app/styles/global-canvas-*.css    # controls / overrides / responsive 三个
   实测：Playwright 框选->工具栏->打组->Group 边框->排序->解组全流程通过；画布 361 用例全绿、tsc 全项目通过。
   **注意**：`CanvasSurface` 新增必填 prop `selectionActions`（类型 `CanvasSelectionActions`），以后新增 surface 使用点要传；`data-canvas-multi-selection-count` 现在挂在悬浮工具栏根节点上。
 - [11/30 12:30] OWNER-CANVAS（子代理，未提交）画布 P0「层级冲突 / 后台文案外露」：① 新增 `src/lib/canvas-layers.ts` 画布 z-index 层级表（悬停条 30 < 多选条 35 < 生成面板 40 < 拖拽把手 45 < 底栏/缩放/小地图 50 < Agent 60 < 顶栏 70 < 菜单 80 < Modal 1000 < portal 浮层 1200），CSS 同名变量与覆盖规则在 `global-canvas-overrides.css` 末尾「画布层级表」区块，`canvas-layers.test.ts` 校验两边一致；`toolbarScreenAnchor` / 悬停条加顶栏避让（80px）。② 新增 `src/lib/model-availability.ts` + `src/components/model-empty-state.tsx`（无人独占的共享层，纯加法）：服务端「后台尚未配置可用的默认X模型」改为抛 `ModelUnavailableError`（用户看「暂时没有可用的X模型，请稍后再试或联系管理员」，原文 console.warn）；**共管 `components/agent/agent-message-format.ts`** 把旧后台用语映射成用户语言、视频 JSON 协议报错改用户语言；`components/model-picker.tsx` 空态。**给其他方**：`canvas-node-prompt-panel.tsx:404`「该档位暂无模型，可在后台 → 逻辑模型挂载」（本轮被其他子代理占用未改）、SHELL 的 `components/layout/client-root-init.tsx:53` toast、PAGES 的 `drama/` 三处「请管理员先在后台设置默认音频模型」仍是后台用语，建议改用 `modelUnavailableMessage()` / `<ModelEmptyState/>`
+- [12/04 07:15] OWNER-PAGES 改无人独占共享层 `src/services/api/creative.ts`：`CreativeAgentRun` 新增可选字段 `timings?`（服务端已返回的阶段时间戳，毫秒），只加不改、向后兼容，供创作页生成中估算耗时；同批创作页结果改为类微信图堆折叠（`create/components/creative-result-stack*`）。旁注：§8 中 12/02「画布 Agent 能力补齐」记账写的「未提交」已于 `35d42fc` 提交并随 #21 合入 main。
 
 ## 9. 升级方案：物理隔离（撞车频繁时启用）
 

@@ -59,39 +59,8 @@ export function CreativeGenerationWaiting({ run, message }: { run?: CreativeAgen
     );
 }
 
-/** 纯生图/生视频的等待卡片：缓慢流动的光效卡片 + 「生成中，请稍候」（参照设计稿） */
-export function CreativeGenerationRunning({ run, fallbackPreferences }: { run?: CreativeAgentRun; fallbackPreferences?: CreativeGenerationPreferences }) {
-    const mode = creativeRunMode(run) || fallbackPreferences?.mode;
-    const skeleton = creativeWaitingSkeleton(run, mode, fallbackPreferences);
-    return (
-        <div data-testid="creative-generation-waiting" className="mb-3 w-full min-w-0">
-            {(() => {
-                const count = Math.max(1, Math.min(4, skeleton.count));
-                const label = <span className="absolute left-2.5 top-2 z-10 text-[12px] font-medium text-white/85">生成中，请稍候</span>;
-                if (count === 1) {
-                    return (
-                        <div className="flex">
-                            <div className="creative-gen-card relative overflow-hidden" style={{ aspectRatio: skeleton.ratio, width: skeleton.ratio >= 1 ? "min(440px,100%)" : "min(320px,100%)" }}>
-                                <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
-                                {label}
-                            </div>
-                        </div>
-                    );
-                }
-                return (
-                    <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${count}, minmax(0,1fr))` }}>
-                        {Array.from({ length: count }, (_, index) => (
-                            <div key={index} className="creative-gen-card relative overflow-hidden" style={{ aspectRatio: skeleton.ratio }}>
-                                <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
-                                {index === 0 ? label : null}
-                            </div>
-                        ))}
-                    </div>
-                );
-            })()}
-        </div>
-    );
-}
+/* 纯生图/生视频（gen 模式）的等待态已移到 creative-result-stack.tsx 的 CreativeGenerationRunning：
+ * 按比例的占位卡 / 占位卡片堆 + 阶段 + 计时 + 估算进度，完成一张替换一张。 */
 
 export function creativeGenerationWaitingCopy({ mode, runStatus, progressText, elapsedSeconds }: { mode?: "text" | "image" | "video" | "audio"; runStatus?: CreativeAgentRun["status"]; progressText: string; elapsedSeconds: number }) {    const progress = progressText.trim();
     if (runStatus === "paused" || /任务已暂停/.test(progress)) return "主人，任务已经替你暂停，进度好好保存着，想继续时叫我就好。";

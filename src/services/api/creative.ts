@@ -51,6 +51,8 @@ export type CreativeAgentRun = {
         error?: string;
     }>;
     cancellation?: { pendingCount: number };
+    /** 服务端已返回的阶段时间戳（毫秒），用于估算生成耗时；旧数据可能没有 */
+    timings?: { requestAcceptedAt?: number; planningStartedAt?: number; planningCompletedAt?: number; firstTaskSubmittedAt?: number; firstResultReadyAt?: number; allResultsReadyAt?: number; runCompletedAt?: number };
 };
 
 type ApiResponse<T> = { code: number; data: T; msg: string };

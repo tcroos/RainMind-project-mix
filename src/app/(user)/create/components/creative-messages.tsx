@@ -26,9 +26,11 @@ import { useUserStore } from "@/stores/use-user-store";
 import { creativeAssetLayout } from "./creative-asset-layout";
 import { creativeConversationEntries, isMediaCreativeRound, type CreativeConversationEntry } from "./creative-conversation-rounds";
 import { OPEN_MODEL_PICKER_EVENT } from "./creative-generation-controls";
-import { CreativeGenerationRunning, CreativeGenerationWaiting } from "./creative-generation-waiting";
+import { CreativeGenerationWaiting } from "./creative-generation-waiting";
 import { CreativeMediaResult } from "./creative-media-result";
 import { formatCreativeMessageTime } from "./creative-result-presentation";
+import { CreativeGenerationRunning } from "./creative-result-stack";
+import { expectedCreativeGenerationSeconds, readRememberedCreativeDurations, rememberCreativeDurations } from "./creative-result-stack-model";
 import { creativeRunDuration, creativeRunMode, creativeRunPresentation } from "./creative-run-presentation";
 import { CreativeVideoResult } from "./creative-video-result";
 
@@ -98,6 +100,13 @@ export function CreativeMessages({
     const assetById = useMemo(() => new Map(assets.map((asset) => [asset.id, asset])), [assets]);
     const modelNames = useMemo(() => new Map(models.map((model) => [model.id, model.name])), [models]);
     const entries = useMemo(() => creativeConversationEntries(messages, runDetails), [messages, runDetails]);
+    /* 生成中的估算进度：用本会话已完成 run 的耗时 + 本机记住的同模型耗时 */
+    const historyRuns = useMemo(() => Object.values(runDetails), [runDetails]);
+    const [rememberedDurations, setRememberedDurations] = useState<Record<string, number[]>>({});
+    useEffect(() => {
+        rememberCreativeDurations(historyRuns);
+        setRememberedDurations(readRememberedCreativeDurations());
+    }, [historyRuns]);
     const failedRoundsByAssistantId = useMemo(() => {
         const map = new Map<string, Extract<CreativeConversationEntry, { type: "round" }>>();
         for (const entry of entries) {
@@ -149,6 +158,8 @@ export function CreativeMessages({
                             referencedAssets={referencedAssets}
                             outputAssets={outputAssets}
                             run={mediaRound.run}
+                            historyRuns={historyRuns}
+                            rememberedDurations={rememberedDurations}
                             presentation={presentation}
                             modelNames={modelNames}
                             projectLinks={projectLinks}
@@ -237,6 +248,8 @@ function CreativeMediaRound({
     referencedAssets,
     outputAssets,
     run,
+    historyRuns,
+    rememberedDurations,
     presentation,
     modelNames,
     projectLinks,
@@ -257,6 +270,8 @@ function CreativeMediaRound({
     referencedAssets: CreativeAsset[];
     outputAssets: CreativeAsset[];
     run?: CreativeAgentRun;
+    historyRuns: CreativeAgentRun[];
+    rememberedDurations: Record<string, number[]>;
     presentation: "agent" | "gen";
     modelNames: ReadonlyMap<string, string>;
     projectLinks: Record<string, MaterializedCreativeProject>;
@@ -288,8 +303,24 @@ function CreativeMediaRound({
     const fallbackPreferences = pendingPreferences && typeof pendingPreferences === "object" ? (pendingPreferences as CreativeGenerationPreferences) : undefined;
     const taskTitle = run?.tasks.find((task) => task.type === mode)?.title.trim();
     const resultTitle = taskTitle?.startsWith("生成") ? `已为你${taskTitle}` : mode === "video" ? "已为你生成视频" : mode === "audio" ? "已为你生成音频" : "已为你生成图片";
+    /* 多张结果的折叠/展开由本轮托管：生成中展开过，完成后保持展开 */
+    const [stackExpanded, setStackExpanded] = useState(false);
+    /* 刚从「生成中」变成「完成」的单张结果淡入（历史消息不做动画） */
+    const [previousStatus, setPreviousStatus] = useState(assistantMessage.status);
+    const [animateResultIn, setAnimateResultIn] = useState(false);
+    if (previousStatus !== assistantMessage.status) {
+        setPreviousStatus(assistantMessage.status);
+        if (previousStatus === "running" && assistantMessage.status === "completed") setAnimateResultIn(true);
+    }
+    const runningMode = mode || fallbackPreferences?.mode;
+    const isGenRunning = presentation === "gen" && assistantMessage.status === "running";
+    const expected = useMemo(
+        () => (isGenRunning ? expectedCreativeGenerationSeconds({ run, mode: runningMode, history: historyRuns, remembered: rememberedDurations }) : { seconds: 45, source: "default" as const }),
+        [historyRuns, isGenRunning, rememberedDurations, run, runningMode],
+    );
+    const imageRatio = run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size;
     const renderRoundActions = (activeAsset: CreativeAsset) => {
-        if (presentation === "gen") return <CreativeGenRoundActions run={run} userMessage={userMessage} assistantMessage={assistantMessage} />;
+        if (presentation === "gen") return <CreativeGenRoundActions run={run} userMessage={userMessage} assistantMessage={assistantMessage} downloads={agentAssetDownloads(mediaOutputs.filter((asset) => asset.status === "ready"))} />;
         return activeAsset.status === "ready" ? <CreativeRoundActions outputAssets={outputAssets} activeAsset={activeAsset} run={run} selectedAssetIds={selectedAssetIds} onToggleAsset={onToggleAsset} /> : null;
     };
 
@@ -347,7 +378,20 @@ function CreativeMediaRound({
                             {isFailedMediaRound ? (
                                 <CreativeGenerationFailure message={failedTasks.length === 1 ? failedTasks[0]?.error || displayContent : displayContent} onRetry={() => onRetryMessage(assistantMessage, run)} />
                             ) : assistantMessage.status === "running" ? (
-                                presentation === "gen" ? <CreativeGenerationRunning run={run} fallbackPreferences={fallbackPreferences} /> : <CreativeGenerationWaiting run={run} message={assistantMessage} />
+                                presentation === "gen" ? (
+                                    <CreativeGenerationRunning
+                                        run={run}
+                                        message={assistantMessage}
+                                        fallbackPreferences={fallbackPreferences}
+                                        outputAssets={mediaOutputs}
+                                        expanded={stackExpanded}
+                                        onExpandedChange={setStackExpanded}
+                                        expectedSeconds={expected.seconds}
+                                        estimateSource={expected.source}
+                                    />
+                                ) : (
+                                    <CreativeGenerationWaiting run={run} message={assistantMessage} />
+                                )
                             ) : showAssistantText ? (
                                 <div
                                     className={cn(
@@ -382,12 +426,21 @@ function CreativeMediaRound({
                                     />
                                     {otherMediaOutputs.length ? (
                                         <div className="mt-3">
-                                            <CreativeMediaResult assets={otherMediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} size={presentation === "gen" ? "large" : undefined} />
+                                            <CreativeMediaResult assets={otherMediaOutputs} fallbackRatio={imageRatio} size={presentation === "gen" ? "large" : undefined} run={run} expanded={stackExpanded} onExpandedChange={setStackExpanded} />
                                         </div>
                                     ) : null}
                                 </>
-                            ) : mediaOutputs.length ? (
-                                <CreativeMediaResult assets={mediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} renderActions={renderRoundActions} size={presentation === "gen" ? "large" : undefined} />
+                            ) : mediaOutputs.length && !(isGenRunning && runningMode !== "video") ? (
+                                <CreativeMediaResult
+                                    assets={outputAssets}
+                                    fallbackRatio={imageRatio}
+                                    renderActions={renderRoundActions}
+                                    size={presentation === "gen" ? "large" : undefined}
+                                    run={run}
+                                    expanded={stackExpanded}
+                                    onExpandedChange={setStackExpanded}
+                                    animateIn={animateResultIn}
+                                />
                             ) : assistantMessage.status === "completed" && textOutputs.length ? (
                                 <CreativeRoundActions outputAssets={outputAssets} run={run} selectedAssetIds={selectedAssetIds} onToggleAsset={onToggleAsset} />
                             ) : null}
@@ -540,7 +593,7 @@ export function creativeReferenceAction(activeAsset: CreativeAsset | undefined, 
     return { assetId: activeAsset.id, referenced: selectedAssetIds.includes(activeAsset.id) };
 }
 
-function CreativeGenRoundActions({ run, userMessage, assistantMessage }: { run?: CreativeAgentRun; userMessage: CreativeMessage; assistantMessage: CreativeMessage }) {
+function CreativeGenRoundActions({ run, userMessage, assistantMessage, downloads = [] }: { run?: CreativeAgentRun; userMessage: CreativeMessage; assistantMessage: CreativeMessage; downloads?: AgentMediaDownload[] }) {
     const text = userMessage.content;
     const mode = creativeRunMode(run);
     const preferences = run?.generationPreferences;
@@ -550,6 +603,7 @@ function CreativeGenRoundActions({ run, userMessage, assistantMessage }: { run?:
     const actionClass =
         "inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--surface-inset)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-soft)] hover:text-[var(--ink-1)] disabled:cursor-not-allowed disabled:opacity-50";
     const menuItems = [
+        ...(downloads.length ? [{ key: "download-all", label: downloads.length > 1 ? `下载全部（${downloads.length}）` : "下载", icon: <Download className="size-4" /> }] : []),
         ...(run ? [{ key: "delete", label: "删除本批次", icon: <Trash2 className="size-4" /> }] : []),
         { key: "feedback", label: "反馈生成问题", icon: <MessageSquareWarning className="size-4" /> },
     ];
@@ -583,6 +637,7 @@ function CreativeGenRoundActions({ run, userMessage, assistantMessage }: { run?:
                 menu={{
                     items: menuItems,
                     onClick: ({ key }) => {
+                        if (key === "download-all") downloadAgentMedia(downloads);
                         if (key === "delete" && run) {
                             window.dispatchEvent(new CustomEvent(CREATIVE_DELETE_ROUND_EVENT, { detail: { runId: run.id, conversationId: userMessage.conversationId, messageIds } }));
                         }
