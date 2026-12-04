@@ -184,7 +184,7 @@ describe("create Agent home layout", () => {
         expect(featureRow).toContain('data-testid="create-feature-row"');
         expect(featureRow).toContain("特色功能");
         expect(featureRow).toContain('data-testid="create-feature-start"');
-        expect(featureRow).toContain("新建空白画布");
+        expect(featureRow).toContain("新建画布创作");
         expect(featureRow).toContain("去创作");
         expect(featureRow).toContain("aspect-video");
         expect(previewModal).toContain('aria-label="引用提示词到 Agent"');
