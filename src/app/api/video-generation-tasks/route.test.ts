@@ -221,6 +221,34 @@ describe("video generation candidate failover", () => {
         expect(mocks.fetchInternalApi).not.toHaveBeenCalled();
     });
 
+    it("accepts an Agent batch quote when the executor submits with transport fields in its config", async () => {
+        // Agent quotes {model,size,videoSeconds,vquality} via quoteItems, then dispatches with the system proxy transport
+        // (apiSource/baseUrl/apiKey/apiFormat) added to config. Those fields neither change output nor price.
+        mocks.fetchInternalApi.mockResolvedValue(json({ id: "upstream", status: "queued" }));
+        const generation = { model: "video", size: "16:9", videoSeconds: "5", vquality: "720" };
+        const quoteResponse = await POST(new Request("http://localhost/api/video-generation-tasks", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ quoteOnly: true, quoteItems: [{ targetId: "run:vid-1:1:1", config: generation, references: [] }] }),
+        }));
+        const { quotes } = await quoteResponse.json();
+        const transport = { apiSource: "system", baseUrl: "/api/ai/system/channel", apiKey: "", apiFormat: "openai" };
+        const submit = (config: Record<string, unknown>) =>
+            POST(new Request("http://localhost/api/video-generation-tasks", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ config, prompt: "clip", references: [], expectedQuote: quotes[0].quote, context: { clientRequestId: "run:vid-1:1:1" } }),
+            }));
+
+        const changed = await submit({ ...transport, ...generation, size: "9:16" });
+        expect(changed.status).toBe(409);
+        expect(mocks.createVideoTask).not.toHaveBeenCalled();
+
+        const response = await submit({ ...transport, ...generation });
+        expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
+        expect(mocks.createVideoTask).toHaveBeenCalledOnce();
+    });
+
     it("keeps output seconds separate from signed billed seconds and saves its snapshot", async () => {
         const configured = structuredClone(settings) as unknown as import("@/lib/auth/store").AuthSettings;
         configured.logicalModels[0].bindings.forEach((binding) => { binding.capabilityProfile = { videoBilling: { mode: "duration", baseSeconds: 1, referenceVideoSeconds: true } }; });
@@ -700,6 +728,44 @@ describe("video generation candidate failover", () => {
         expect(textHeaders.get("x-vozeb-pro-upstream-model")).toBe("video-one");
         expect(textHeaders.get("x-vozeb-pro-points-idempotency-key")).toBe("video-request:video-text");
         expect(imageHeaders.get("x-vozeb-pro-points-idempotency-key")).toBe("video-request:video-image");
+    });
+
+    it("fails cleanly (not needs_review) when the reference image cannot be read before submission", async () => {
+        mocks.getAuthSettings.mockResolvedValue({
+            ...settings,
+            systemChannels: [{ ...channels[0], advancedConfig: { protocol: "openai", modelConfigs: { "video-one": { capability: "video", protocol: "openai", createPath: "/videos", imageToVideoPath: "/videos", queryPath: "/videos/:task_id", requestTemplate: "multipart/form-data: model、prompt、seconds、size、input_reference", resultField: "/videos/:task_id/content", statusField: "status", supportsReferenceImage: true } } } }],
+            logicalModels: [{ ...settings.logicalModels[0], bindings: [settings.logicalModels[0].bindings[0]] }],
+        });
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => (String(url).includes("missing-reference") ? new Response("not found", { status: 404 }) : json({ id: "never", status: "queued" })));
+
+        const response = await POST(request({ model: "video", videoSeconds: "5", size: "16:9" }, [{ type: "image", url: "/uploads/missing-reference.png" }]));
+        const payload = await response.json();
+
+        expect(response.status).toBe(502);
+        expect(payload.canRetry).toBe(true);
+        expect(mocks.fetchInternalApi.mock.calls.some(([url]) => String(url).includes("/videos"))).toBe(false);
+        expect(mocks.scheduleGenerationTask.mock.calls.some(([, , patch]) => patch.executionPhase === "needs_review")).toBe(false);
+        expect(mocks.scheduleGenerationTask).toHaveBeenLastCalledWith("video", "local-task", expect.objectContaining({ executionPhase: "completed", lastUpstreamStatus: "create_failed" }));
+        expect(mocks.transitionVideoTask).toHaveBeenCalledWith(expect.objectContaining({ id: "local-task" }), expect.objectContaining({ status: "error", retryable: true }));
+    });
+
+    it("treats a system-proxy rejection made before forwarding as not submitted and tries the next binding", async () => {
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => (url.includes("/api/ai/system/one/") ? json({ error: "任务租约已失效" }, 409) : json({ id: "upstream-two", status: "queued" })));
+
+        const response = await POST(request());
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).task).toMatchObject({ upstreamId: "upstream-two" });
+        expect(mocks.scheduleGenerationTask.mock.calls.some(([, , patch]) => patch.executionPhase === "needs_review")).toBe(false);
+    });
+
+    it("keeps a forwarded non-safe upstream rejection in review", async () => {
+        mocks.fetchInternalApi.mockResolvedValue(new Response(JSON.stringify({ error: "conflict" }), { status: 409, headers: { "content-type": "application/json", "x-vozeb-pro-upstream-url": "https://provider.example/videos" } }));
+
+        const response = await POST(request());
+
+        expect(response.status).toBe(202);
+        expect(mocks.scheduleGenerationTask).toHaveBeenLastCalledWith("video", "local-task", expect.objectContaining({ executionPhase: "needs_review", lastUpstreamStatus: "submission_outcome_unknown" }));
     });
 
     it("builds an OpenAI video multipart request and uses its image-to-video path", async () => {

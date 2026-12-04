@@ -29,6 +29,10 @@ import { generationParameterMultiplier } from "@/constant/credits";
 import { logicalVideoBillingRule } from "@/lib/video-billing";
 import { verifiedVideoBillingSnapshot } from "@/lib/server/system-ai-billing";
 import { currentGenerationTaskFence, runWithGenerationTaskFence, validateGenerationTaskFenceRequest, verifyGenerationTaskFenceHeader } from "@/lib/server/generation-task-fence";
+import { recordGenerationTaskInFlightCharge } from "@/lib/server/generation-task-store";
+
+// Synchronous generation requests made by the worker under a task fence (see generation-task-recovery-service).
+const IN_FLIGHT_CHARGE_TASK_TYPES = new Set<string>(["image", "text", "audio"]);
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -260,6 +264,13 @@ async function proxySystemRequestCore(request: Request, context: RouteContext) {
             if (isQuotaExceededError(error)) return NextResponse.json({ error: error.message }, { status: error.status });
             if (isAuthInputError(error)) return NextResponse.json({ error: error.message }, { status: error.status });
             throw error;
+        }
+        const taskFence = currentGenerationTaskFence();
+        if (pointsResult?.recordId && taskFence?.taskId && taskFence.type && IN_FLIGHT_CHARGE_TASK_TYPES.has(taskFence.type)) {
+            // Lets a user cancellation that lands while this request is in flight find and refund the charge.
+            await recordGenerationTaskInFlightCharge(taskFence.type, taskFence.taskId, userId, { pointsRecordId: pointsResult.recordId, pointsCost: pointsResult.cost }).catch((error) =>
+                console.warn("System API proxy could not record the in-flight charge", { taskId: taskFence.taskId, error: error instanceof Error ? error.message : String(error) }),
+            );
         }
     }
     // A transport abort does not prove the provider rejected this submission.

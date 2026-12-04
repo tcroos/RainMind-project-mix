@@ -201,6 +201,10 @@ export type CanvasNodeMetadata = {
     batchUsesReferenceImages?: boolean;
     /* 手动打组：同一 groupId 的节点作为一个整体被选中和拖动（区别于批量生成产生的 batchChildIds） */
     groupId?: string;
+    /* 组的显示名（用户双击组标题改的名）：写在每个成员上，组解散时一起清掉；缺省显示「组 N」 */
+    groupName?: string;
+    /* 用户手动改过节点名：重新生成时保留 title，不再用提示词覆盖 */
+    titleCustom?: boolean;
     primaryImageId?: string;
     imageBatchExpanded?: boolean;
     storageKey?: string;

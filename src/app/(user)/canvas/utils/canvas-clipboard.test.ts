@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canvasClipboardMarkerText, canvasFileKind, clipboardFiles, readCanvasClipboardToken, resolveCanvasPasteSource } from "./canvas-clipboard";
+import { CANVAS_SUPPORTED_FILE_HINT, canvasClipboardMarkerText, canvasFileKind, canvasUnsupportedFilesMessage, clipboardFiles, readCanvasClipboardToken, resolveCanvasPasteSource } from "./canvas-clipboard";
 
 describe("canvas clipboard marker", () => {
     it("round-trips the token through the text marker", () => {
@@ -28,8 +28,8 @@ describe("resolveCanvasPasteSource", () => {
         expect(resolveCanvasPasteSource({ fileCount: 0, clipboardToken: null, text: "", internalToken: null })).toBe("none");
     });
 
-    it("ignores a marker from another tab when nothing was copied here", () => {
-        expect(resolveCanvasPasteSource({ fileCount: 0, clipboardToken: "other", text: "[marker]", internalToken: null })).toBe("none");
+    it("flags nodes copied in another canvas/tab so the paste can explain why it fails", () => {
+        expect(resolveCanvasPasteSource({ fileCount: 0, clipboardToken: "other", text: "[marker]", internalToken: null })).toBe("foreign-nodes");
     });
 });
 
@@ -44,3 +44,27 @@ describe("clipboard files", () => {
         expect(canvasFileKind({ type: "application/pdf", name: "a.pdf" })).toBeNull();
     });
 });
+
+describe("canvasUnsupportedFilesMessage", () => {
+    it("说清哪个文件、为什么、支持哪些格式", () => {
+        const text = canvasUnsupportedFilesMessage([{ name: "notes.txt", type: "text/plain" }]);
+        expect(text).toContain("notes.txt");
+        expect(text).toContain("画布暂不支持这种文件");
+        expect(text).toContain(CANVAS_SUPPORTED_FILE_HINT);
+    });
+
+    it("混拖时说明跳过了哪些", () => {
+        expect(canvasUnsupportedFilesMessage([{ name: "a.pdf", type: "application/pdf" }], { partial: true })).toMatch(/^已跳过不支持的文件：a\.pdf。/);
+    });
+
+    it("HEIC 给出转换建议，文件多时只列前三个", () => {
+        expect(canvasUnsupportedFilesMessage([{ name: "IMG_1.HEIC", type: "" }])).toContain("HEIC 照片请先转成 JPG 或 PNG");
+        const many = ["1.txt", "2.txt", "3.txt", "4.txt"].map((name) => ({ name, type: "text/plain" }));
+        expect(canvasUnsupportedFilesMessage(many)).toContain("1.txt、2.txt、3.txt 等 4 个文件");
+    });
+
+    it("没有不支持的文件时不提示", () => {
+        expect(canvasUnsupportedFilesMessage([])).toBeNull();
+    });
+});
+

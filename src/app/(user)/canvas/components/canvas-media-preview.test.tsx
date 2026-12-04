@@ -39,7 +39,8 @@ describe("canvas media preview", () => {
                 } as NodeContentRendererProps)}
             />,
         );
-        expect(markup).toContain('alt="" aria-label="画布图片"');
+        expect(markup).toContain('alt=""');
+        expect(markup).not.toContain('aria-label="画布图片"');
         expect(markup).not.toContain('alt="提示词不应显示"');
     });
 });

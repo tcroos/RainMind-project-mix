@@ -14,19 +14,15 @@ VOZEB PRO 主应用：Next.js 16 App Router + React 19 + antd 6 + Tailwind 4 + z
 
 ## 2. 仓库与分支 —— 接手第一坑，务必看懂
 
-远端：`https://github.com/tcroos/RainMind-project.git`（public，2026-12-01 现状）
+远端：`https://github.com/tcroos/RainMind-project.git`（public）
 
-> 仓库几经改名：`RainMind_old` → `RainMind_new` → `RainMind-project`，三者指向同一 repo（main SHA 一致）。**一律用上面的 `RainMind-project` 地址**，旧地址会收到迁移提示。
+> 仓库改过两次名：`RainMind_old` → `RainMind_new` → `RainMind-project`。旧地址仍会 301 跳转，但 clone 时会收到迁移提示，容易让人误以为克隆错了仓库。一律用上面这个地址。
 
-| 分支 | 远端指向 | 说明 |
-| --- | --- | --- |
-| `main` | `7bb810c` | **默认分支 = 最新代码**，含协作者两条已合并 PR（首页/创作/钱包/Skill 广场 + 画布 P0 修复）；clone 用这条 |
-| `feat/3034-assets-redesign-1795521040` | `7bb810c` | 改造期工作分支，12/01 已快进到与 main 一致 |
-| `feat/3034-frontend-local-dev` | `a244bf1` | 改造前快照，只读参考 |
-| `fix/1130-canvas-p0-style` | `4c47288` | 画布 P0 修复分支，已并入 main |
-| `release/ops052-b460525` | `ecd7faa` | 协作者发布分支，**尚未并入 main**，动它之前先确认 |
+- 默认分支 `main`，受 ruleset `main protection` 保护（细则见 `AGENTS.md` §10.8）
+- **不要写死 commit sha 做判断**：当前状态一律用 `git log origin/main -1` / `git branch -r` 查
+- 长期分支只有 `main`；`feat/*`、`fix/*`、`ci/*`、`release/*` 都是临时分支，合入即删，不要依赖它们的 sha
 
-⚠️ **本地 `main` 分支 ≠ 远端 `main`**：本地 main 还停在旧基线 `65b62bb`，远端 main 已到 `7bb810c`。**不要在本地 main 上开发，也不要 `git push --all`**（会把旧 main 覆盖远端）。开工前先 `git status --short` + `git branch -vv` 看清自己在哪。
+⚠️ **不要在本地 `main` 上开发**：所有改动走分支 + PR。直接 `git push origin main` 会被 ruleset 拦下（报 `GH006: Protected branch update failed`），加 `--force` 一样被拦。开工前先 `git status --short` + `git branch -vv` 确认自己在哪条分支。
 
 `VERSION.md` 里写的 tag / remote（`tcroos/rainmind-vozeb`）是上游信息，**与本仓库不一致**，判断版本一律以 `git log` 为准。
 
@@ -108,3 +104,12 @@ pnpm build               # 生产构建
 pnpm worker:generation   # 生成任务 worker（dev server 会自动拉起）
 pnpm backup:disaster     # 灾难备份
 ```
+
+## 9. 质量门与分支保护（2026-12-02 加入）
+
+- `.github/workflows/ci.yml`：每个 PR 跑 `typecheck` / `lint` / `vitest`。纯文档改动**不会跳过检查本身**，只跳过重活（`安装依赖`、`运行单测` 显示 skipped，job 结论仍是 success）——这样把三个检查设为必过后，文档 PR 不会永久 pending。
+- `.github/workflows/main-guard.yml`：push 到 main 时拦截非快进强推；从 PR 合并进来的推送只告警、不失败。
+- 单测在 CI 里统一 `VOZEB_PRO_DATABASE_PROVIDER=file`，不需要 PostgreSQL；本地跑全量单测也建议带上这个环境变量。
+- 6 个部署契约用例（compose / nginx / render / release-check / release-workflow-contract / site-brand-assets）断言的是**仓库父目录**里的部署产物。本仓库是从更大的单仓里拍平出来的，父目录不存在，已在 CI 中排除；重建父目录结构前，别把它们当成回归指标。
+- 本地 `main` 已对齐远端（`676c99d`），不再是旧基线 `65b62bb`。
+- 自动化侧的协作规则见 `AGENTS.md` §10（标签即授权范围、禁止 `reset --hard` / `rebase`、每个 PR 必须记账）。

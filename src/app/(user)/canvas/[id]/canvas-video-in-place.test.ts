@@ -45,6 +45,8 @@ function fixture() {
             nodesRef.current = update(nodesRef.current);
         },
         setConnections: vi.fn(),
+        /* 第六批 C4：新结果节点触发视口跟随 */
+        requestFollowNodes: vi.fn(),
         message: { error: vi.fn(), info: vi.fn(), warning: vi.fn() },
     };
     return { state, nodesRef, connectionsRef };
@@ -180,6 +182,8 @@ describe("BUG-027 video completion display size", () => {
         expect(nodesRef.current.find(node => node.id === "copy")?.metadata?.status).toBe("loading");
         expect(state.message.warning).not.toHaveBeenCalled();
         expect(complete.mock.calls[0][0]).not.toBe("copy");
+        /* 新建的下游视频节点触发视口跟随（第六批 C4） */
+        expect(state.requestFollowNodes).toHaveBeenCalledWith([complete.mock.calls[0][0]]);
     });
 
     it("rejects a delayed old completion before it mutates a newer task registry", async () => {

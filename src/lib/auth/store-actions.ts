@@ -727,7 +727,7 @@ export async function consumeUserPoints(userId: string, model: string, amount = 
     };
 }
 
-export async function refundUserPoints(userId: string, model: string, amount: number, usageKind: PointUsageKind = "api", units = 0, idempotencyKey?: string, sourceRecordId?: string, submissionRejection?: import("@/lib/server/points-wallet-service").SubmissionRejection) {
+export async function refundUserPoints(userId: string, model: string, amount: number, usageKind: PointUsageKind = "api", units = 0, idempotencyKey?: string, sourceRecordId?: string, submissionRejection?: import("@/lib/server/points-wallet-service").SubmissionRejection, options?: { detachedFromTask?: boolean }) {
     const refund = normalizePointAmount(amount, 0);
     const sourceId = sourceRecordId?.trim();
     if (isPostgresDatabaseEnabled()) {
@@ -740,6 +740,7 @@ export async function refundUserPoints(userId: string, model: string, amount: nu
         if (!sourceId) throw new AuthInputError("退款缺少原消费流水");
         const result = await refundPoints({
             submissionRejection,
+            ...(options?.detachedFromTask ? { detachedFromTask: true } : {}),
             userId,
             sourceRecordId: sourceId,
             idempotencyKey: idempotencyKey?.trim() || `points-refund:${sourceId}`,
@@ -760,6 +761,7 @@ export async function refundUserPoints(userId: string, model: string, amount: nu
     if (!sourceId) throw new AuthInputError("退款缺少原消费流水");
     const result = await refundPoints({
         submissionRejection,
+        ...(options?.detachedFromTask ? { detachedFromTask: true } : {}),
         userId,
         sourceRecordId: sourceId,
         idempotencyKey: idempotencyKey?.trim() || `points-refund:${sourceId}`,

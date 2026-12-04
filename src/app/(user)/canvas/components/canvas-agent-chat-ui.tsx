@@ -49,6 +49,8 @@ export type CanvasAgentChatMessage = {
     attachments?: CanvasAgentChatAttachment[];
 };
 
+export type CanvasAgentResultMedia = { url: string; type: "image" | "video"; title?: string };
+
 export function AgentChatMessage({
     item,
     theme,
@@ -58,6 +60,7 @@ export function AgentChatMessage({
     onLocateNode,
     onRetryTask,
     onEditMessage,
+    resolveResultMedia,
 }: {
     item: CanvasAgentChatMessage;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
@@ -67,6 +70,8 @@ export function AgentChatMessage({
     onLocateNode?: (nodeId: string) => void;
     onRetryTask?: (runId: string, taskId?: string) => void;
     onEditMessage?: (text: string) => void;
+    /** 结果节点的预览（图片/视频地址）；有预览的结果显示缩略图，点击定位到画布节点 */
+    resolveResultMedia?: (nodeId: string) => CanvasAgentResultMedia | undefined;
 }) {
     const isUser = item.role === "user";
     const isSystem = item.role === "system";
@@ -106,7 +111,13 @@ export function AgentChatMessage({
             </div>
         );
     }
-    const resultNodeIds = objectField(item.detail, "taskType") === "text" ? [] : objectStringArray(item.detail, "nodeIds");
+    const allResultNodeIds = objectField(item.detail, "taskType") === "text" ? [] : objectStringArray(item.detail, "nodeIds");
+    const resultThumbs = allResultNodeIds.flatMap((nodeId) => {
+        const media = resolveResultMedia?.(nodeId);
+        return media ? [{ nodeId, ...media }] : [];
+    });
+    /* 有缩略图的结果放到正文下方一排；还没有预览（生成中/文本）的仍用定位按钮 */
+    const resultNodeIds = allResultNodeIds.filter((nodeId) => !resultThumbs.some((thumb) => thumb.nodeId === nodeId));
     return (
         <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
             <div className="min-w-0 max-w-[92%] text-left text-[14.5px] leading-6" style={{ color }}>
@@ -127,6 +138,31 @@ export function AgentChatMessage({
                         </div>
                     ) : null}
                 </div>
+                {resultThumbs.length ? (
+                    <div className="mt-2 flex flex-wrap gap-1.5" data-agent-result-thumbs>
+                        {resultThumbs.map((thumb, index) => {
+                            const label = resultThumbs.length > 1 ? `定位结果 ${index + 1}：${thumb.title || "生成结果"}` : `定位到画布结果：${thumb.title || "生成结果"}`;
+                            return (
+                                <Tooltip key={thumb.nodeId} title="在画布中定位" placement="top" mouseEnterDelay={0.2}>
+                                    <button
+                                        type="button"
+                                        data-agent-result-thumb={thumb.nodeId}
+                                        className="relative size-14 overflow-hidden rounded-md border transition hover:opacity-85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+                                        style={{ borderColor: theme.node.stroke }}
+                                        onClick={() => onLocateNode?.(thumb.nodeId)}
+                                        aria-label={label}
+                                    >
+                                        {thumb.type === "video" ? (
+                                            <video src={thumb.url} muted playsInline preload="metadata" className="size-full object-cover" aria-hidden="true" />
+                                        ) : (
+                                            <img src={imagePreviewUrl(thumb.url, 256)} alt="" className="size-full object-cover" loading="lazy" draggable={false} />
+                                        )}
+                                    </button>
+                                </Tooltip>
+                            );
+                        })}
+                    </div>
+                ) : null}
                 {modelUnavailable ? (
                     user?.role === "admin" ? (
                         <a href={MODEL_ADMIN_HREF} target="_blank" rel="noreferrer" data-testid="canvas-agent-model-admin-link" className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium hover:underline" style={{ color: "var(--brand-600, #ea580c)" }}>

@@ -646,12 +646,13 @@ export function readFunctionCallResult(argumentsText: string, headers: Headers, 
 }
 
 export async function refundFunctionCall(userId: string, model: string, call: AgentFunctionCallResult) {
-    if (hasSystemAiCharge(call)) await refundUserPoints(userId, model, call.pointsCost, "text", 1, undefined, call.pointsRecordId);
+    // Planning/review calls are billed to the Agent run itself, never to a generation task's billing record.
+    if (hasSystemAiCharge(call)) await refundUserPoints(userId, model, call.pointsCost, "text", 1, undefined, call.pointsRecordId, undefined, { detachedFromTask: true });
 }
 
 export async function refundTextResponse(userId: string, model: string, headers: Headers) {
     const billing = readSystemAiBilling(headers);
-    if (hasSystemAiCharge(billing)) await refundUserPoints(userId, model, billing.pointsCost, "text", 1, undefined, billing.pointsRecordId);
+    if (hasSystemAiCharge(billing)) await refundUserPoints(userId, model, billing.pointsCost, "text", 1, undefined, billing.pointsRecordId, undefined, { detachedFromTask: true });
 }
 
 export async function runTaskWithRetry(runId: string, task: AgentRunTask, origin: string, cookie: string, executionId: string, settings?: Awaited<ReturnType<typeof getAuthSettings>>) {

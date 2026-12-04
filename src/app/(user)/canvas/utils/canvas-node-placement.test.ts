@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { CANVAS_FIT_PADDING, findFreePlacement, fitViewportToRects, rectsOverlap, revealRectViewport, type CanvasRect } from "./canvas-node-placement";
+import { CANVAS_MIN_ZOOM } from "./canvas-zoom";
 
 const size = { width: 1440, height: 900 };
 
@@ -87,6 +88,6 @@ describe("fitViewportToRects", () => {
     });
 
     it("clamps to the minimum zoom", () => {
-        expect(fitViewportToRects([{ x: 0, y: 0, width: 100_000, height: 10 }], size).k).toBe(0.3);
+        expect(fitViewportToRects([{ x: 0, y: 0, width: 100_000, height: 10 }], size).k).toBe(CANVAS_MIN_ZOOM);
     });
 });

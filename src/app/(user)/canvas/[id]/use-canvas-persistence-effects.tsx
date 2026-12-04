@@ -15,10 +15,12 @@ import { NODE_STATUS_ERROR, NODE_STATUS_LOADING } from "./canvas-page-elements";
 import { buildGenerationConfig, isGenerationCanceled, normalizeCanvasConfigNodeLayout, prepareAssistantImages, prepareCanvasImages } from "./canvas-page-utils";
 import { pauseCanvasGenerationReview } from "./canvas-generation-review";
 
-import { canvasDraftHasChanges, clearCanvasProjectDraft, readCanvasProjectDraft, readCanvasViewport, useCanvasStore, writeCanvasViewport } from "../stores/use-canvas-store";
+import { canvasDraftConflictCount, canvasDraftHasChanges, canvasDraftRestorePromptText, clearCanvasProjectDraft, readCanvasProjectDraft, readCanvasViewport, useCanvasStore, writeCanvasViewport } from "../stores/use-canvas-store";
 
 import type { CanvasPageState } from "./use-canvas-page-state";
 import type { CanvasTaskRuntime } from "./use-canvas-task-runtime";
+import { commitCanvasHistory } from "../utils/canvas-history-rebase";
+import { describeCanvasError } from "../utils/canvas-user-error";
 
 export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPageState; tasks: CanvasTaskRuntime }) {
     const skipInitialProjectSyncRef = useRef(false);
@@ -75,7 +77,6 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
         setSelectedNodeIds,
         selectedConnectionId,
         setSelectedConnectionId,
-        hoveredNodeId,
         setHoveredNodeId,
         pendingConnectionCreate,
         setPendingConnectionCreate,
@@ -190,12 +191,9 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
         }
         draftPromptOpenRef.current = true;
         const savedAt = new Date(draft.savedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-        const serverMovedOn = draft.baseUpdatedAt !== project.updatedAt;
         modal.confirm({
             title: "发现未保存到服务器的改动",
-            content: serverMovedOn
-                ? `${savedAt} 的一些改动没能保存到服务器，之后这个画布在别处也有更新。恢复会用这份本地改动覆盖当前内容。`
-                : `${savedAt} 的一些改动没能保存到服务器，已在本机保留了一份。要恢复这些改动吗？`,
+            content: canvasDraftRestorePromptText(savedAt, canvasDraftConflictCount(draft, project)),
             okText: "恢复改动",
             cancelText: "丢弃",
             closable: false,
@@ -300,7 +298,7 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                         deferReviewedTask(node.id, errorDetails);
                         return;
                     }
-                    message.error(errorDetails);
+                    message.error({ key: `canvas-generation-failed-${node.id}`, content: describeCanvasError(errorDetails).message });
                      if (canvasTaskCommitGuard(identity)) setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, imageTask: undefined } } : item)));
                 })
                 .finally(() => {
@@ -330,7 +328,8 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
              const identity = captureCanvasTaskIdentity(node.id, node.id, node.metadata?.videoTask?.id);
              const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), node.metadata?.videoTask?.id, identity);
             const generationConfig = buildGenerationConfig(effectiveConfig, node, "video");
-            setRunningNodeId((current) => current || node.id);
+            // 结果待确认（needs_review）的节点只是后台继续核对原任务，不是用户可停止的在途生成：不占 runningNodeId，提示词面板保持「生成」而不是「停止」。
+            if (node.metadata?.status !== "needs_review") setRunningNodeId((current) => current || node.id);
             void (async () => {
                 let task = node.metadata?.videoTask;
                 if (!task && node.metadata?.videoTaskRequest) {
@@ -370,7 +369,7 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                         deferVideoTask(node.id);
                         return;
                     }
-                    message.error(errorDetails);
+                    message.error({ key: `canvas-generation-failed-${node.id}`, content: describeCanvasError(errorDetails).message });
                     setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, videoTask: undefined, videoTaskRequest: undefined } } : item)));
                 })
                 .finally(() => {
@@ -400,7 +399,7 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                         deferReviewedTask(node.id, errorDetails);
                         return;
                     }
-                    message.error(errorDetails);
+                    message.error({ key: `canvas-generation-failed-${node.id}`, content: describeCanvasError(errorDetails).message });
                     setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, textTask: undefined } } : item)));
                 })
                 .finally(() => {
@@ -430,7 +429,7 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                         deferReviewedTask(node.id, errorDetails);
                         return;
                     }
-                    message.error(errorDetails);
+                    message.error({ key: `canvas-generation-failed-${node.id}`, content: describeCanvasError(errorDetails).message });
                     setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, audioTask: undefined } } : item)));
                 })
                 .finally(() => {
@@ -460,10 +459,11 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
             const current = createHistoryEntry();
             const last = lastHistoryRef.current;
             if (!last) return;
-            historyRef.current.past = [...historyRef.current.past.slice(-49), last];
-            historyRef.current.future = [];
-            setHistoryState({ canUndo: true, canRedo: false });
-            lastHistoryRef.current = current;
+            /* 生成/上传结果回写不成一步撤销，并补写进已有快照（见 utils/canvas-history-rebase.ts），撤销只退用户自己的编辑 */
+            const committed = commitCanvasHistory(historyRef.current, last, current);
+            historyRef.current = committed.stack;
+            setHistoryState({ canUndo: committed.stack.past.length > 0, canRedo: committed.stack.future.length > 0 });
+            lastHistoryRef.current = committed.last;
             historyCommitTimerRef.current = null;
         }, 180);
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
+import type { CSSProperties, DragEvent as ReactDragEvent, FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 
 import { Plus, Scissors } from "lucide-react";
 
@@ -9,13 +9,21 @@ import { canvasThemes, type CanvasBackgroundMode, type CanvasTheme } from "@/lib
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNode, type CanvasNodeProps } from "./canvas-node";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Position, type ViewportTransform } from "../types";
-import { edgePath, expandCanvasDragNodeIds, findConnectionTarget, isBlockedConnectionDrop, isCanvasVideoControlPoint, nodeAnchor, previewPath, samePosition, selectNodesInBounds, worldFromScreen } from "../utils/canvas-surface-geometry";
+import { edgePath, expandCanvasDragNodeIds, findConnectionTarget, isBlockedConnectionDrop, isCanvasVideoControlPoint, isPointOnFrameEdge, nodeAnchor, previewPath, samePosition, selectNodesInBounds, worldFromScreen } from "../utils/canvas-surface-geometry";
 import { buildCanvasSpatialIndex, canvasNodeBounds, canvasNodesBounds, type CanvasBounds } from "../utils/canvas-spatial-index";
-import { groupMemberIds, commonGroupId, expandGroupSelection } from "../utils/canvas-node-group";
+import { groupMemberIds, commonGroupId, expandGroupSelection, groupFrameBounds, GROUP_NAME_MAX_LENGTH } from "../utils/canvas-node-group";
+import { CANVAS_FOLLOW_INSETS, centerRectViewport, followRectViewport, interpolateViewport, searchCanvasNodes, stepSearchIndex, type CanvasSafeInsets } from "../utils/canvas-node-identity";
+import { CanvasSearchBar } from "./canvas-search-bar";
 import { groupLabelScreenAnchor, toolbarScreenAnchor } from "../utils/canvas-toolbar-position";
 import { CanvasSelectionToolbar, type CanvasSelectionActions } from "./canvas-selection-toolbar";
 import { canvasMediaLoadBudget, selectCanvasMediaLoadIds } from "../utils/canvas-media-load-budget";
-import { CANVAS_MIN_ZOOM } from "../utils/canvas-zoom";
+import { canvasKeyboardOrder, canvasNudgeDelta, canvasTabStep, tabbableOutside, tabbableWithin, type CanvasTabStep } from "../utils/canvas-keyboard-nav";
+import { revealRectViewport } from "../utils/canvas-node-placement";
+import { CANVAS_WHEEL_GESTURE_GAP_MS, clampCanvasZoom, resolveCanvasWheelIntent, type CanvasWheelDevice } from "../utils/canvas-zoom";
+import { canvasActiveNodeId, canvasRelatedHighlight, useCanvasHoveredNodeId, type CanvasHoverStore } from "../utils/canvas-hover-store";
+import type { CanvasResourceReference, CanvasResourceReferenceIndex } from "../utils/canvas-resource-references";
+import { CanvasLiveScaleContext, canvasNodeLodScale } from "../utils/canvas-live-scale";
+import { createCanvasValueStore } from "../utils/canvas-hover-store";
 
 type CanvasPointerEvent = ReactMouseEvent | ReactPointerEvent;
 type CanvasNodeUpdate = { id: string; position?: Position; width?: number; height?: number };
@@ -27,11 +35,12 @@ type BoxSelection = { start: Position; current: Position; nodeIds: Set<string> }
 type GroupFrame = { groupId: string; label: string; memberIds: string[]; bounds: CanvasBounds };
 type ScreenAnchorData = { frames: GroupFrame[]; toolbarBounds: CanvasBounds | null; toolbarGap: number; surfaceSize: { width: number; height: number } };
 type Interaction =
-    | { kind: "pan"; pointerId: number; start: Position; viewport: ViewportTransform; moved: boolean }
+    | { kind: "pan"; pointerId: number | null; start: Position; viewport: ViewportTransform; moved: boolean; fromNode?: boolean }
     | { kind: "drag"; pointerId: number | null; start: Position; nodeIds: string[]; positions: Map<string, Position>; moved: boolean }
     | { kind: "box"; pointerId: number; start: Position; current: Position; initialNodeIds: Set<string>; moved: boolean };
 type PinchState = { startDistance: number; startZoom: number; world: Position };
-type WheelFrame = { clientX: number; clientY: number; deltaY: number };
+/** 一帧内累计的 wheel 输入：缩放按乘积累计，平移按位移累计（第 14 条：触控板双指平移、捏合缩放） */
+type WheelFrame = { clientX: number; clientY: number; zoomFactor: number; panX: number; panY: number };
 
 const CANVAS_EDGE_LOD_THRESHOLD = 512;
 const EDGE_FLOW_WIDTH = 3;
@@ -45,8 +54,39 @@ const EDGE_FLOW_LAYERS = [
 ] as const;
 const EDGE_ACTIVE_COLOR = "#ffffff";
 const MULTI_SELECTION_PADDING_PX = 28;
+/** 组框/选区虚线框边框线的命中半宽（屏幕像素），框内空白不算命中 */
+const FRAME_EDGE_HIT_PX = 8;
 const CANVAS_NODE_OVERSCAN_PX = 900;
 const CANVAS_IMAGE_OVERSCAN_PX = 420;
+/** 滚轮/触控板缩放：最后一个 wheel 事件之后静止这么久才提交 viewport（一次手势只提交一次） */
+export const CANVAS_WHEEL_COMMIT_DELAY_MS = 140;
+
+/**
+ * 滚轮提交的防抖判定：定时器到点时，如果距最后一个 wheel 事件还不够 delay（主线程忙导致定时器和 wheel
+ * 交错触发），返回还需要再等多久；返回 0 表示手势已经结束，可以提交。
+ */
+export function canvasWheelCommitRemaining(now: number, lastWheelAt: number, delay = CANVAS_WHEEL_COMMIT_DELAY_MS) {
+    const idle = now - lastWheelAt;
+    return idle >= delay ? 0 : Math.max(1, Math.ceil(delay - idle));
+}
+
+/** 定时器比预定晚到这么多，说明主线程刚被长任务占住，队列里可能还压着没派发的 wheel 事件 */
+const CANVAS_WHEEL_LATE_SLACK_MS = 60;
+const CANVAS_WHEEL_LATE_RETRY_MS = 32;
+const CANVAS_WHEEL_MAX_LATE_RETRIES = 3;
+
+/**
+ * 滚轮手势结束判定：
+ * - 距最后一个 wheel 不足 delay → 继续等；
+ * - 定时器本身严重迟到（主线程忙）→ 先让出一小段，给排队的 wheel 输入一个机会，最多让 3 次，避免一直不提交；
+ * - 否则提交。
+ */
+export function canvasWheelCommitDecision(input: { now: number; lastWheelAt: number; firedLateBy: number; lateRetries: number; delay?: number }) {
+    const remaining = canvasWheelCommitRemaining(input.now, input.lastWheelAt, input.delay);
+    if (remaining > 0) return { commit: false, wait: remaining, lateRetries: input.lateRetries };
+    if (input.firedLateBy > CANVAS_WHEEL_LATE_SLACK_MS && input.lateRetries < CANVAS_WHEEL_MAX_LATE_RETRIES) return { commit: false, wait: CANVAS_WHEEL_LATE_RETRY_MS, lateRetries: input.lateRetries + 1 };
+    return { commit: true, wait: 0, lateRetries: 0 };
+}
 
 type CanvasSurfaceProps = {
     containerRef?: RefObject<HTMLDivElement | null>;
@@ -59,8 +99,11 @@ type CanvasSurfaceProps = {
     minimapOpen: boolean;
     selectedNodeIds: Set<string>;
     selectedConnectionId: string | null;
-    relatedNodeIds: Set<string>;
-    relatedConnectionIds: Set<string>;
+    /** 悬停节点 store：关联高亮/资源角标在画布内部按它派生，悬停不再触发整页重渲染 */
+    hoverStore?: CanvasHoverStore | null;
+    /** 资源引用索引 + 当前打开面板的节点：生成「图1/视频1」角标（悬停节点优先级低于打开的面板） */
+    resourceReferenceIndex?: CanvasResourceReferenceIndex | null;
+    resourceContextNodeId?: string | null;
     renderNode: (node: CanvasNodeData) => ReactNode;
     renderPanel?: (node: CanvasNodeData) => ReactNode;
     nodeProps: Omit<
@@ -75,6 +118,7 @@ type CanvasSurfaceProps = {
         | "isNear"
         | "connectingHandleSide"
         | "editRequestNonce"
+        | "renameRequestNonce"
         | "showPanel"
         | "showImageInfo"
         | "resourceLabel"
@@ -95,11 +139,15 @@ type CanvasSurfaceProps = {
     >;
     getNodeViewProps: (
         node: CanvasNodeData,
-    ) => Pick<CanvasNodeProps, "editRequestNonce" | "showPanel" | "showImageInfo" | "resourceLabel" | "mentionReferences" | "batchCount" | "batchExpanded" | "batchClosing" | "batchOpening" | "batchRecovering" | "batchMotion">;
+    ) => Pick<CanvasNodeProps, "editRequestNonce" | "renameRequestNonce" | "showPanel" | "showImageInfo" | "resourceLabel" | "mentionReferences" | "batchCount" | "batchExpanded" | "batchClosing" | "batchOpening" | "batchRecovering" | "batchMotion">;
     onNodesCommit: (updates: CanvasNodeUpdate[]) => void;
     onGroupNodes: (nodeIds: string[]) => void;
     onUngroupNodes: (nodeIds: string[]) => void;
-    /** 编组显示名：groupId -> Group N，由页面层按创建顺序生成 */
+    /** 双击组标题改名（D3）；空名 = 恢复默认「组 N」 */
+    onRenameGroup?: (groupId: string, name: string) => void;
+    /** 链式生成 / 连线新建后让视口平滑跟到这些节点（C4）；nonce 变化即触发一次 */
+    followNodeRequest?: { nodeIds: string[]; nonce: number } | null;
+    /** 编组显示名：groupId -> 组 N（或用户改的名），由页面层按创建顺序生成 */
     groupLabels?: ReadonlyMap<string, string>;
     /** 多选悬浮工具栏的其余操作 */
     selectionActions: CanvasSelectionActions;
@@ -147,6 +195,19 @@ function sameViewport(a: ViewportTransform, b: ViewportTransform) {
     return Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01 && Math.abs(a.k - b.k) < 0.0001;
 }
 
+/**
+ * 引用恒定、调用时转到最新实现的回调。页面层传进来的 onSelectionChange / onNodesCommit 等是内联函数，
+ * 每次页面渲染都换引用；直接下传会让所有 memo 过的 CanvasNode 一起失效（拖动开始/结束、悬停、选中时整屏节点重渲染）。
+ * 只用于事件回调（不在渲染期调用）。
+ */
+function useStableCallback<Args extends unknown[], Result>(callback: (...args: Args) => Result) {
+    const ref = useRef(callback);
+    useLayoutEffect(() => {
+        ref.current = callback;
+    });
+    return useCallback((...args: Args) => ref.current(...args), []);
+}
+
 export function reconcilePendingViewport(previousProp: ViewportTransform, incoming: ViewportTransform, pending: ViewportTransform[]) {
     if (!pending.length) return { pending: [], acceptIncoming: true };
     const matchingCommitIndex = pending.findIndex((value) => sameViewport(value, incoming));
@@ -166,8 +227,9 @@ export function CanvasSurface({
     minimapOpen,
     selectedNodeIds,
     selectedConnectionId,
-    relatedNodeIds,
-    relatedConnectionIds,
+    hoverStore,
+    resourceReferenceIndex,
+    resourceContextNodeId = null,
     renderNode,
     renderPanel,
     nodeProps,
@@ -175,6 +237,8 @@ export function CanvasSurface({
     onNodesCommit,
     onGroupNodes,
     onUngroupNodes,
+    onRenameGroup,
+    followNodeRequest = null,
     groupLabels,
     selectionActions,
     onSelectionChange,
@@ -200,6 +264,17 @@ export function CanvasSurface({
     const theme = canvasThemes[themeName];
     const edgeFlowWidth = EDGE_FLOW_WIDTH;
     const edgeFlowOpacity = themeName === "light" ? 0.55 : 1;
+    /* 悬停只在画布内部派生：关联节点/连线高亮 + 资源角标（性能第 13 条） */
+    const hoveredNodeId = useCanvasHoveredNodeId(hoverStore);
+    const activeNodeId = canvasActiveNodeId(hoveredNodeId, selectedNodeIds);
+    const relatedHighlight = useMemo(() => canvasRelatedHighlight(activeNodeId, connections), [activeNodeId, connections]);
+    const relatedNodeIds = relatedHighlight.nodeIds;
+    const relatedConnectionIds = relatedHighlight.connectionIds;
+    const resourceLabelContextNodeId = resourceContextNodeId || activeNodeId;
+    const resourceReferenceByNodeId = useMemo(
+        () => (resourceReferenceIndex ? new Map(resourceReferenceIndex.all(resourceLabelContextNodeId).map((reference) => [reference.nodeId, reference])) : EMPTY_RESOURCE_LABELS),
+        [resourceLabelContextNodeId, resourceReferenceIndex],
+    );
     const surfaceRef = useRef<HTMLDivElement>(null);
     const backgroundLayerRef = useRef<HTMLDivElement>(null);
     const worldLayerRef = useRef<HTMLDivElement>(null);
@@ -207,6 +282,8 @@ export function CanvasSurface({
     const nodesRef = useRef(nodes);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const multiSelectionBoundsRef = useRef<CanvasBounds | null>(null);
+    /** 选区虚线框当前是否画出来了：只有看得见的边框才允许按住拖动整块 */
+    const selectionDashedFrameVisibleRef = useRef(false);
     const selectedConnectionIdRef = useRef(selectedConnectionId);
     const interactionRef = useRef<Interaction | null>(null);
     const connectionRef = useRef<ConnectionDraft | null>(null);
@@ -226,6 +303,11 @@ export function CanvasSurface({
     const temporaryPanRef = useRef(false);
     const [localTransforms, setLocalTransforms] = useState<Record<string, CanvasNodeTransform>>({});
     const [displayViewport, setDisplayViewport] = useState(viewport);
+    /* 已提交的精确缩放，给悬停中的节点订阅；其余节点只拿 LOD 档位（canvasNodeLodScale） */
+    const [liveScaleStore] = useState(() => createCanvasValueStore(viewport.k));
+    useLayoutEffect(() => {
+        liveScaleStore.set(displayViewport.k);
+    }, [displayViewport.k, liveScaleStore]);
     const [connection, setConnection] = useState<ConnectionDraft | null>(null);
     const [boxSelection, setBoxSelection] = useState<BoxSelection | null>(null);
     /**
@@ -237,7 +319,10 @@ export function CanvasSurface({
     const groupFrameHitRef = useRef<{ groupId: string; memberIds: string[]; bounds: CanvasBounds }[]>([]);
     /* 屏幕层的组名/工具栏：位置直接写 DOM，和 world 层的 transform 同一帧更新。
      * displayViewport 这个 state 只在滚轮停下或拖拽松手时 commit，靠它定位会慢一拍。 */
-    const groupLabelElsRef = useRef(new Map<string, HTMLButtonElement>());
+    const groupLabelElsRef = useRef(new Map<string, HTMLElement>());
+    /** 正在内联改名的组（双击组标题进入，D3） */
+    const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+    const groupLabelPressRef = useRef<{ groupId: string; at: number; x: number; y: number } | null>(null);
     const toolbarAnchorElRef = useRef<HTMLDivElement | null>(null);
     const screenAnchorDataRef = useRef<ScreenAnchorData>({ frames: [], toolbarBounds: null, toolbarGap: 12, surfaceSize: { width: 1280, height: 760 } });
     const [temporaryPan, setTemporaryPan] = useState(false);
@@ -246,7 +331,24 @@ export function CanvasSurface({
     const [panMinimap, setPanMinimap] = useState(false);
     /** 小地图注册进来的逐帧回调：平移时直接搬橙色视口框，不等 setState */
     const minimapSyncRef = useRef<((viewport: ViewportTransform) => void) | null>(null);
-    const [surfaceInteracting, setSurfaceInteracting] = useState(false);
+    const [surfaceInteracting, setSurfaceInteractingState] = useState(false);
+    /* 交互标记只在真正切换时 setState：每个 wheel / pointerdown 都 set 一次会让整张画布反复重渲染 */
+    const surfaceInteractingRef = useRef(false);
+    const setSurfaceInteracting = useCallback((value: boolean) => {
+        if (surfaceInteractingRef.current === value) return;
+        surfaceInteractingRef.current = value;
+        setSurfaceInteractingState(value);
+    }, []);
+    /** 平移手势（中键 / 空格 / 小手模式）期间切抓手光标：直接写 DOM，不触发整张画布重渲染 */
+    const setPanCursor = useCallback((active: boolean) => {
+        const element = surfaceRef.current;
+        if (!element) return;
+        if (active) element.dataset.canvasPanning = "true";
+        else delete element.dataset.canvasPanning;
+    }, []);
+    const lastWheelAtRef = useRef(0);
+    /** 同一次滚动手势里沿用的设备判定（鼠标滚轮 / 触控板），见 utils/canvas-zoom.ts detectCanvasWheelDevice */
+    const wheelDeviceRef = useRef<CanvasWheelDevice | null>(null);
     const [hoveredConnectionId, setHoveredConnectionId] = useState<string | null>(null);
     const [edgeCut, setEdgeCut] = useState<{ connectionId: string; left: number; top: number } | null>(null);
     const [batchConnection, setBatchConnection] = useState<BatchConnectionDraft | null>(null);
@@ -405,7 +507,11 @@ export function CanvasSurface({
     }, [connectionPaths, flowConnections, hoveredConnectionId, selectedConnectionId]);
 
     useEffect(() => {
-        const finish = () => setSurfaceInteracting(false);
+        const finish = () => {
+            /* 滚轮手势还没结束（定时器未到）时不要被一次 pointerup 提前收尾 */
+            if (wheelCommitTimerRef.current) return;
+            setSurfaceInteracting(false);
+        };
         window.addEventListener("pointerup", finish, true);
         window.addEventListener("pointercancel", finish, true);
         window.addEventListener("mouseup", finish, true);
@@ -414,7 +520,7 @@ export function CanvasSurface({
             window.removeEventListener("pointercancel", finish, true);
             window.removeEventListener("mouseup", finish, true);
         };
-    }, []);
+    }, [setSurfaceInteracting]);
 
     useEffect(() => {
         if (interactionRef.current?.kind === "drag" || resizingNodeIdRef.current) return;
@@ -459,12 +565,18 @@ export function CanvasSurface({
             if (worldLayerRef.current) worldLayerRef.current.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.k})`;
             /* 组名与工具栏跟节点一起逐帧移动，不等 commitViewport 的 setState */
             syncScreenAnchors(next);
-            if (!backgroundLayerRef.current) return;
+            const grid = backgroundLayerRef.current;
+            if (!grid) return;
+            /* 点阵层是独立合成层：平移只改 transform（合成器直接搬），不再逐帧改 background-position 触发整屏重绘。
+             * 图案/尺寸/透明度只在缩放档变化时才写（值相同不写，避免无谓的样式失效）。 */
             const gridSize = canvasGridSize(backgroundMode, next.k);
-            backgroundLayerRef.current.style.backgroundImage = canvasGridImage(backgroundMode, theme, next.k);
-            backgroundLayerRef.current.style.backgroundSize = `${gridSize}px ${gridSize}px`;
-            backgroundLayerRef.current.style.backgroundPosition = `${next.x}px ${next.y}px`;
-            backgroundLayerRef.current.style.opacity = String(canvasGridOpacity(next.k));
+            const image = canvasGridImage(backgroundMode, theme, next.k);
+            const size = `${gridSize}px ${gridSize}px`;
+            const opacity = String(canvasGridOpacity(next.k));
+            if (grid.style.backgroundImage !== image) grid.style.backgroundImage = image;
+            if (grid.style.backgroundSize !== size) grid.style.backgroundSize = size;
+            if (grid.style.opacity !== opacity) grid.style.opacity = opacity;
+            grid.style.transform = canvasGridTransform(next.x, next.y, gridSize);
         },
         [backgroundMode, syncScreenAnchors, theme],
     );
@@ -539,13 +651,22 @@ export function CanvasSurface({
         return rect ? worldFromScreen(clientX, clientY, displayViewportRef.current, rect) : { x: 0, y: 0 };
     }, []);
 
+    /** 画布自己（点选/框选/点组框）发出的最近一次选区，用来区分「外部改的选区」（Ctrl+A、创建副本、粘贴多个） */
+    const internalSelectionRef = useRef<Set<string> | null>(null);
     const setSelection = useCallback(
         (nodeIds: Set<string>, connectionId: string | null = null) => {
             // 只有「框选」和「点组框」才主动扩展到整组；点击节点保持单选，不弹整组工具栏。
+            internalSelectionRef.current = nodeIds;
             onSelectionChange(nodeIds, connectionId);
         },
         [onSelectionChange],
     );
+    /* 外部改出 ≥2 个节点的选区（Ctrl+A 全选、多选创建副本、粘贴多个节点）同样弹出多选工具条；外部清空/改成单选则收起 */
+    useEffect(() => {
+        if (internalSelectionRef.current === selectedNodeIds) return;
+        internalSelectionRef.current = selectedNodeIds;
+        setToolbarActive(selectedNodeIds.size >= 2);
+    }, [selectedNodeIds]);
 
     const endConnection = useCallback(
         (clientX: number, clientY: number) => {
@@ -608,6 +729,7 @@ export function CanvasSurface({
         wheelFrameRef.current = null;
         const interaction = interactionRef.current;
         interactionRef.current = null;
+        setPanCursor(false);
         if (interaction?.kind === "drag") {
             localTransformsRef.current = {};
             setLocalTransforms({});
@@ -615,12 +737,29 @@ export function CanvasSurface({
         }
         commitViewport();
         onViewportInteractionChange?.(false);
-    }, [commitViewport, flushFrame, onDragStateChange, onViewportInteractionChange]);
+    }, [commitViewport, flushFrame, onDragStateChange, onViewportInteractionChange, setPanCursor]);
 
     const handleNodeContextMenu = useCallback((event: ReactMouseEvent, nodeId: string) => onNodeContextMenu(event, nodeId), [onNodeContextMenu]);
 
     const handleNodeMouseDown = useCallback(
         (event: CanvasPointerEvent, nodeId: string) => {
+            /* 中键按在节点上：和空白处一样平移画布（Figma/Miro 惯例），不选中、不拖节点 */
+            if (event.button === 1) {
+                event.preventDefault();
+                event.stopPropagation();
+                setPanMinimap(true);
+                interactionRef.current = {
+                    kind: "pan",
+                    pointerId: "pointerId" in event ? event.pointerId : null,
+                    start: { x: event.clientX, y: event.clientY },
+                    viewport: displayViewportRef.current,
+                    moved: false,
+                    fromNode: true,
+                };
+                setPanCursor(true);
+                onViewportInteractionChange?.(true);
+                return;
+            }
             if (isPointerControlTarget(event.target, event)) return;
             if (displayNodesRef.current.find((node) => node.id === nodeId)?.type !== CanvasNodeType.Text) event.preventDefault();
             const additive = event.shiftKey || event.ctrlKey || event.metaKey;
@@ -633,23 +772,25 @@ export function CanvasSurface({
                 nextSelection.add(nodeId);
             }
             setSelection(nextSelection, null);
-            // 点节点只选中节点本身：不弹整组工具栏、不画选区虚线框。
-            setToolbarActive(false);
+            // 普通点节点只选中节点本身：不弹整组工具栏、不画选区虚线框。
+            // Shift/Ctrl/Cmd 追加选择凑满 ≥2 个时，和框选一样弹出多选工具条。
+            setToolbarActive(additive && nextSelection.size >= 2);
             const dragIds = nextSelection.has(nodeId) ? expandCanvasDragNodeIds(displayNodesRef.current, nextSelection) : [];
             if (!dragIds.length) return;
             const positions = new Map(dragIds.map((id) => [id, displayNodesRef.current.find((node) => node.id === id)?.position || { x: 0, y: 0 }]));
             interactionRef.current = { kind: "drag", pointerId: "pointerId" in event ? event.pointerId : null, start: { x: event.clientX, y: event.clientY }, nodeIds: dragIds, positions, moved: false };
         },
-        [onDragStateChange, setSelection],
+        [onDragStateChange, onViewportInteractionChange, setPanCursor, setSelection],
     );
 
-    /** 命中组框：嵌套时取面积最小的那层，保证内层组优先响应 */
+    /** 命中组框的边框线（框内空白不算）：嵌套时取面积最小的那层，保证内层组优先响应 */
     const hitTestGroupFrame = useCallback((world: Position) => {
         let best: { groupId: string; memberIds: string[]; bounds: CanvasBounds } | null = null;
         let bestArea = Number.POSITIVE_INFINITY;
+        const tolerance = FRAME_EDGE_HIT_PX / Math.max(displayViewportRef.current.k, 0.01);
         for (const frame of groupFrameHitRef.current) {
             const { left, top, right, bottom } = frame.bounds;
-            if (world.x < left || world.x > right || world.y < top || world.y > bottom) continue;
+            if (!isPointOnFrameEdge(world, frame.bounds, tolerance)) continue;
             const area = Math.max(0, right - left) * Math.max(0, bottom - top);
             if (area < bestArea) {
                 bestArea = area;
@@ -705,13 +846,14 @@ export function CanvasSurface({
                 const world = screenToWorld(event.clientX, event.clientY);
                 const additive = event.shiftKey || event.ctrlKey || event.metaKey;
                 const canGrabGroup = event.button === 0 && !additive && interactionMode !== "pan" && !isPointerControlTarget(target, event);
-                // 组框内的空白按下 = 抓起整组；未打组的多选区仍沿用原来的整块拖动
+                // 对照 Figma：只有按在组框/可见选区虚线框的「边框线」上才整体拖动（组名按钮另有处理）；
+                // 框内的空白看不出能拖，按下仍走框选，单击则取消选择。成员节点自己的按下由 handleNodeMouseDown 处理。
                 const groupHit = canGrabGroup ? hitTestGroupFrame(world) : null;
-                const dragBounds = groupHit?.bounds ?? multiSelectionBoundsRef.current;
-                const insideDragArea =
-                    canGrabGroup &&
-                    Boolean(dragBounds && world.x >= dragBounds.left && world.x <= dragBounds.right && world.y >= dragBounds.top && world.y <= dragBounds.bottom);
-                if (insideDragArea) {
+                const selectionFrame = !groupHit && selectionDashedFrameVisibleRef.current ? multiSelectionBoundsRef.current : null;
+                const onSelectionFrameEdge = Boolean(
+                    canGrabGroup && selectionFrame && isPointOnFrameEdge(world, selectionFrame, FRAME_EDGE_HIT_PX / Math.max(displayViewportRef.current.k, 0.01)),
+                );
+                if (groupHit || onSelectionFrameEdge) {
                     const nodeIds = groupHit ? groupHit.memberIds : Array.from(selectedNodeIdsRef.current);
                     const positions = new Map(nodeIds.map((id) => [id, displayNodesRef.current.find((node) => node.id === id)?.position || { x: 0, y: 0 }]));
                     if (positions.size) {
@@ -734,6 +876,7 @@ export function CanvasSurface({
                 if (kind === "pan") {
                     onViewportInteractionChange?.(true);
                     setPanMinimap(true);
+                    setPanCursor(true);
                 } else {
                     // 框选、点空白、按住 shift 追加选择 —— 都属于「拖动以外的操作」
                     setPanMinimap(false);
@@ -746,7 +889,7 @@ export function CanvasSurface({
                 event.currentTarget.setPointerCapture?.(event.pointerId);
             }
         },
-        [hitTestGroupFrame, interactionMode, onViewportInteractionChange, screenToWorld, setSelection],
+        [hitTestGroupFrame, interactionMode, onViewportInteractionChange, screenToWorld, setPanCursor, setSelection],
     );
 
     const handlePointerDownCapture = useCallback(
@@ -757,10 +900,11 @@ export function CanvasSurface({
             event.stopPropagation();
             setPanMinimap(true);
             interactionRef.current = { kind: "pan", pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, viewport: displayViewportRef.current, moved: false };
+            setPanCursor(true);
             onViewportInteractionChange?.(true);
             event.currentTarget.setPointerCapture?.(event.pointerId);
         },
-        [onViewportInteractionChange],
+        [onViewportInteractionChange, setPanCursor],
     );
 
     useEffect(() => {
@@ -785,7 +929,7 @@ export function CanvasSurface({
                     if (rect) {
                         scheduleFrame("pinch", () => {
                             if (pinchRef.current !== pinch) return;
-                            const zoom = Math.min(5, Math.max(CANVAS_MIN_ZOOM, pinch.startZoom * (distance / pinch.startDistance)));
+                            const zoom = clampCanvasZoom(pinch.startZoom * (distance / pinch.startDistance));
                             previewViewport({ x: midpoint.x - rect.left - pinch.world.x * zoom, y: midpoint.y - rect.top - pinch.world.y * zoom, k: zoom });
                         });
                     }
@@ -916,9 +1060,11 @@ export function CanvasSurface({
                 setBoxSelection(null);
                 if (!interaction.moved) onPaneClick();
             } else {
-                if (!interaction.moved) onPaneClick();
-                else commitViewport();
+                /* 中键按在节点上没拖动：什么也不做（不当成点空白去取消选择） */
+                if (!interaction.moved && !interaction.fromNode) onPaneClick();
+                else if (interaction.moved) commitViewport();
                 if (interaction.kind === "pan") onViewportInteractionChange?.(false);
+                setPanCursor(false);
                 interactionRef.current = null;
             }
         };
@@ -930,7 +1076,7 @@ export function CanvasSurface({
             window.removeEventListener("pointerup", handlePointerUp, true);
             window.removeEventListener("pointercancel", cancelTransientInteraction, true);
         };
-    }, [cancelTransientInteraction, commitDrag, commitViewport, endConnection, flushFrame, onDragStateChange, onPaneClick, onViewportInteractionChange, previewViewport, scheduleFrame, screenToWorld, setSelection]);
+    }, [cancelTransientInteraction, commitDrag, commitViewport, endConnection, flushFrame, onDragStateChange, onPaneClick, onViewportInteractionChange, previewViewport, scheduleFrame, screenToWorld, setPanCursor, setSelection]);
 
     useEffect(() => {
         if (!connection) return;
@@ -963,18 +1109,339 @@ export function CanvasSurface({
         return () => cancelAnimationFrame(frame);
     }, [Boolean(connection), previewViewport, screenToWorld]);
 
+    /* ───────────── 键盘：节点 roving tabindex、Tab 顺序、方向键微移（第 16 条） ───────────── */
+    /** 键盘顺序：从上到下、从左到右（utils/canvas-keyboard-nav.ts canvasKeyboardOrder），只在节点增删/移动后重算 */
+    const keyboardOrder = useMemo(
+        () => canvasKeyboardOrder(visibleNodes.map((node) => ({ id: node.id, x: node.position.x, y: node.position.y, width: node.width, height: node.height }))).map((node) => node.id),
+        [visibleNodes],
+    );
+    const keyboardOrderRef = useRef(keyboardOrder);
+    keyboardOrderRef.current = keyboardOrder;
+    /** 最近一次用键盘聚焦的节点：Tab 离开画布再回来时回到它 */
+    const [keyboardNodeId, setKeyboardNodeId] = useState<string | null>(null);
+    const keyboardNodeIdRef = useRef<string | null>(null);
+    /** 画布里唯一的 Tab 停靠节点：最近键盘聚焦的 > 第一个选中的 > 第一个节点；必须是已渲染（未被视口裁剪）的节点，否则 Tab 会直接跳过画布 */
+    const tabStopNodeId = useMemo(() => {
+        const rendered = (id: string | null | undefined) => (id && renderedNodeIds.has(id) ? id : null);
+        const selected = keyboardOrder.find((id) => selectedNodeIds.has(id) && renderedNodeIds.has(id));
+        return rendered(keyboardNodeId) || selected || keyboardOrder.find((id) => renderedNodeIds.has(id)) || null;
+    }, [keyboardNodeId, keyboardOrder, renderedNodeIds, selectedNodeIds]);
+    const tabStopNodeIdRef = useRef(tabStopNodeId);
+    tabStopNodeIdRef.current = tabStopNodeId;
+    /** 最近一次 Tab 按下的时间：区分「Tab 从画布外进来」和鼠标点进来 */
+    const lastTabKeyAtRef = useRef(0);
+    useEffect(() => {
+        const mark = (event: KeyboardEvent) => {
+            if (event.key === "Tab") lastTabKeyAtRef.current = performance.now();
+        };
+        window.addEventListener("keydown", mark, true);
+        return () => window.removeEventListener("keydown", mark, true);
+    }, []);
+
+    /** 节点不在视口里（或被裁剪没渲染）时，把视口平移过去，缩放不变 */
+    const revealNodeById = useCallback(
+        (nodeId: string) => {
+            const node = nodesById.get(nodeId);
+            const element = surfaceRef.current;
+            if (!node || !element) return;
+            const size = { width: element.clientWidth || surfaceSize.width, height: element.clientHeight || surfaceSize.height };
+            const next = revealRectViewport(displayViewportRef.current, size, { x: node.position.x, y: node.position.y, width: node.width, height: node.height }, 64);
+            if (!next) return;
+            previewViewport(next);
+            commitViewport();
+        },
+        [commitViewport, nodesById, previewViewport, surfaceSize.height, surfaceSize.width],
+    );
+
+    /* —— 平滑平移（C2 搜索定位 / C4 链式生成跟随）：rAF 逐帧 previewViewport，结束时 commit 一次；
+     *    prefers-reduced-motion 直接跳到终点；用户在动画中按下/滚轮立即停在当前位置交还控制 —— */
+    const followAnimationRef = useRef<number | null>(null);
+    const stopFollowAnimation = useCallback(() => {
+        if (followAnimationRef.current === null) return;
+        cancelAnimationFrame(followAnimationRef.current);
+        followAnimationRef.current = null;
+        commitViewport();
+    }, [commitViewport]);
+    const animateViewportTo = useCallback(
+        (target: ViewportTransform) => {
+            if (followAnimationRef.current !== null) cancelAnimationFrame(followAnimationRef.current);
+            followAnimationRef.current = null;
+            const reduceMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+            if (reduceMotion) {
+                previewViewport(target);
+                commitViewport();
+                return;
+            }
+            const from = displayViewportRef.current;
+            const startedAt = performance.now();
+            const duration = 360;
+            const step = (now: number) => {
+                const t = Math.min(1, (now - startedAt) / duration);
+                previewViewport(interpolateViewport(from, target, t));
+                if (t < 1) {
+                    followAnimationRef.current = requestAnimationFrame(step);
+                    return;
+                }
+                followAnimationRef.current = null;
+                commitViewport();
+            };
+            followAnimationRef.current = requestAnimationFrame(step);
+        },
+        [commitViewport, previewViewport],
+    );
+    /* 监听器用稳定引用：commitViewport 随页面回调换引用，若把它放进依赖，每次重渲染的 cleanup 都会掐掉进行中的动画 */
+    const stableStopFollowAnimation = useStableCallback(stopFollowAnimation);
+    useEffect(() => {
+        const element = surfaceRef.current;
+        if (!element) return;
+        element.addEventListener("pointerdown", stableStopFollowAnimation, true);
+        element.addEventListener("wheel", stableStopFollowAnimation, { capture: true, passive: true });
+        return () => {
+            element.removeEventListener("pointerdown", stableStopFollowAnimation, true);
+            element.removeEventListener("wheel", stableStopFollowAnimation, true);
+        };
+    }, [stableStopFollowAnimation]);
+    useEffect(
+        () => () => {
+            if (followAnimationRef.current !== null) cancelAnimationFrame(followAnimationRef.current);
+        },
+        [],
+    );
+    /** 安全区：固定的顶栏/Dock 留白 + 右侧停靠的 Agent 面板（展开时把它的宽度让出来，否则节点会落在面板后面） */
+    const measureFollowInsets = useCallback((): CanvasSafeInsets => {
+        const element = surfaceRef.current;
+        const insets = { ...CANVAS_FOLLOW_INSETS };
+        if (!element || typeof document === "undefined") return insets;
+        const surfaceRect = element.getBoundingClientRect();
+        const panel = document.querySelector<HTMLElement>('[aria-label="Canvas Agent 对话面板"]');
+        const panelRect = panel?.getBoundingClientRect();
+        if (panelRect && panelRect.width > 0 && panelRect.height > 0 && panelRect.left > surfaceRect.left + surfaceRect.width / 2 && panelRect.left < surfaceRect.right) {
+            insets.right = Math.max(insets.right, surfaceRect.right - panelRect.left + 24);
+        }
+        return insets;
+    }, []);
+    /** 让一组节点（外接矩形）进入「安全区」（缩放不变）：reveal = 已在里面不动、否则最小平移（链式生成）；center = 移到安全区中心（搜索定位） */
+    const followNodes = useCallback(
+        (nodeIds: readonly string[], mode: "reveal" | "center" = "reveal") => {
+            const targets = nodeIds.map((id) => nodesById.get(id)).filter((node): node is CanvasNodeData => Boolean(node));
+            const element = surfaceRef.current;
+            if (!targets.length || !element) return false;
+            const bounds = canvasNodesBounds(targets, 0, 0);
+            const size = { width: element.clientWidth || surfaceSize.width, height: element.clientHeight || surfaceSize.height };
+            const rect = { x: bounds.left, y: bounds.top, width: bounds.right - bounds.left, height: bounds.bottom - bounds.top };
+            const insets = measureFollowInsets();
+            const next = mode === "center" ? centerRectViewport(displayViewportRef.current, size, rect, insets) : followRectViewport(displayViewportRef.current, size, rect, insets);
+            if (next) animateViewportTo(next);
+            return true;
+        },
+        [animateViewportTo, measureFollowInsets, nodesById, surfaceSize.height, surfaceSize.width],
+    );
+    /* 链式生成跟随：请求可能先于新节点进 props 一帧到达，节点到齐（或 2 秒超时）再跟；拖拽/框选进行中不抢视口 */
+    const pendingFollowRef = useRef<{ nodeIds: string[]; nonce: number; at: number } | null>(null);
+    const handledFollowNonceRef = useRef(0);
+    useEffect(() => {
+        if (!followNodeRequest || followNodeRequest.nonce === handledFollowNonceRef.current) return;
+        handledFollowNonceRef.current = followNodeRequest.nonce;
+        pendingFollowRef.current = { ...followNodeRequest, at: performance.now() };
+    }, [followNodeRequest]);
+    useEffect(() => {
+        const pending = pendingFollowRef.current;
+        if (!pending) return;
+        if (performance.now() - pending.at > 2000) {
+            pendingFollowRef.current = null;
+            return;
+        }
+        if (!pending.nodeIds.every((id) => nodesById.has(id))) return;
+        pendingFollowRef.current = null;
+        if (interactionRef.current) return;
+        followNodes(pending.nodeIds);
+    }, [followNodeRequest, followNodes, nodesById]);
+
+    /* —— 画布内搜索（C2）：Ctrl/⌘+F 打开；焦点在输入框/可编辑区时不拦截，交给浏览器或输入框 —— */
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState("");
+    const [searchIndex, setSearchIndex] = useState(-1);
+    const [searchFocusNonce, setSearchFocusNonce] = useState(0);
+    const searchMatches = useMemo(() => (searchOpen ? searchCanvasNodes(visibleNodes, searchQuery) : []), [searchOpen, searchQuery, visibleNodes]);
+    useEffect(() => {
+        const openSearch = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "f") return;
+            if (isEditableKeyboardTarget(event.target) && !(event.target instanceof HTMLButtonElement)) return;
+            const target = event.target instanceof Element ? event.target : null;
+            /* 弹窗（图片详情、快捷键说明等）里按 ⌘F 仍是浏览器查找 */
+            if (target?.closest(".ant-modal-root,[role='dialog']")) return;
+            event.preventDefault();
+            setSearchOpen(true);
+            setSearchFocusNonce((value) => value + 1);
+        };
+        window.addEventListener("keydown", openSearch);
+        return () => window.removeEventListener("keydown", openSearch);
+    }, []);
+    const stepSearch = useCallback(
+        (direction: 1 | -1) => {
+            if (!searchMatches.length) return;
+            const nextIndex = stepSearchIndex(searchIndex, searchMatches.length, direction);
+            setSearchIndex(nextIndex);
+            const nodeId = searchMatches[nextIndex].nodeId;
+            setSelection(new Set([nodeId]), null);
+            followNodes([nodeId], "center");
+        },
+        [followNodes, searchIndex, searchMatches, setSelection],
+    );
+    const closeSearch = useCallback(() => {
+        setSearchOpen(false);
+        setSearchIndex(-1);
+        surfaceRef.current?.focus({ preventScroll: true });
+    }, []);
+
+    const focusNodeById = useCallback(
+        (nodeId: string, edge: "first" | "last" = "first") => {
+            const attempt = (tries: number) => {
+                const surface = surfaceRef.current;
+                const element = surface?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nodeId)}"]`);
+                if (element) {
+                    const target = edge === "last" ? tabbableWithin(element, element).at(-1) || element : element;
+                    target.focus({ preventScroll: true });
+                    revealNodeById(nodeId);
+                    return;
+                }
+                if (tries === 0) revealNodeById(nodeId);
+                if (tries < 12) requestAnimationFrame(() => attempt(tries + 1));
+            };
+            attempt(0);
+        },
+        [revealNodeById],
+    );
+
+    const applyTabStep = useCallback(
+        (step: CanvasTabStep, surface: HTMLElement) => {
+            if (step.kind === "element") step.element.focus({ preventScroll: true });
+            else if (step.kind === "node") focusNodeById(step.nodeId, step.edge);
+            else tabbableOutside(surface, step.direction)?.focus({ preventScroll: true });
+        },
+        [focusNodeById],
+    );
+
+    const handleSurfaceKeyDown = useCallback(
+        (event: ReactKeyboardEvent<HTMLDivElement>) => {
+            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+            const surface = event.currentTarget;
+            const target = event.target instanceof HTMLElement ? event.target : null;
+            if (!target) return;
+            if (event.key === "Tab") {
+                /* 生成面板、选区工具条等屏幕层控件按浏览器默认顺序走；只接管节点和画布容器本身 */
+                const direction = event.shiftKey ? -1 : 1;
+                const nodeElement = target.closest<HTMLElement>("[data-node-id]");
+                if (nodeElement && surface.contains(nodeElement)) {
+                    const step = canvasTabStep({ nodeElement, current: target, order: keyboardOrderRef.current, direction });
+                    if (step.kind === "leave" && !tabbableOutside(surface, step.direction)) return;
+                    event.preventDefault();
+                    applyTabStep(step, surface);
+                    return;
+                }
+                if (target === surface) {
+                    const first = tabStopNodeIdRef.current || keyboardOrderRef.current[0];
+                    if (direction > 0 && first) {
+                        event.preventDefault();
+                        focusNodeById(first);
+                        return;
+                    }
+                    const outside = tabbableOutside(surface, direction);
+                    if (outside) {
+                        event.preventDefault();
+                        outside.focus({ preventScroll: true });
+                    }
+                }
+                return;
+            }
+            /* 方向键微移选中节点（焦点在节点或画布容器上时）：8px，Shift 40px，与拖动走同一个提交通道（撤销/保存一致） */
+            const delta = canvasNudgeDelta(event.key, event.shiftKey);
+            if (!delta || !(target === surface || target.hasAttribute("data-node-id"))) return;
+            const selected = selectedNodeIdsRef.current;
+            if (!selected.size) return;
+            event.preventDefault();
+            const ids = expandCanvasDragNodeIds(displayNodesRef.current, selected);
+            const updates: CanvasNodeUpdate[] = [];
+            ids.forEach((id) => {
+                const node = displayNodesRef.current.find((item) => item.id === id);
+                if (node) updates.push({ id, position: { x: node.position.x + delta.x, y: node.position.y + delta.y } });
+            });
+            if (updates.length) onNodesCommit(updates);
+        },
+        [applyTabStep, focusNodeById, onNodesCommit],
+    );
+
+    const handleSurfaceFocus = useCallback(
+        (event: ReactFocusEvent<HTMLDivElement>) => {
+            const surface = event.currentTarget;
+            const target = event.target instanceof HTMLElement ? event.target : null;
+            if (!target) return;
+            const from = event.relatedTarget instanceof Node ? event.relatedTarget : null;
+            const enteringByTab = (!from || !surface.contains(from)) && performance.now() - lastTabKeyAtRef.current < 200;
+            const nodeElement = target.closest<HTMLElement>("[data-node-id]");
+            /* Tab 从画布外进来、落到了某个节点里的按钮上（DOM 顺序 ≠ 视觉顺序）：改落到 roving 节点 */
+            if (enteringByTab && nodeElement && target !== surface.querySelector(`[data-node-id="${CSS.escape(tabStopNodeIdRef.current || "")}"]`)) {
+                const stop = tabStopNodeIdRef.current;
+                if (stop) {
+                    focusNodeById(stop);
+                    return;
+                }
+            }
+            if (!target.hasAttribute("data-node-id") || !target.matches(":focus-visible")) return;
+            /* 键盘聚焦节点 = 选中它（单选）；鼠标点击产生的焦点不走这里，避免打乱 Shift/Ctrl 点选 */
+            const nodeId = target.dataset.nodeId || "";
+            keyboardNodeIdRef.current = nodeId;
+            setKeyboardNodeId(nodeId);
+            const current = selectedNodeIdsRef.current;
+            if (!(current.size === 1 && current.has(nodeId))) {
+                setSelection(new Set([nodeId]), null);
+                setToolbarActive(false);
+            }
+        },
+        [focusNodeById, setSelection],
+    );
+
+    /* 键盘聚焦的节点被删除（Delete）或撤销掉后，焦点会掉到 body：交还给画布容器，接着按 Tab 回到节点 */
+    useEffect(() => {
+        const nodeId = keyboardNodeIdRef.current;
+        if (!nodeId || nodesById.has(nodeId)) return;
+        keyboardNodeIdRef.current = null;
+        setKeyboardNodeId(null);
+        if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) surfaceRef.current?.focus({ preventScroll: true });
+    }, [nodesById]);
+
     const handleWheel = useCallback(
         (event: WheelEvent) => {
             if (isWheelControlTarget(event.target, event) && !event.ctrlKey && !event.metaKey) return;
             event.preventDefault();
-            // 滚轮缩放同样需要看清全局：小地图跟着缩放同步出现（橙色框会一起放大缩小）
+            const now = performance.now();
+            const previousDevice = now - lastWheelAtRef.current < CANVAS_WHEEL_GESTURE_GAP_MS ? wheelDeviceRef.current : null;
+            lastWheelAtRef.current = now;
+            const intent = resolveCanvasWheelIntent(
+                {
+                    deltaX: event.deltaX,
+                    deltaY: event.deltaY,
+                    deltaMode: event.deltaMode,
+                    ctrlKey: event.ctrlKey,
+                    metaKey: event.metaKey,
+                    shiftKey: event.shiftKey,
+                    wheelDeltaY: (event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY,
+                },
+                previousDevice,
+            );
+            wheelDeviceRef.current = intent.device;
+            /* 手势期间只走 rAF + CSS transform（previewViewport），React 状态只在手势开始/结束各变一次 */
+            setSurfaceInteracting(true);
+            // 滚轮缩放/平移同样需要看清全局：小地图跟着同步出现（橙色框会一起放大缩小）
             setPanMinimap(true);
             onViewportInteractionChange?.(true);
             const pending = wheelFrameRef.current;
             wheelFrameRef.current = {
                 clientX: event.clientX,
                 clientY: event.clientY,
-                deltaY: (pending?.deltaY || 0) + event.deltaY,
+                zoomFactor: (pending?.zoomFactor ?? 1) * (intent.kind === "zoom" ? intent.factor : 1),
+                panX: (pending?.panX ?? 0) + (intent.kind === "pan" ? intent.dx : 0),
+                panY: (pending?.panY ?? 0) + (intent.kind === "pan" ? intent.dy : 0),
             };
             scheduleFrame("wheel", () => {
                 const input = wheelFrameRef.current;
@@ -982,29 +1449,58 @@ export function CanvasSurface({
                 const rect = surfaceRef.current?.getBoundingClientRect();
                 if (!input || !rect) return;
                 const current = displayViewportRef.current;
-                /* 缩放步进收一半：触控板轻擦不再明显放大/缩小，滚轮需要多滚一点才有原来幅度 */
-                const factor = Math.pow(1.055, -input.deltaY / 100);
-                const nextZoom = Math.min(5, Math.max(CANVAS_MIN_ZOOM, current.k * factor));
+                const panned = { x: current.x + input.panX, y: current.y + input.panY, k: current.k };
+                if (input.zoomFactor === 1) {
+                    previewViewport(panned);
+                    return;
+                }
+                const nextZoom = clampCanvasZoom(panned.k * input.zoomFactor);
                 const localX = input.clientX - rect.left;
                 const localY = input.clientY - rect.top;
-                const world = { x: (localX - current.x) / current.k, y: (localY - current.y) / current.k };
+                const world = { x: (localX - panned.x) / panned.k, y: (localY - panned.y) / panned.k };
                 previewViewport({ x: localX - world.x * nextZoom, y: localY - world.y * nextZoom, k: nextZoom });
             });
             if (wheelCommitTimerRef.current) clearTimeout(wheelCommitTimerRef.current);
-            wheelCommitTimerRef.current = setTimeout(() => {
+            /* 真正的防抖：一次手势只提交一次。主线程忙时定时器可能夹在两个 wheel 之间触发，
+             * 这时按最后一个 wheel 的时间顺延，而不是中途提交（中途提交 = 全量重渲染 + 按新 scale 换图） */
+            let lateRetries = 0;
+            const scheduleFinish = (wait: number) => {
+                const scheduledFor = performance.now() + wait;
+                wheelCommitTimerRef.current = setTimeout(() => finishWheel(scheduledFor), wait);
+            };
+            const finishWheel = (scheduledFor: number) => {
+                const now = performance.now();
+                const decision = canvasWheelCommitDecision({ now, lastWheelAt: lastWheelAtRef.current, firedLateBy: now - scheduledFor, lateRetries });
+                lateRetries = decision.lateRetries;
+                if (!decision.commit) {
+                    scheduleFinish(decision.wait);
+                    return;
+                }
+                wheelCommitTimerRef.current = null;
                 flushFrame();
                 commitViewport();
+                setSurfaceInteracting(false);
                 onViewportInteractionChange?.(false);
-            }, 140);
+            };
+            scheduleFinish(CANVAS_WHEEL_COMMIT_DELAY_MS);
         },
-        [commitViewport, flushFrame, onViewportInteractionChange, previewViewport, scheduleFrame],
+        [commitViewport, flushFrame, onViewportInteractionChange, previewViewport, scheduleFrame, setSurfaceInteracting],
     );
 
     useEffect(() => {
         const element = surfaceRef.current;
         if (!element) return;
         element.addEventListener("wheel", handleWheel, { passive: false });
-        return () => element.removeEventListener("wheel", handleWheel);
+        /* 指针在顶栏 / Dock / 缩放条上时捏合或 Ctrl+滚轮，浏览器会整页缩放，把整个界面放大。画布页里一律拦下（Figma 同样如此）；
+           画布表面自己的 wheel 已经处理过并 preventDefault，这里只兜外面的。弹窗里的滚动不受影响（只拦 ctrl/meta）。 */
+        const blockPageZoom = (event: WheelEvent) => {
+            if ((event.ctrlKey || event.metaKey) && !event.defaultPrevented) event.preventDefault();
+        };
+        window.addEventListener("wheel", blockPageZoom, { passive: false });
+        return () => {
+            element.removeEventListener("wheel", handleWheel);
+            window.removeEventListener("wheel", blockPageZoom);
+        };
     }, [handleWheel]);
 
     const handlePaneDoubleClick = useCallback(
@@ -1143,6 +1639,11 @@ export function CanvasSurface({
     const worldStyle: CSSProperties = { transform: `translate(${displayViewport.x}px, ${displayViewport.y}px) scale(${displayViewport.k})`, transformOrigin: "0 0" };
     /* LOD 双条件：远景缩放 或 视口内渲染节点过多，任一满足就释放 backdrop-filter */
     const lodLow = displayViewport.k < 0.48 || renderedNodes.length > 40;
+    const lodNodeScale = canvasNodeLodScale(displayViewport.k);
+    const stableNodeMouseDown = useStableCallback(handleNodeMouseDown);
+    const stableNodeConnectStart = useStableCallback(handleConnectStart);
+    const stableNodeResizeEnd = useStableCallback(commitNodeResize);
+    const stableNodeContextMenu = useStableCallback(handleNodeContextMenu);
 
     const canvasStyle: CSSProperties = { background: theme.canvas.backdrop, color: theme.node.text, touchAction: "none", cursor: temporaryPan || interactionMode === "pan" ? "grab" : "default" };
     const gridSize = canvasGridSize(backgroundMode, displayViewport.k);
@@ -1170,7 +1671,7 @@ export function CanvasSurface({
         () => (multiSelectionNodes.length >= 2 ? commonGroupId(displayNodesRef.current, multiSelectionNodes.map((node) => node.id)) : null),
         [multiSelectionNodes],
     );
-    /* 每个组一圈边框 + 左上角可点击的 Group N 菜单；成员取全量节点，避免组跨出视口时边框缩水 */
+    /* 每个组一圈边框 + 左上角可点击的「组 N」菜单（边距与打组时推开非成员用的是同一个 groupFrameBounds）；成员取全量节点，避免组跨出视口时边框缩水 */
     const groupFrames = useMemo(() => {
         const ids = new Set(displayNodesRef.current.map((node) => node.metadata?.groupId).filter((value): value is string => Boolean(value)));
         const frames: { groupId: string; label: string; memberIds: string[]; bounds: CanvasBounds }[] = [];
@@ -1179,7 +1680,7 @@ export function CanvasSurface({
             const members = memberIds.map((id) => getDisplayNode(id)).filter((node): node is CanvasNodeData => Boolean(node));
             if (members.length < 2) return;
             /* 边距用固定世界单位：缩放时组框只由 world transform 跟随，不会因为 k 变化在 commit 瞬间重算跳动 */
-            frames.push({ groupId, label: groupLabels?.get(groupId) || "Group", memberIds, bounds: canvasNodesBounds(members, 18, 22) });
+            frames.push({ groupId, label: groupLabels?.get(groupId) || "组", memberIds, bounds: groupFrameBounds(members) });
         });
         return frames;
     }, [getDisplayNode, groupLabels, visibleNodes]);
@@ -1192,6 +1693,7 @@ export function CanvasSurface({
     const toolbarBounds = activeGroupFrame?.bounds || multiSelectionBounds;
     /* 已打组的选区只留组框实线；再叠一圈白色虚线就成了双层边框 */
     const showSelectionDashedFrame = toolbarActive && Boolean(multiSelectionBounds) && !selectionTouchesGroup;
+    selectionDashedFrameVisibleRef.current = showSelectionDashedFrame;
     const showSelectionToolbar = toolbarActive && multiSelectionNodes.length >= 2 && Boolean(toolbarBounds);
     // 组激活时把工具栏再抬高一点，给组框左上角的 Group N 菜单让位
     const toolbarScreenPosition = toolbarBounds ? toolbarScreenAnchor(toolbarBounds, displayViewport, surfaceSize, activeGroupFrame ? 36 : 12) : null;
@@ -1367,24 +1869,36 @@ export function CanvasSurface({
             data-canvas-interaction-mode={interactionMode}
             data-canvas-temporary-pan={temporaryPan ? "true" : "false"}
             tabIndex={-1}
+            role="application"
+            aria-roledescription="画布"
+            aria-label="画布：Tab 逐个选中节点，方向键移动，Enter 编辑，Delete 删除"
             className={`canvas-surface absolute inset-0 select-none overflow-hidden${surfaceInteracting ? " canvas-interacting" : ""}`}
             style={canvasStyle}
+            onKeyDown={handleSurfaceKeyDown}
+            onFocus={handleSurfaceFocus}
+            onScroll={(event) => {
+                /* overflow:hidden 的容器仍会被「聚焦屏外元素」滚动，滚了以后所有坐标都错位：始终归零 */
+                const element = event.currentTarget;
+                if (element.scrollTop || element.scrollLeft) {
+                    element.scrollTop = 0;
+                    element.scrollLeft = 0;
+                }
+            }}
             onPointerDownCapture={(event) => {
                 setSurfaceInteracting(true);
                 handlePointerDownCapture(event);
             }}
             onPointerDown={handlePointerDown}
             onPointerMove={(event) => {
+                /* 平移/拖动/框选/连线过程中不算「靠近哪个节点」和多选把手磁吸：
+                 * 指针每动一下都 setState 会让整张画布每帧多一次 commit（性能第 12/13 条） */
+                if (interactionRef.current || connectionRef.current || batchConnectionRef.current) return;
                 updateBatchHandleMagnet(event);
                 updateNearNodeProximity(event);
             }}
             onPointerLeave={() => {
                 setBatchHandleOffset({ x: 0, y: 0 });
                 setNearNodeId(null);
-            }}
-            onWheelCapture={() => setSurfaceInteracting(true)}
-            onWheel={() => {
-                window.setTimeout(() => setSurfaceInteracting(false), 180);
             }}
             onDoubleClick={handlePaneDoubleClick}
             onDrop={onDrop}
@@ -1400,11 +1914,18 @@ export function CanvasSurface({
                 <div
                     ref={backgroundLayerRef}
                     data-canvas-grid
-                    className="pointer-events-none absolute inset-0"
+                    className="pointer-events-none absolute"
                     style={{
+                        /* 外扩 overscan 的独立合成层，平移靠 transform（见 canvasGridOffset），性能第 12 条 */
+                        left: -CANVAS_GRID_OVERSCAN_PX,
+                        top: -CANVAS_GRID_OVERSCAN_PX,
+                        width: `calc(100% + ${CANVAS_GRID_OVERSCAN_PX * 2}px)`,
+                        height: `calc(100% + ${CANVAS_GRID_OVERSCAN_PX * 2}px)`,
                         backgroundImage: canvasGridImage(backgroundMode, theme, displayViewport.k),
                         backgroundSize: `${gridSize}px ${gridSize}px`,
-                        backgroundPosition: `${displayViewport.x}px ${displayViewport.y}px`,
+                        backgroundPosition: "0 0",
+                        transform: canvasGridTransform(displayViewport.x, displayViewport.y, gridSize),
+                        willChange: "transform",
                         opacity: canvasGridOpacity(displayViewport.k),
                     }}
                 />
@@ -1528,35 +2049,46 @@ export function CanvasSurface({
                                 }}
                             />
                         ))}
+                        <CanvasLiveScaleContext.Provider value={liveScaleStore}>
                         {renderedNodes.map((node) => {
                             const viewProps = getNodeViewProps(node);
                             const loadImage = mediaLoadIds.has(node.id) || lowZoomVideoLoadIds.has(node.id);
+                            const isSelected = activeSelectedNodeIds.has(node.id);
+                            const isConnectionTarget = connection?.targetNodeId === node.id || batchConnection?.targetNodeId === node.id;
+                            const isNear = nearNodeId === node.id;
+                            const isConnecting = connection?.nodeId === node.id;
+                            /* 手柄可见的节点拿精确缩放，其余拿 LOD 档位：缩放提交时只有跨档节点重渲染 */
+                            const nodeScale = isSelected || isConnectionTarget || isNear || isConnecting || viewProps.showPanel ? displayViewport.k : lodNodeScale;
                             return (
                                 <CanvasNode
                                     key={node.id}
                                     {...nodeProps}
                                     {...viewProps}
+                                    resourceLabel={viewProps.resourceLabel ?? resourceReferenceByNodeId.get(node.id)}
                                     loadImage={loadImage}
                                     data={node}
-                                    scale={displayViewport.k}
-                                    isSelected={activeSelectedNodeIds.has(node.id)}
+                                    scale={nodeScale}
+                                    isSelected={isSelected}
                                     isRelated={relatedNodeIds.has(node.id)}
-                                    isFocusRelated={activeSelectedNodeIds.has(node.id) || relatedNodeIds.has(node.id)}
-                                    isConnectionTarget={connection?.targetNodeId === node.id || batchConnection?.targetNodeId === node.id}
-                                    isNear={nearNodeId === node.id}
-                                    connectingHandleSide={connection?.nodeId === node.id ? (connection.handleType === "source" ? "right" : "left") : null}
-                                    isConnecting={connection?.nodeId === node.id}
+                                    isFocusRelated={isSelected || relatedNodeIds.has(node.id)}
+                                    isConnectionTarget={isConnectionTarget}
+                                    isNear={isNear}
+                                    tabStop={node.id === tabStopNodeId}
+                                    connectingHandleSide={isConnecting && connection ? (connection.handleType === "source" ? "right" : "left") : null}
+                                    isConnecting={isConnecting}
                                     animateSize={!connectedNodeIds.has(node.id)}
-                                    renderPanel={renderPanel}
+                                    /* 面板渲染器只给打开面板的节点：它随页面状态换引用，给所有节点会让 memo 全部失效 */
+                                    renderPanel={viewProps.showPanel ? renderPanel : undefined}
                                     renderNodeContent={renderNode}
-                                    onMouseDown={handleNodeMouseDown}
-                                    onConnectStart={handleConnectStart}
+                                    onMouseDown={stableNodeMouseDown}
+                                    onConnectStart={stableNodeConnectStart}
                                     onResize={previewNodeResize}
-                                    onResizeEnd={commitNodeResize}
-                                    onContextMenu={handleNodeContextMenu}
+                                    onResizeEnd={stableNodeResizeEnd}
+                                    onContextMenu={stableNodeContextMenu}
                                 />
                             );
                         })}
+                        </CanvasLiveScaleContext.Provider>
                         {selectionStyle ? <div className="pointer-events-none absolute border" style={{ ...selectionStyle, borderColor: theme.canvas.selectionStroke, background: theme.canvas.selectionFill }} /> : null}
                         {showSelectionDashedFrame && multiSelectionBounds ? (
                             <div
@@ -1610,6 +2142,24 @@ export function CanvasSurface({
                 <div className="pointer-events-none absolute inset-0" style={{ zIndex: 85 }}>
                     {groupFrames.map((frame) => {
                         const { left, top } = groupLabelScreenAnchor(frame.bounds, displayViewport, surfaceSize);
+                        if (editingGroupId === frame.groupId && onRenameGroup) {
+                            return (
+                                <GroupNameInput
+                                    key={frame.groupId}
+                                    elementRef={(element) => {
+                                        if (element) groupLabelElsRef.current.set(frame.groupId, element);
+                                        else groupLabelElsRef.current.delete(frame.groupId);
+                                    }}
+                                    initial={frame.label}
+                                    transform={`translate(${left}px, ${top}px)`}
+                                    theme={theme}
+                                    onDone={(value) => {
+                                        setEditingGroupId(null);
+                                        if (value !== null && value !== frame.label) onRenameGroup(frame.groupId, value);
+                                    }}
+                                />
+                            );
+                        }
                         return (
                             /* 组名就是一行纯文字：不要边框、底色、图标或胶囊按钮，直接落在组框左上角上方。
                              * 保留点击/拖动能力，但外观上不附加任何组件。 */
@@ -1622,7 +2172,7 @@ export function CanvasSurface({
                                 type="button"
                                 data-canvas-group-label={frame.groupId}
                                 aria-label={`${frame.label} 菜单`}
-                                title="点击弹出组工具栏，拖动可整组移动"
+                                title={onRenameGroup ? "点击弹出组工具栏，拖动可整组移动，双击重命名" : "点击弹出组工具栏，拖动可整组移动"}
                                 className="pointer-events-auto absolute left-0 top-0 whitespace-nowrap"
                                 style={{
                                     /* 首帧给个位置，随后由 syncScreenAnchors 逐帧直接写 transform */
@@ -1639,9 +2189,25 @@ export function CanvasSurface({
                                     margin: 0,
                                     cursor: "pointer",
                                 }}
-                                onPointerDown={(event) => handleGroupLabelPointerDown(event, frame)}
+                                onPointerDown={(event) => {
+                                    /* 按下会把指针捕获到画布（为了整组拖动），dblclick 因此到不了组名：在按下时自己判双击 */
+                                    const last = groupLabelPressRef.current;
+                                    const now = performance.now();
+                                    groupLabelPressRef.current = { groupId: frame.groupId, at: now, x: event.clientX, y: event.clientY };
+                                    if (onRenameGroup && event.button === 0 && last?.groupId === frame.groupId && now - last.at < 400 && Math.hypot(event.clientX - last.x, event.clientY - last.y) < 6) {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        groupLabelPressRef.current = null;
+                                        setEditingGroupId(frame.groupId);
+                                        return;
+                                    }
+                                    handleGroupLabelPointerDown(event, frame);
+                                }}
                                 onClick={(event) => event.stopPropagation()}
-                                onDoubleClick={(event) => event.stopPropagation()}
+                                onDoubleClick={(event) => {
+                                    event.stopPropagation();
+                                    if (onRenameGroup) setEditingGroupId(frame.groupId);
+                                }}
                                 onContextMenu={(event) => {
                                     event.preventDefault();
                                     event.stopPropagation();
@@ -1651,7 +2217,7 @@ export function CanvasSurface({
                             </button>
                         );
                     })}
-                    {showSelectionToolbar && toolbarScreenPosition ? (
+                    {showSelectionToolbar && toolbarScreenPosition && !editingGroupId ? (
                         /* 外层只负责定位：transform 由同步器逐帧改写，内部工具栏尺寸恒定不随画布缩放 */
                         <div
                             ref={toolbarAnchorElRef}
@@ -1673,6 +2239,21 @@ export function CanvasSurface({
                         </div>
                     ) : null}
                 </div>
+            ) : null}
+            {searchOpen ? (
+                <CanvasSearchBar
+                    theme={theme}
+                    query={searchQuery}
+                    total={searchMatches.length}
+                    activeIndex={searchIndex}
+                    focusNonce={searchFocusNonce}
+                    onQueryChange={(value) => {
+                        setSearchQuery(value);
+                        setSearchIndex(-1);
+                    }}
+                    onStep={stepSearch}
+                    onClose={closeSearch}
+                />
             ) : null}
             {connection ? (
                 <div
@@ -1713,6 +2294,25 @@ export function CanvasSurface({
 }
 
 const EMPTY_NODE_IDS = new Set<string>();
+const EMPTY_RESOURCE_LABELS = new Map<string, CanvasResourceReference>();
+
+/** 点阵层四周外扩的像素：≥ 最大网格间距（线框 32px × 最大缩放 5 = 160px），平移取模后边缘永远盖满 */
+export const CANVAS_GRID_OVERSCAN_PX = 192;
+
+/**
+ * 点阵层的平移：层本身从 (-overscan, -overscan) 开始、background-position 固定 0 0，
+ * 只需平移 ((viewport + overscan) mod gridSize)，图案就与原来 background-position = viewport 的效果逐像素一致。
+ */
+export function canvasGridOffset(x: number, y: number, gridSize: number) {
+    const size = gridSize > 0 && Number.isFinite(gridSize) ? gridSize : 1;
+    const wrap = (value: number) => (((value + CANVAS_GRID_OVERSCAN_PX) % size) + size) % size;
+    return { x: wrap(x), y: wrap(y) };
+}
+
+function canvasGridTransform(x: number, y: number, gridSize: number) {
+    const offset = canvasGridOffset(x, y, gridSize);
+    return `translate3d(${offset.x}px, ${offset.y}px, 0)`;
+}
 
 function canvasGridSize(backgroundMode: CanvasBackgroundMode, scale: number) {
     /* 低缩放时不跟着缩：22px * 0.25 = 5.5px 间距会把点糊成一片灰雾 */
@@ -1909,5 +2509,51 @@ function CanvasMiniMap({
                 />
             </div>
         </div>
+    );
+}
+
+/** 组标题内联改名（D3）：Enter / 失焦提交，Esc 取消；空名 = 恢复默认「组 N」。按键不冒泡到画布 */
+function GroupNameInput({ elementRef, initial, transform, theme, onDone }: { elementRef: (element: HTMLInputElement | null) => void; initial: string; transform: string; theme: CanvasTheme; onDone: (value: string | null) => void }) {
+    const inputRef = useRef<HTMLInputElement | null>(null);
+    const doneRef = useRef(false);
+    useLayoutEffect(() => {
+        inputRef.current?.focus({ preventScroll: true });
+        inputRef.current?.select();
+    }, []);
+    const finish = (commit: boolean) => {
+        if (doneRef.current) return;
+        doneRef.current = true;
+        onDone(commit ? inputRef.current?.value.replace(/\s+/g, " ").trim() ?? "" : null);
+    };
+    return (
+        <input
+            ref={(element) => {
+                inputRef.current = element;
+                elementRef(element);
+            }}
+            data-canvas-group-name-input
+            data-canvas-no-drag
+            aria-label="组名称"
+            defaultValue={initial}
+            maxLength={GROUP_NAME_MAX_LENGTH}
+            className="pointer-events-auto absolute left-0 top-0 rounded-md border px-1.5 outline-none"
+            style={{ transform, marginTop: -4, height: 22, width: 180, fontSize: 11, fontWeight: 600, color: theme.node.text, background: theme.toolbar.panel, borderColor: theme.node.activeStroke }}
+            onKeyDown={(event) => {
+                event.stopPropagation();
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter") {
+                    event.preventDefault();
+                    finish(true);
+                } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    finish(false);
+                }
+            }}
+            onBlur={() => finish(true)}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+        />
     );
 }

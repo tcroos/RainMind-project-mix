@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { CANVAS_LAYERS, canvasLayerVar, canvasZ, type CanvasLayer } from "./canvas-layers";
 
-const ORDER: CanvasLayer[] = ["world", "node", "nodeSelected", "hoverToolbar", "selectionToolbar", "nodePanel", "interaction", "dock", "agent", "topbar", "menu", "modal", "portalPopover"];
+const ORDER: CanvasLayer[] = ["world", "node", "nodeSelected", "hoverToolbar", "selectionToolbar", "nodePanel", "interaction", "dock", "agent", "topbar", "agentSheet", "menu", "modal", "portalPopover"];
 
 describe("画布层级表", () => {
     it("从低到高严格递增：悬停条 < 选中条 < 生成面板 < 底栏 < Agent < 顶栏 < 菜单 < Modal", () => {
@@ -13,6 +13,11 @@ describe("画布层级表", () => {
         for (let index = 1; index < ORDER.length; index += 1) {
             expect(CANVAS_LAYERS[ORDER[index]]).toBeGreaterThan(CANVAS_LAYERS[ORDER[index - 1]]);
         }
+    });
+
+    it("手机全屏 Agent 面板压住顶栏，但仍在右键菜单/Modal 之下", () => {
+        expect(CANVAS_LAYERS.agentSheet).toBeGreaterThan(CANVAS_LAYERS.topbar);
+        expect(CANVAS_LAYERS.agentSheet).toBeLessThan(CANVAS_LAYERS.menu);
     });
 
     it("悬停工具条不能压 Agent 面板，多选工具条不能压顶栏", () => {

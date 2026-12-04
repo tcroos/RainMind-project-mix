@@ -94,6 +94,12 @@ export type SubmissionRejection = { status: number; idempotencyKey: string; requ
 
 type RefundPointsInput = WalletClockInput & {
     submissionRejection?: SubmissionRejection;
+    /**
+     * The charge belongs to the fenced execution itself (e.g. an Agent planning/review call billed through the
+     * system AI route) and is never written into any generation task's billing. The lease on the fenced task is
+     * still verified; the refund is only allowed when no generation task claims the source record.
+     */
+    detachedFromTask?: boolean;
     userId: string;
     sourceRecordId?: string;
     sourceIdempotencyKey?: string;
@@ -399,7 +405,13 @@ async function refundPostgresPoints(input: RefundPointsInput & { idempotencyKey:
                AND (payload->'billing'->>'pointsRecordId' = $2 OR payload->'upstream'->>'pointsRecordId' = $2)
              FOR UPDATE`, [input.userId, source.id, fence?.taskId || null, fence?.workerId || null],
         );
-        if (fence && !tasks.rows.length) throw new GenerationTaskFenceLostError();
+        if (fence && !tasks.rows.length) {
+            if (!input.detachedFromTask) throw new GenerationTaskFenceLostError();
+            // Detached system-AI charge (Agent planning/review): the held lease above already proves this executor
+            // still owns the run. Refuse only when another generation task claims the same consume record.
+            const claimed = await client.query("SELECT id FROM generation_tasks WHERE user_id=$1 AND (payload->'billing'->>'pointsRecordId' = $2 OR payload->'upstream'->>'pointsRecordId' = $2) LIMIT 1", [input.userId, source.id]);
+            if (claimed.rows.length) throw new GenerationTaskFenceLostError();
+        }
         for (const task of tasks.rows) if (!input.submissionRejection || !fence) assertTaskRefundEligible(task);
 
         const restored = resolveRefund(source, context.clock.date, Boolean(context.wallet && context.assignment?.id === context.wallet.assignmentId), context.wallet);
@@ -639,7 +651,7 @@ function refundFilePoints(db: AuthDatabase, input: RefundPointsInput & { idempot
 function assertTaskRefundEligible(task: { status: string; payload: Record<string, unknown>; last_upstream_status?: string }) {
     if (task.status === "success" || task.payload.result) throw new AuthInputError("任务结果已完成，不能退款");
     if (task.status !== "error" && task.status !== "cancelled") throw new AuthInputError("任务尚未确认失败或取消，不能退款");
-    if (task.status === "cancelled" && !/^(cancelled_before_submission|cancelled_upstream_(cancelled|canceled|failed|error|rejected))$/.test(task.last_upstream_status || "")) {
+    if (task.status === "cancelled" && !/^(cancelled_before_submission|cancelled_in_flight|cancelled_upstream_(cancelled|canceled|failed|error|rejected))$/.test(task.last_upstream_status || "")) {
         throw new AuthInputError("上游取消结果尚未确认，暂不能退款");
     }
 }

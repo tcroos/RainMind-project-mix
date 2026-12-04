@@ -17,6 +17,7 @@ import { type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData
 
 import { CanvasClipboard, CanvasGenerationRequest, CanvasHistoryEntry, PendingConnectionCreate } from "./canvas-page-elements";
 import type { CanvasTaskCommitIdentity } from "./canvas-task-commit-guard";
+import { createCanvasHoverStore } from "../utils/canvas-hover-store";
 
 export function useCanvasPageState() {
     const { message, modal } = App.useApp();
@@ -82,7 +83,10 @@ export function useCanvasPageState() {
     const [size, setSize] = useState({ width: 1200, height: 720 });
     const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
     const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
-    const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+    /* 悬停节点不放页面根状态（否则每次悬停整页重渲染，性能第 13 条）：独立 store，只由 CanvasSurface 订阅。
+     * setHoveredNodeId 签名与 setState 相同，原调用点不变。 */
+    const [hoverStore] = useState(createCanvasHoverStore);
+    const setHoveredNodeId = hoverStore.set;
     const [pendingConnectionCreate, setPendingConnectionCreate] = useState<PendingConnectionCreate | null>(null);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
@@ -116,8 +120,15 @@ export function useCanvasPageState() {
     const [collapsingBatchIds, setCollapsingBatchIds] = useState<Set<string>>(new Set());
     const [openingBatchIds, setOpeningBatchIds] = useState<Set<string>>(new Set());
     const [isNodeDragging, setIsNodeDragging] = useState(false);
+    /** 链式生成 / 连线新建后让视口平滑跟到新节点（第六批 C4）；nonce 保证同一节点也能再次触发，画布层消费 */
+    const [followNodeRequest, setFollowNodeRequest] = useState<{ nodeIds: string[]; nonce: number } | null>(null);
+    const requestFollowNodes = useCallback((nodeIds: string[]) => {
+        if (nodeIds.length) setFollowNodeRequest((current) => ({ nodeIds, nonce: (current?.nonce || 0) + 1 }));
+    }, []);
 
     const nodesRef = useRef(nodes);
+    /** 「单击选中」打开生成面板的节点：这个节点的面板挂载时不抢焦点（焦点留在画布，见 utils/canvas-keyboard-focus.ts） */
+    const quietPanelNodeIdRef = useRef<string | null>(null);
     const connectionsRef = useRef(connections);
     const selectedNodeIdsRef = useRef(selectedNodeIds);
     const viewportRef = useRef(viewport);
@@ -185,7 +196,7 @@ export function useCanvasPageState() {
         setSelectedNodeIds,
         selectedConnectionId,
         setSelectedConnectionId,
-        hoveredNodeId,
+        hoverStore,
         setHoveredNodeId,
         pendingConnectionCreate,
         setPendingConnectionCreate,
@@ -256,7 +267,10 @@ export function useCanvasPageState() {
         setOpeningBatchIds,
         isNodeDragging,
         setIsNodeDragging,
+        followNodeRequest,
+        requestFollowNodes,
         nodesRef,
+        quietPanelNodeIdRef,
         connectionsRef,
         selectedNodeIdsRef,
         viewportRef,

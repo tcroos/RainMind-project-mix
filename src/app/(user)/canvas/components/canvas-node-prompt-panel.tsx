@@ -24,6 +24,7 @@ import { imageTierMatchesModel, normalizeImageTiers, resolveImageTierId } from "
 import { CanvasVideoGroupedModelPicker } from "./canvas-video-grouped-model-picker";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasGenerationMode, type CanvasNodeData } from "../types";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
+import { focusCanvasSurface } from "../utils/canvas-keyboard-focus";
 import { buildCanvasNodeConfig, canvasAudioConfigPatch, canvasVideoConfigPatch } from "../utils/canvas-node-config";
 import { canvasModelConfigPatch } from "../utils/canvas-model-capabilities";
 import { PANORAMA_IMAGE_SIZE } from "../utils/canvas-panorama";
@@ -93,9 +94,11 @@ type CanvasNodePromptPanelProps = {
     onRemoveReference?: (connectionIds: string[]) => void;
     expandedMode?: boolean;
     onCloseExpanded?: () => void;
+    /** 挂载时是否把焦点放进提示词框。单击选中打开的面板传 false：焦点留在画布，Delete/复制等快捷键作用于节点；按 Enter 再进入输入 */
+    autoFocus?: boolean;
 };
 
-export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], onImageSettingsOpenChange, onLocateReference, onRemoveReference, expandedMode = false, onCloseExpanded }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], onImageSettingsOpenChange, onLocateReference, onRemoveReference, expandedMode = false, onCloseExpanded, autoFocus = true }: CanvasNodePromptPanelProps) {
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const themeName = useThemeStore((state) => state.theme);
@@ -375,7 +378,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
             <div className={`${expandedMode ? "relative min-h-0 min-w-0 flex-1" : "relative"}`}>
                 <CanvasResourceMentionTextarea
                     ref={promptTextareaRef}
-                    autoFocus
+                    autoFocus={expandedMode || autoFocus}
                     rows={expandedMode ? 4 : 3}
                     value={prompt}
                     references={mentionReferences}
@@ -388,6 +391,13 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                     className={`${expandedMode ? "h-full min-h-0 min-w-0 overscroll-contain px-0 py-2 text-[18px] leading-[30px]" : "block px-0 py-0 text-[16px] leading-[28.8px]"} w-full resize-none overscroll-contain border-0 bg-transparent outline-none placeholder:text-transparent [scrollbar-width:thin!important] [&::-webkit-scrollbar]:!block [&::-webkit-scrollbar]:!w-2 [&::-webkit-scrollbar-track]:!bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:!bg-current/40`}
                     style={{ color: theme.node.text, WebkitTextFillColor: "transparent", caretColor: theme.node.text, cursor: "text", scrollbarWidth: "thin", scrollbarColor: "rgba(127,127,127,.55) transparent", scrollbarGutter: "stable both-edges", overflowX: "hidden", overflowY: "auto", ...(expandedMode ? { fontSize: "18px", lineHeight: "30px", paddingLeft: "8px", paddingRight: "16px" } : { fontSize: `${promptFontSize}px`, lineHeight: `${promptLineHeight}px`, height: `${promptHeight}px`, paddingLeft: "12px", paddingRight: "16px" }) }}
                     onScroll={syncPromptScrollbar}
+                    onKeyDown={(event) => {
+                        /* Esc：退出输入回到「选中」态——焦点交还画布容器，选区和面板都保留（@ 菜单打开时由组件先关菜单，不会走到这里）。
+                         * preventDefault 让页面级 Esc（关面板、清选区）跳过这一次；放大模式在 Modal 里，交给 Modal 自己关。 */
+                        if (event.key !== "Escape" || expandedMode || event.nativeEvent.isComposing) return;
+                        event.preventDefault();
+                        focusCanvasSurface(event.currentTarget);
+                    }}
                     placeholder={promptPlaceholder(mode, hasImageContent, hasTextContent, isPanorama)}
                 />
                 {promptHasOverflow ? (

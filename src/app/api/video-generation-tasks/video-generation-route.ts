@@ -42,7 +42,7 @@ import { signedVideoBillingHeaders } from "@/lib/server/system-ai-billing";
 import { videoSubmissionChannelFingerprint } from "@/lib/server/video-submission-recovery";
 import { systemAiIdempotencyKey, systemAiPointsIdempotencyKey } from "@/lib/server/system-ai-billing";
 import { signVideoQuote, verifyVideoQuote } from "@/lib/server/system-ai-billing";
-import { videoBillingInputIdentity, videoCharge, videoGenerationSemanticIdentity, videoQuoteSignatureIdentity, videoReferenceIdentity, type VideoGenerationQuote } from "@/lib/video-generation-quote";
+import { videoBillingInputIdentity, videoCharge, videoGenerationSemanticIdentity, videoQuoteGenerationConfig, videoQuoteSignatureIdentity, videoReferenceIdentity, type VideoGenerationQuote } from "@/lib/video-generation-quote";
 
 const CREATE_PATHS = ["/video/generations", "/videos/generations", "/videos/videos", "/videos"];
 // Keep one quote request from monopolizing the per-user quote limiter or ffprobe
@@ -213,7 +213,7 @@ export async function POST(request: Request) {
                 const actualTargetId = clean(taskBody.context?.clientRequestId);
                 const quoteTargetId = taskBody.quoteOnly ? clean(taskBody.quoteTargetId) : clean(taskBody.expectedQuote?.targetId);
                 const targetMismatch = Boolean(quoteTargetId && (!actualTargetId || quoteTargetId !== actualTargetId));
-                const quoteConfig = { ...(taskBody.config || {}), model: requestedModel };
+                const quoteConfig = videoQuoteGenerationConfig({ ...(taskBody.config || {}), model: requestedModel });
                 const normalizedReferences = normalizeVideoGenerationReferences(taskBody.references);
                 const billingFingerprint = createHash("sha256").update(videoBillingInputIdentity(quoteConfig, normalizedReferences, publicOrigin)).digest("hex");
                 const semanticFingerprint = createHash("sha256").update(videoGenerationSemanticIdentity(quoteConfig, normalizedReferences, publicOrigin)).digest("hex");
@@ -394,7 +394,43 @@ export async function signProviderReference(reference: VideoGenerationReference,
     return { ...reference, url: scope === "reference" ? signReferenceAssetInputUrl(reference.url, publicOrigin, registeredOwnerUserId) : signGenerationAssetInputUrl(reference.url, publicOrigin, registeredOwnerUserId) };
 }
 
+type UpstreamSubmissionStage = { forwarded: boolean };
+
+/**
+ * Submits one video job. Anything that fails before the request leaves this process (reading a reference image,
+ * building the multipart body, an unsupported billing combination) proves nothing was submitted, so it is a
+ * SafeCandidateFailure: the task fails cleanly (no charge was made) instead of parking in needs_review as
+ * 「上游提交结果不确定」.
+ */
 export async function createUpstream(
+    userId: string,
+    origin: string,
+    cookie: string,
+    channel: NonNullable<ReturnType<typeof toSystemGenerationChannel>>,
+    prompt: string,
+    raw: Record<string, unknown>,
+    references: VideoGenerationReference[],
+    multipliers: Awaited<ReturnType<typeof getAuthSettings>>["generationPointMultipliers"],
+    billingRequestId: string,
+) {
+    const stage: UpstreamSubmissionStage = { forwarded: false };
+    try {
+        return await submitUpstream(stage, userId, origin, cookie, channel, prompt, raw, references, multipliers, billingRequestId);
+    } catch (error) {
+        if (stage.forwarded || error instanceof SafeCandidateFailure || error instanceof VideoSubmissionUncertainError) throw error;
+        console.warn("Video submission failed before reaching the provider", { channelId: channel.channelId, model: channel.model, error: error instanceof Error ? error.message : String(error) });
+        throw new SafeCandidateFailure(`${error instanceof Error && error.message ? error.message : "视频请求未能发出"}（视频未提交，未扣积分）`);
+    }
+}
+
+/** A system-proxy response the proxy produced itself, before forwarding (fence/billing/quote/config checks). */
+export function isProxyRejectionBeforeForwarding(channelBaseUrl: string, response: Pick<Response, "status" | "headers">) {
+    if (!channelBaseUrl.trim().startsWith("/") || response.status >= 500) return false;
+    return !["x-vozeb-pro-upstream-url", "x-vozeb-pro-settlement-status", "x-vozeb-pro-points-record-id"].some((header) => response.headers.has(header));
+}
+
+async function submitUpstream(
+    stage: UpstreamSubmissionStage,
     userId: string,
     origin: string,
     cookie: string,
@@ -418,7 +454,7 @@ export async function createUpstream(
     const dimensions = videoDimensions(raw.size, raw.vquality);
     const generateAudio = raw.videoGenerateAudio !== false && raw.videoGenerateAudio !== "false";
     if (isGeminiVideoChannel(channel)) {
-        return createGeminiVideoUpstream({ userId, origin, cookie, channel, prompt, raw, references, generateAudio, multipliers, billingRequestId });
+        return createGeminiVideoUpstream({ userId, origin, cookie, channel, prompt, raw, references, generateAudio, multipliers, billingRequestId, stage });
     }
     const xinbiapiVideo = channel.channelId === "xinbiapi-video";
     const requestPrompt = xinbiapiVideo ? withXinbiapiReferenceTags(prompt, references) : prompt;
@@ -542,6 +578,7 @@ export async function createUpstream(
     const imageToVideoPath = images.length || firstFrameUrl ? channel.advancedConfig?.imageToVideoPath?.trim() : "";
     const createPaths = globalPreset ? [globalPreset.createPath] : imageToVideoPath ? [imageToVideoPath] : resolvedProviderCreatePaths(channel.advancedConfig, "video", CREATE_PATHS);
     for (const path of createPaths) {
+        stage.forwarded = true;
         const response = await proxyFetch(origin, channel.baseUrl, path, cookie, {
             method: "POST",
             headers: {
@@ -558,7 +595,7 @@ export async function createUpstream(
         const text = await response.text();
         if (!response.ok) {
             lastError = readVideoProviderHttpError(text, response.status);
-            if (!SAFE_CREATE_FAILURE_STATUSES.has(response.status)) throw new Error(lastError);
+            if (!SAFE_CREATE_FAILURE_STATUSES.has(response.status) && !isProxyRejectionBeforeForwarding(channel.baseUrl, response)) throw new Error(lastError);
             continue;
         }
         let data: unknown;
@@ -612,6 +649,7 @@ async function createGeminiVideoUpstream(input: {
     generateAudio: boolean;
     multipliers: Awaited<ReturnType<typeof getAuthSettings>>["generationPointMultipliers"];
     billingRequestId: string;
+    stage: UpstreamSubmissionStage;
 }) {
     const payload = await buildGeminiVideoRequest({
         prompt: input.prompt,
@@ -624,6 +662,7 @@ async function createGeminiVideoUpstream(input: {
         cookie: input.cookie,
     });
     const path = geminiVideoCreatePath(input.channel.model);
+    input.stage.forwarded = true;
     const response = await proxyFetch(input.origin, input.channel.baseUrl, path, input.cookie, {
         method: "POST",
         headers: {
@@ -640,7 +679,7 @@ async function createGeminiVideoUpstream(input: {
     const text = await response.text();
     if (!response.ok) {
         const message = readVideoProviderHttpError(text, response.status);
-        if (SAFE_CREATE_FAILURE_STATUSES.has(response.status)) throw new SafeCandidateFailure(message);
+        if (SAFE_CREATE_FAILURE_STATUSES.has(response.status) || isProxyRejectionBeforeForwarding(input.channel.baseUrl, response)) throw new SafeCandidateFailure(message);
         throw new Error(message);
     }
     let data: unknown;

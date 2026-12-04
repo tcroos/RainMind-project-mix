@@ -35,13 +35,11 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
         selectedNodeIds,
         setSelectedNodeIds,
         setSelectedConnectionId,
-        hoveredNodeId,
         setPendingConnectionCreate,
         setContextMenu,
         toolbarNodeId,
         setToolbarNodeId,
         nodeImageSettingsOpen,
-        dialogNodeId,
         setDialogNodeId,
         infoNodeId,
         cropNodeId,
@@ -57,6 +55,7 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
         selectedNodeIdsRef,
         viewportRef,
         generateNodeRef,
+        requestFollowNodes,
     } = state;
 
     const screenToCanvas = useCallback((clientX: number, clientY: number) => {
@@ -177,13 +176,15 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
                 setSelectedConnectionId(null);
                 if (type !== CanvasNodeType.Text && type !== CanvasNodeType.Audio) setDialogNodeId(newNode.id);
                 setPendingConnectionCreate(null);
+                /* 新节点落在视口外时平滑跟过去（第六批 C4） */
+                requestFollowNodes([newNode.id]);
             } catch (error) {
                 console.error("Canvas connection-create failed", error);
                 message.error("连线创建失败，请重新尝试");
                 setPendingConnectionCreate(null);
             }
         },
-        [effectiveConfig, message, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setDialogNodeId, setPendingConnectionCreate],
+        [effectiveConfig, message, nodesRef, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setDialogNodeId, setPendingConnectionCreate, requestFollowNodes],
     );
 
     const cancelPendingConnectionCreate = useCallback(() => {
@@ -201,7 +202,6 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
     const emotionNode = emotionNodeId ? nodeById.get(emotionNodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
     const hasMultipleSelectedNodes = selectedNodeIds.size > 1;
-    const activeNodeId = hasMultipleSelectedNodes ? null : hoveredNodeId || (selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null);
     const batchChildCountById = useMemo(() => {
         const map = new Map<string, number>();
         nodes.forEach((node) => {
@@ -222,22 +222,6 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
         });
         return map;
     }, [nodeById, nodes]);
-    const relatedHighlight = useMemo(() => {
-        const nodeIds = new Set<string>();
-        const connectionIds = new Set<string>();
-
-        if (!activeNodeId) return { nodeIds, connectionIds };
-
-        nodeIds.add(activeNodeId);
-        connections.forEach((connection) => {
-            if (connection.fromNodeId !== activeNodeId && connection.toNodeId !== activeNodeId) return;
-            connectionIds.add(connection.id);
-            nodeIds.add(connection.fromNodeId);
-            nodeIds.add(connection.toNodeId);
-        });
-
-        return { nodeIds, connectionIds };
-    }, [activeNodeId, connections]);
 
     const configNodeIds = useMemo(() => nodes.filter((node) => node.type === CanvasNodeType.Config).map((node) => node.id), [nodes]);
     const resourceReferenceIndexCacheRef = useRef<{ nodes: CanvasNodeData[]; connections: typeof connections; index: CanvasResourceReferenceIndex } | null>(null);
@@ -253,9 +237,8 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
         configNodeIds.forEach((nodeId) => map.set(nodeId, buildNodeGenerationInputs(nodeId, nodes, connections, resourceReferenceIndex)));
         return map;
     }, [configNodeIds, resourceReferenceIndex]);
-    const resourceContextNodeId = dialogNodeId || activeNodeId;
-    const canvasResourceReferences = useMemo(() => resourceReferenceIndex.all(resourceContextNodeId), [resourceContextNodeId, resourceReferenceIndex]);
-    const resourceReferenceByNodeId = useMemo(() => new Map(canvasResourceReferences.map((reference) => [reference.nodeId, reference])), [canvasResourceReferences]);
+    /* 悬停相关的派生（关联高亮 relatedHighlight、资源角标 resourceReferenceByNodeId）已下沉到 CanvasSurface：
+     * 它订阅独立的 hover store，悬停不再让整页重渲染（性能第 13 条）。这里只把索引交出去。 */
     const mentionReferencesByNodeId = useMemo(() => {
         const map = new Map<string, ReturnType<typeof resourceReferenceIndex.forNode>>();
         nodes.forEach((node) => map.set(node.id, resourceReferenceIndex.forNode(node.id)));
@@ -325,14 +308,10 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
         emotionNode,
         previewNode,
         hasMultipleSelectedNodes,
-        activeNodeId,
         batchChildCountById,
         batchMotionById,
-        relatedHighlight,
         configInputsById,
-        resourceContextNodeId,
-        canvasResourceReferences,
-        resourceReferenceByNodeId,
+        resourceReferenceIndex,
         mentionReferencesByNodeId,
         agentSnapshot,
         applyAgentOps,

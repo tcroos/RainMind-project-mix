@@ -3,10 +3,11 @@ import { nanoid } from "nanoid";
 
 import { createClientSessionEpoch, type ClientSessionStamp } from "@/lib/client-session-epoch";
 import type { CanvasProject, CanvasProjectSummary } from "@/lib/canvas-project-contract";
-import { applyCanvasProjectMutation, createCanvasProjectMutation, hasCanvasProjectMutationChanges } from "@/lib/canvas-project-mutation";
+import { applyCanvasProjectMutation, canvasValuesEqual, createCanvasProjectMutation, hasCanvasProjectMutationChanges } from "@/lib/canvas-project-mutation";
 import { summarizeCanvasProjectRecord } from "@/lib/canvas-project-summary";
 import { CanvasProjectRequestError, createCanvasProject, deleteCanvasProjects as deleteCanvasProjectsRequest, getCanvasProject, listCanvasProjectSummaries, saveCanvasProjectMutation } from "@/services/api/canvas-projects";
 import { useUserStore } from "@/stores/use-user-store";
+import { draftConflictingNodeIds, rebaseDraftNodesOnServer, type CanvasDraftBase } from "./canvas-draft-rebase";
 
 export type { CanvasProject, CanvasProjectSummary } from "@/lib/canvas-project-contract";
 
@@ -235,6 +236,13 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
         const project = get().projects.find((item) => item.id === id);
         if (!session.userId || !project) return;
         clearProjectSave(session, id);
+        if (keepalive) {
+            /* 页面即将卸载：在进队列之前同步写本地草稿。
+             * 断网时前一笔保存还卡在静默重试的等待里，keepalive 这笔排在它后面，
+             * 放在队列回调里写草稿的话页面卸载前根本轮不到（qa Q12：关页后改动丢失、也不提示恢复）。 */
+            writeLeavingDraft(session, project);
+            cancelProjectSaveRetry(session, id);
+        }
         setProjectSaveState(id, { status: "saving" });
         await startProjectSave(session, project, keepalive);
     },
@@ -307,7 +315,8 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
         if (!session.userId) return;
         clearCanvasProjectDraft(session.userId, id);
         clearAutoRetry(session, id);
-        mutateProject(id, (project) => ({ ...project, ...draft.project }), { force: true });
+        /* 草稿里的生成状态/结果可能比服务端旧（拍快照时还在生成中）：先变基到当前版本，结果不倒退 */
+        mutateProject(id, (project) => ({ ...project, ...draft.project, nodes: rebaseDraftNodesOnServer(draft.project.nodes, project.nodes, draft) }), { force: true });
         bumpProjectRevision(id);
     },
     hasPendingProjectSave: (id) => {
@@ -383,7 +392,7 @@ function startProjectSave(session: ClientSessionStamp, project: CanvasProject, k
             if (keepalive) {
                 /* 页面即将卸载：先同步写一份本地草稿兜底（下次打开时若服务端已一致会静默清掉）。
                  * 浏览器对 keepalive 请求体有 64KB 上限，超限会直接失败且不重试，这时降级为普通 fetch 尽力发送。 */
-                writeCanvasProjectDraft(session.userId, project, base.updatedAt);
+                writeCanvasProjectDraft(session.userId, project, base.updatedAt, base);
                 if (estimateMutationBodyBytes(mutation) > KEEPALIVE_BODY_LIMIT) useKeepalive = false;
             }
             const saved = await saveProjectMutationWithRetry(session, project.id, mutation, useKeepalive, keepalive);
@@ -402,7 +411,7 @@ function startProjectSave(session: ClientSessionStamp, project: CanvasProject, k
                 const message = isConflict ? (error as Error).message || "画布已在其他页面或设备上更新" : offline ? "网络已断开，恢复连接后会自动保存" : saveErrorMessage(error);
                 /* 失败的改动先落一份本地草稿：就算用户直接关掉页面，下次打开也能提示恢复，不会静默丢失 */
                 const base = persistedProjectSnapshots.get(key);
-                if (base) writeCanvasProjectDraft(session.userId, project, base.updatedAt);
+                if (base) writeCanvasProjectDraft(session.userId, project, base.updatedAt, base);
                 const nextRetryAt = !isConflict && isRetryableSaveError(error) ? scheduleAutoRetry(session, project.id) : undefined;
                 const saveState: CanvasProjectSaveState = isConflict ? { status: "conflict", message } : { status: "error", message, ...(nextRetryAt ? { nextRetryAt } : {}), ...(offline ? { offline } : {}) };
                 useCanvasStore.setState((state) => ({ syncError: message, saveStateByProject: { ...state.saveStateByProject, [project.id]: saveState } }));
@@ -414,6 +423,15 @@ function startProjectSave(session: ClientSessionStamp, project: CanvasProject, k
         if (saveQueues.get(key) === operation) saveQueues.delete(key);
     });
     return operation;
+}
+
+/** 同步写「离开前」草稿：只有相对已确认的服务端版本确实有改动时才写，避免留下无意义的草稿 */
+function writeLeavingDraft(session: ClientSessionStamp, project: CanvasProject | undefined) {
+    if (!project || !session.userId || !sessionEpoch.isCurrent(session)) return;
+    const base = persistedProjectSnapshots.get(sessionEpoch.key(session, project.id));
+    if (!base) return;
+    if (!hasCanvasProjectMutationChanges(createCanvasProjectMutation(base, project, "leaving-draft"))) return;
+    writeCanvasProjectDraft(session.userId, project, base.updatedAt, base);
 }
 
 function acknowledgeProjectSnapshot(requested: CanvasProject, acknowledged: CanvasProject) {
@@ -456,6 +474,8 @@ async function saveProjectMutationWithRetry(session: ClientSessionStamp, project
             return keepalive ? await saveCanvasProjectMutation(projectId, mutation, { keepalive: true }) : await saveCanvasProjectMutation(projectId, mutation);
         } catch (error) {
             if (leaving || !isRetryableSaveError(error) || attempt >= SAVE_RETRY_DELAYS.length) throw error;
+            /* 进入静默重试（多半是断网）：先把这份改动落到本地草稿，用户这时直接关页也不会丢 */
+            writeLeavingDraft(session, useCanvasStore.getState().projects.find((item) => item.id === projectId));
             /* 静默重试不改顶栏主文案：首次保存仍显示「保存中…」，用户发起的重试仍是「重试中…」 */
             const phase = useCanvasStore.getState().saveStateByProject[projectId]?.phase;
             setProjectSaveState(projectId, { status: "saving", message: "网络波动，正在重新保存", ...(phase ? { phase } : {}) });
@@ -604,7 +624,7 @@ const DRAFT_STORAGE_PREFIX = "rainmind:canvas-draft:";
 const VIEWPORT_STORAGE_PREFIX = "rainmind:canvas-viewport:";
 
 type CanvasProjectDraftContent = Pick<CanvasProject, "title" | "nodes" | "connections" | "chatSessions" | "activeChatId" | "backgroundMode" | "showImageInfo">;
-export type CanvasProjectDraft = { version: 1; projectId: string; userId: string; savedAt: number; baseUpdatedAt: string; project: CanvasProjectDraftContent };
+export type CanvasProjectDraft = { version: 1; projectId: string; userId: string; savedAt: number; baseUpdatedAt: string; project: CanvasProjectDraftContent } & CanvasDraftBase;
 
 function safeStorage(): Storage | null {
     try {
@@ -619,10 +639,19 @@ function draftStorageKey(userId: string, projectId: string) {
 }
 
 /** 同步写本地草稿（页面卸载时也能完成）；超出配额等失败返回 false */
-export function writeCanvasProjectDraft(userId: string, project: CanvasProject, baseUpdatedAt: string) {
+export function writeCanvasProjectDraft(userId: string, project: CanvasProject, baseUpdatedAt: string, base?: CanvasProject) {
     const storage = safeStorage();
     if (!storage || !userId) return false;
+    /* 记下草稿基于的服务端版本：哪些节点在基线里、用户改过的节点原来什么样。
+     * 下次打开时据此三方合并，服务端之后推进的内容（生成结果、别处新增节点）不会被旧快照盖掉。 */
+    let baseInfo: CanvasDraftBase = {};
+    if (base) {
+        const baseById = new Map(base.nodes.map((node) => [node.id, node]));
+        const baseNodes = project.nodes.map((node) => baseById.get(node.id)).filter((node, index): node is CanvasProject["nodes"][number] => Boolean(node) && !canvasValuesEqual(node, project.nodes[index]));
+        baseInfo = { baseNodeIds: base.nodes.map((node) => node.id), baseNodes };
+    }
     const draft: CanvasProjectDraft = {
+        ...baseInfo,
         version: 1,
         projectId: project.id,
         userId,
@@ -663,8 +692,27 @@ export function clearCanvasProjectDraft(userId: string, projectId: string) {
 
 /** 草稿相对服务端版本是否还有没保存的内容（keepalive 其实已成功时，这里会是 false） */
 export function canvasDraftHasChanges(draft: CanvasProjectDraft, server: CanvasProject) {
-    const mutation = createCanvasProjectMutation(server, { ...server, ...draft.project }, "draft-check");
+    /* 比较前先把草稿变基到服务端：服务端推进的生成状态/结果不算用户改动；比较本身是键序无关的深比较 */
+    const rebased = { ...server, ...draft.project, nodes: rebaseDraftNodesOnServer(draft.project.nodes, server.nodes, draft) };
+    const mutation = createCanvasProjectMutation(server, rebased, "draft-check");
     return hasCanvasProjectMutationChanges(mutation);
+}
+
+/** 恢复草稿会覆盖的、在草稿之后服务端也改过的节点数；老草稿没有基线信息时返回 null */
+export function canvasDraftConflictCount(draft: CanvasProjectDraft, server: CanvasProject) {
+    if (draft.baseUpdatedAt === server.updatedAt) return 0;
+    return draftConflictingNodeIds(draft.project.nodes, server.nodes, draft)?.length ?? null;
+}
+
+/**
+ * 恢复草稿弹窗的正文。只有真的会覆盖草稿之后的改动时才提「覆盖」；
+ * 单标签页里 updatedAt 被本页自己的关页保存或生成结果推进，不能说成「在别处也有更新」。
+ */
+export function canvasDraftRestorePromptText(savedAt: string, conflictCount: number | null) {
+    const lead = `${savedAt} 的一些改动没能保存到服务器，已在本机保留了一份。`;
+    if (conflictCount === null) return `${lead}之后画布内容也有更新（可能来自生成结果或其他标签页），恢复会用本地改动覆盖对应的内容。要恢复吗？`;
+    if (conflictCount > 0) return `${lead}其中 ${conflictCount} 个节点在那之后又被改过（可能来自其他标签页或设备），恢复会用本地版本覆盖这些节点。要恢复吗？`;
+    return `${lead}要恢复这些改动吗？`;
 }
 
 /* ---------- 视口只存本地（按画布 id），不再写服务端，避免多标签页互相 409 ---------- */

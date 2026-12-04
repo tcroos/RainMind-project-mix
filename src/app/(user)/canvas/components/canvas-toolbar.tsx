@@ -319,8 +319,17 @@ export function CanvasToolbar({
                     style={{ left: moreX || "50%", background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.item }}
                 >
                     {overflow.map((id) => {
-                        if (id === "tool-mode" || id === "tool-download") return null;
-                        const action = actions[id];
+                        if (id === "tool-mode") return null;
+                        /* 窄画布下「下载所选」也可能收进来（第 20 条：常驻位让给新建图片/视频/文字） */
+                        const action: DockAction =
+                            id === "tool-download"
+                                ? {
+                                      label: hasMedia ? `批量下载 ${selectedMediaCount} 个图片或视频` : "下载所选素材（先选择图片或视频）",
+                                      icon: <Download className="size-4.5" />,
+                                      disabled: !hasMedia || selectedMediaDownloadPending,
+                                      onClick: onDownloadSelectedMedia,
+                                  }
+                                : actions[id];
                         return (
                             <button
                                 key={id}

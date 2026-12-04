@@ -272,6 +272,7 @@ html.dark .canvas-agent-confirm-switch.ant-switch.ant-switch-checked:hover:not(.
     --canvas-z-dock: 50;
     --canvas-z-agent: 60;
     --canvas-z-topbar: 70;
+    --canvas-z-agent-sheet: 75;
     --canvas-z-menu: 80;
     --canvas-z-modal: 1000;
     --canvas-z-portal-popover: 1200;
@@ -336,4 +337,121 @@ html.dark .canvas-agent-confirm-switch.ant-switch.ant-switch-checked:hover:not(.
  * 层级 = 右键菜单/下拉，压过缩放控件、Dock、Agent 与顶栏，低于 Modal */
 .canvas-floating-menu {
     z-index: var(--canvas-z-menu);
+}
+
+/* ── 低细节（远景缩放 / 视口内节点过多）：释放世界层里的昂贵合成效果（性能第 12 条） ──
+ * data-lod="low" 由 canvas-surface 打在世界层上（k < 0.48 或渲染节点 > 40）。
+ * 之前只降了生成光波的透明度，节点里的毛玻璃按钮、信息条、空态玻璃砖仍各自带 backdrop-filter：
+ * 300 节点「适应全部」时 68 个元素、~90 个合成层，每帧平移都要重新分层/提交。
+ * 远景下这些模糊本来就看不出来，这里统一关掉；大半径投影换成无模糊的占位（选中描边环保留）。 */
+[data-lod="low"] *,
+[data-lod="low"] *::before,
+[data-lod="low"] *::after {
+    /* 只写无前缀：同时写带 -webkit- 的那条时，CSS 压缩会把两条合并成只剩 -webkit- 前缀，Chrome 不认 */
+    backdrop-filter: none !important;
+}
+
+[data-lod="low"] {
+    /* 节点外投影（模糊半径 38px）→ 无投影；选中/关联描边环写在同一个 box-shadow 列表里，不受影响 */
+    --rm-node-shadow: 0 0 #0000;
+}
+
+[data-lod="low"] .canvas-glass-tile,
+[data-lod="low"] .canvas-glass-chip,
+[data-lod="low"] [data-node-id] button {
+    box-shadow: none !important;
+}
+
+/* ══ 第五批 a11y：导航与键盘无障碍（fix-1201/a11y） ══════════════════════ */
+
+/* 平移手势（中键 / 空格 / 小手模式）期间的抓手光标：canvas-surface 直接写 data-canvas-panning，不走 React 渲染 */
+.canvas-surface[data-canvas-panning="true"],
+.canvas-surface[data-canvas-panning="true"] * {
+    cursor: grabbing !important;
+}
+
+/* ── 焦点环 / 选中描边 设计令牌（第 15、16 条）────────────────────────────
+ * 数值按 WCAG 1.4.11（非文本 ≥3:1）对 12 个色盘的底色两端逐一算过：
+ *   浅色 #075985 对 #ffffff 7.56、#fafafa 7.25、最深浅色底 #b1a8c9 3.35（色盘最差）
+ *   深色 #7dd3fc 对 #1b1b1d / #111113 ≥11、最浅深色底 #2f2054 4.16（色盘最差）
+ * 选中 = 节点外 2px 实线（屏幕像素恒定，canvas-node.tsx 按 1/k 换算）；
+ * 键盘焦点 = 再往外隔 4px 的 2px 环，和选中描边同色但有间隙，能看出「选中 + 焦点」两层；
+ * 悬停 / 与选中相连 = 1px 中性灰环，刻意不用蓝色，和选中区分开。 */
+:root {
+    --canvas-focus-ring: #075985;
+    --canvas-selection: #075985;
+    --canvas-hover-ring: rgba(15, 23, 42, 0.38);
+    --canvas-focus-ring-width: 2px;
+    --canvas-focus-ring-offset: 2px;
+}
+
+.dark {
+    --canvas-focus-ring: #7dd3fc;
+    --canvas-selection: #7dd3fc;
+    --canvas-hover-ring: rgba(255, 255, 255, 0.42);
+}
+
+/* 画布页里所有可聚焦控件统一用令牌焦点环（覆盖各处 focus-visible:outline-none + 半透明 ring，
+ * 以及 antd 的 1px auto 灰环）。文字输入框不画外环：它们有光标和容器自己的聚焦样式，外环会贴着圆角容器显得很重。 */
+.canvas-page :is(button, a[href], summary, select, audio, video, input[type="range"], input[type="checkbox"], input[type="radio"], [tabindex]:not([data-canvas-surface]), [role="button"], [role="menuitem"], [role="tab"], [role="switch"], [role="option"]):focus-visible,
+.canvas-floating-menu :is(button, a[href], [tabindex], [role="menuitem"]):focus-visible {
+    outline: var(--canvas-focus-ring-width) solid var(--canvas-focus-ring) !important;
+    outline-offset: var(--canvas-focus-ring-offset) !important;
+}
+
+/* 缩放滑杆（原来 outline:none 没有任何替代）：整条加环，圆钮再加一圈 */
+.canvas-page .canvas-zoom-slider:focus-visible {
+    outline-offset: 4px !important;
+}
+.canvas-page .canvas-zoom-slider:focus-visible::-webkit-slider-thumb {
+    box-shadow:
+        0 0 0 2px var(--rm-panel-bg, #ffffff),
+        0 0 0 4px var(--canvas-focus-ring);
+}
+
+/* 节点：焦点环画在选中描边外面，隔 4px；宽度和偏移按 1/k 换算，任何缩放下屏幕上都是 2px */
+.canvas-page [data-node-id]:focus-visible {
+    outline-width: calc(var(--canvas-focus-ring-width) * var(--rm-inv-k, 1)) !important;
+    outline-offset: calc(6px * var(--rm-inv-k, 1)) !important;
+    border-radius: 24px;
+}
+
+/* 选中节点的菲涅尔描边改回普通光学边：原来的「白-天蓝-白」渐变在浅色底上两端白色直接消失（2.42:1 的来源），
+ * 选中状态现在完全由外侧 2px 选中色描边表达 */
+.rm-node-fresnel[data-selected="true"]::before {
+    padding: 1px;
+    background: var(--rm-node-rim, rgba(255, 255, 255, 0.6));
+}
+
+@media (forced-colors: active) {
+    .canvas-page :focus-visible {
+        outline-color: Highlight !important;
+    }
+}
+
+/* ── 第 20 条：窄画布（Agent 停靠后 1024 宽只剩 ~600px）顶栏切成「只留图标」布局 ──
+ * 顶栏里的文字标签都是 Tailwind 视口断点（hidden sm:inline / sm:block / sm:w-[140px]），
+ * data-compact 由 canvas-top-bar.tsx 按顶栏自身宽度（< 760px）打上，这里把 sm: 的放大效果撤回到手机档。 */
+.canvas-topbar[data-compact="true"] {
+    padding-left: 12px;
+    padding-right: 12px;
+}
+.canvas-topbar[data-compact="true"] .sm\:inline,
+.canvas-topbar[data-compact="true"] .sm\:block {
+    display: none !important;
+}
+.canvas-topbar[data-compact="true"] .sm\:w-\[140px\] {
+    width: 2rem !important;
+}
+.canvas-topbar[data-compact="true"] .sm\:gap-3,
+.canvas-topbar[data-compact="true"] .sm\:gap-2\.5,
+.canvas-topbar[data-compact="true"] .sm\:gap-2 {
+    gap: 0.375rem !important;
+}
+.canvas-topbar[data-compact="true"] .sm\:px-2\.5 {
+    padding-left: 0.5rem !important;
+    padding-right: 0.5rem !important;
+}
+.canvas-topbar[data-compact="true"] .canvas-topbar-title-button {
+    font-size: 0.875rem;
 }

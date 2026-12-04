@@ -10,7 +10,8 @@ import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasNodeData, type ViewportTransform } from "../types";
-import { canvasNodeSafeFailureMessage } from "../[id]/canvas-node-task-state";
+import { canvasNodeTaskId } from "../[id]/canvas-node-task-state";
+import { describeCanvasError } from "../utils/canvas-user-error";
 import { nodeLabelClearance } from "../utils/canvas-toolbar-position";
 import { ImageToolSettingsModal, type ImageToolbarSettingsTool } from "./canvas-image-toolbar-settings-modal";
 import { IMAGE_QUICK_TOOLS_STORAGE_KEY, buildImageToolbarTools, defaultImageQuickToolIds, readImageQuickToolsConfig, type ImageQuickToolId } from "./canvas-image-toolbar-tools";
@@ -308,9 +309,15 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
                             {batchCount > 1 ? <InfoRow label="图片组" value={`${batchCount} 张`} /> : null}
                             {node.metadata?.prompt ? <InfoRow label="提示词" value={node.metadata.prompt} /> : null}
                             {imageBytes ? <InfoRow label="图片大小" value={formatBytes(imageBytes)} /> : null}
+                            {canvasNodeTaskId(node.metadata) ? <InfoRow label="任务 ID" value={canvasNodeTaskId(node.metadata) as string} /> : null}
                             {node.metadata?.errorDetails ? (
-                                <div className="rounded-lg border p-3 text-red-400" style={{ borderColor: theme.node.stroke }}>
-                                    {canvasNodeSafeFailureMessage(node.metadata.errorDetails)}
+                                <div className="space-y-1 rounded-lg border p-3" style={{ borderColor: theme.node.stroke }}>
+                                    <div className="text-red-400">{describeCanvasError(node.metadata.errorDetails).message}</div>
+                                    {describeCanvasError(node.metadata.errorDetails).hasDetails ? (
+                                        <div className="select-text break-all font-mono text-xs" style={{ color: theme.node.muted }}>
+                                            原始信息：{node.metadata.errorDetails}
+                                        </div>
+                                    ) : null}
                                 </div>
                             ) : null}
                         </div>

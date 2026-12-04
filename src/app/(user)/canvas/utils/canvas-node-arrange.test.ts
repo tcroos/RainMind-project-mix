@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { CanvasNodeType, type CanvasNodeData } from "../types";
-import { arrangeCanvasNodes } from "./canvas-node-arrange";
+import { alignCanvasNodes, arrangeCanvasNodes, distributeCanvasNodes } from "./canvas-node-arrange";
 
 const node = (id: string, x: number, y: number, width = 100, height = 100): CanvasNodeData => ({
     id,
@@ -67,3 +67,43 @@ describe("arrangeCanvasNodes", () => {
         expect(nodes[0].position).toBe(original);
     });
 });
+
+describe("alignCanvasNodes", () => {
+    const nodes = [node("a", 0, 0, 100, 50), node("b", 300, 100, 200, 100), node("c", 50, 400, 50, 50)];
+    const pos = (updates: ReturnType<typeof alignCanvasNodes>) => Object.fromEntries(updates.map((u) => [u.id, u.position]));
+    it("少于两个不对齐", () => {
+        expect(alignCanvasNodes(nodes, ["a"], "left")).toEqual([]);
+    });
+    it("左/右/水平居中只改 x，已对齐的不出更新", () => {
+        expect(pos(alignCanvasNodes(nodes, ["a", "b", "c"], "left"))).toEqual({ b: { x: 0, y: 100 }, c: { x: 0, y: 400 } });
+        expect(pos(alignCanvasNodes(nodes, ["a", "b", "c"], "right"))).toEqual({ a: { x: 400, y: 0 }, c: { x: 450, y: 400 } });
+        expect(pos(alignCanvasNodes(nodes, ["a", "b"], "center-x"))).toEqual({ a: { x: 200, y: 0 }, b: { x: 150, y: 100 } });
+    });
+    it("上/下/垂直居中只改 y", () => {
+        expect(pos(alignCanvasNodes(nodes, ["a", "b", "c"], "top"))).toEqual({ b: { x: 300, y: 0 }, c: { x: 50, y: 0 } });
+        expect(pos(alignCanvasNodes(nodes, ["a", "b", "c"], "bottom"))).toEqual({ a: { x: 0, y: 400 }, b: { x: 300, y: 350 } });
+        expect(pos(alignCanvasNodes(nodes, ["a", "b"], "center-y"))).toEqual({ a: { x: 0, y: 75 }, b: { x: 300, y: 50 } });
+    });
+});
+
+describe("distributeCanvasNodes", () => {
+    it("少于三个不分布", () => {
+        expect(distributeCanvasNodes([node("a", 0, 0), node("b", 500, 0)], ["a", "b"], "horizontal")).toEqual([]);
+    });
+    it("水平：首尾不动，空隙相等，y 不变", () => {
+        const nodes = [node("a", 0, 0, 100), node("c", 900, 30, 100), node("b", 150, 60, 200)];
+        // 跨度 0~1000，总宽 400，空隙 300 → b.x = 100+300 = 400
+        expect(distributeCanvasNodes(nodes, ["a", "b", "c"], "horizontal")).toEqual([{ id: "b", position: { x: 400, y: 60 } }]);
+    });
+    it("垂直：按空隙等距，已等距不出更新", () => {
+        const nodes = [node("a", 0, 0, 100, 100), node("b", 10, 150, 100, 100), node("c", 20, 300, 100, 100), node("d", 0, 600, 100, 100)];
+        // 跨度 0~700，总高 400，空隙 100 → b.y=200 c.y=400
+        expect(distributeCanvasNodes(nodes, ["a", "b", "c", "d"], "vertical")).toEqual([
+            { id: "b", position: { x: 10, y: 200 } },
+            { id: "c", position: { x: 20, y: 400 } },
+        ]);
+        const even = [node("a", 0, 0), node("b", 0, 200), node("c", 0, 400)];
+        expect(distributeCanvasNodes(even, ["a", "b", "c"], "vertical")).toEqual([]);
+    });
+});
+

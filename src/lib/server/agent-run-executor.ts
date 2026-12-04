@@ -6,7 +6,7 @@ import { getAgentRun, updateAgentRunById, type AgentRun } from "@/lib/server/age
 import { agentPlannerSystemPrompt, agentPlanReply, buildAgentPlannerInput, conversationFallbackReply, plannerAgentSkills, prioritizeAgentPlannerModels, selectAgentSkills, taskPlanSummary } from "@/lib/server/agent-run-surface-policy";
 import { getCreativeAssetsByIds, getCreativeConversationContext, listRecentCreativeMediaAssets } from "@/lib/server/creative-runtime-store";
 import { toSafeGenerationErrorMessage } from "@/lib/server/generation-errors";
-import { parseAgentPlanCall, type AgentFunctionCallResult } from "./agent-function-call";
+import { AgentPlanInvalidError, parseAgentPlanCall, type AgentFunctionCallResult } from "./agent-function-call";
 import { agentModelOptions, agentPlanFallbackExample, agentPlanTool, canContinue, directAgentPlan, directGenerationPreferences, executeTasks, normalizeTasks, planToOps, refundFunctionCall, requestFunctionCall } from "./agent-run-execution";
 import { isExplicitProjectHandoffRequest, normalizeAgentProjectHandoff } from "./agent-run-project-handoff";
 import { normalizeCanvasPlanForSelection } from "./agent-run-task-input";
@@ -90,7 +90,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             const event = claimed.surface === "canvas" ? { type: "canvas.ops", data: { ops: planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot), reply: plan.reply } } : { type: "run.planned", data: { reply: plan.reply, tasks: quotePlan.tasks.map(taskPlanSummary) } };
             const planned = await updateAgentRunById(
                 run.id,
-                { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, foundation: plan.foundation, reviewed: false, plannerAudit: buildAgentRunPlannerAudit({ mode: "direct", skills }), timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
+                { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, pendingCanvasPlan: pendingCanvasPlan(quotePlan.videoQuoteDigest, event), foundation: plan.foundation, reviewed: false, plannerAudit: buildAgentRunPlannerAudit({ mode: "direct", skills }), timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
                 quotePlan.videoQuoteDigest ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest } } : event,
                 ["running"],
                 executionId,
@@ -186,7 +186,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 if (controller.signal.aborted) throw error;
                 if (error instanceof GenerationSubmissionUncertainError) throw error;
                 latestPlanningError = error;
-                candidateFailures.push({ channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, error: toSafeGenerationErrorMessage(error, "规划渠道调用失败") });
+                candidateFailures.push({ channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, error: error instanceof AgentPlanInvalidError ? `${error.detail}${error.refunded ? "（规划费用已退回）" : "（规划费用退回失败）"}` : toSafeGenerationErrorMessage(error, "规划渠道调用失败") });
             }
         }
         if (!plan) throw latestPlanningError instanceof Error ? latestPlanningError : new Error("没有可用的文本模型渠道");
@@ -239,7 +239,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         const event = claimed.surface === "canvas" ? { type: "canvas.ops", data: { ops: planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot), reply } } : { type: "run.planned", data: { reply, tasks: quotePlan.tasks.map(taskPlanSummary), projectHandoff } };
         const planned = await updateAgentRunById(
             run.id,
-            { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, foundation: plan.foundation, projectHandoff, reviewed: tasks.length ? claimed.reviewed : true, plannerAudit, timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
+            { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, pendingCanvasPlan: pendingCanvasPlan(quotePlan.videoQuoteDigest, event), foundation: plan.foundation, projectHandoff, reviewed: tasks.length ? claimed.reviewed : true, plannerAudit, timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
             quotePlan.videoQuoteDigest ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest } } : event,
             ["running"],
             executionId,
@@ -258,13 +258,13 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         failureStage = "task_execution";
         await executeTasks(run.id, origin, cookie, executionId, settings);
     } catch (error) {
-        let failure = error;
+        // Keep the real failure visible: a refund problem is logged and appended, never substituted for the cause.
+        let failureMessage = toSafeGenerationErrorMessage(error, "Agent 执行失败");
         try {
             await refundAcceptedPlan();
         } catch (refundError) {
             console.error("Agent planning refund failed", refundError instanceof Error ? refundError.message : refundError);
-            failure = refundError;
-            failureStage = "refund";
+            failureMessage = `${failureMessage}（规划费用退回失败，已记录待核对）`;
         }
         const latest = await getAgentRun(run.id);
         if (latest && !["paused", "cancelled"].includes(latest.status))
@@ -273,16 +273,27 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 {
                     status: "failed",
                     executionId: undefined,
-                    failure: toSafeGenerationErrorMessage(failure, "Agent 执行失败"),
+                    failure: failureMessage,
                     failureStage,
                     candidateFailures: candidateFailures.length ? candidateFailures : undefined,
                     timings: { ...(latest.timings || { requestAcceptedAt: latest.createdAt }), runCompletedAt: Date.now() },
                 },
-                { type: "run.failed", data: { message: toSafeGenerationErrorMessage(failure, "Agent 执行失败") } },
+                { type: "run.failed", data: { message: failureMessage } },
                 ["planning", "running"],
                 executionId,
             );
     } finally {
         if (controllers.get(run.id) === controller) controllers.delete(run.id);
     }
+}
+
+/**
+ * When a canvas plan needs video quote confirmation, the quote event replaces the `canvas.ops` event, so the canvas
+ * never received its output placeholders and every later result update targeted nodes that did not exist (the
+ * 「成功 2 项」 but empty canvas bug). Keep the plan ops on the run until the quote is confirmed.
+ */
+function pendingCanvasPlan(videoQuoteDigest: string | undefined, event: { type: string; data: unknown }) {
+    if (!videoQuoteDigest || event.type !== "canvas.ops") return undefined;
+    const data = event.data as { ops?: Array<Record<string, unknown>>; reply?: string };
+    return data.ops?.length ? { ops: data.ops, ...(data.reply ? { reply: data.reply } : {}) } : undefined;
 }

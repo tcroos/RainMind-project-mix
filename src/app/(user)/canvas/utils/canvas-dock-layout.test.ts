@@ -44,7 +44,7 @@ describe("planCanvasDockItems", () => {
         expect(plan.visible).toEqual(expect.arrayContaining(PINNED));
     });
 
-    it("常驻按钮（选择/下载/删除）永远不进「更多」", () => {
+    it("常驻按钮（选择 + 视频/图片/文字）永远不进「更多」", () => {
         const plan = planCanvasDockItems(40, DESKTOP_DOCK_METRICS);
         expect(plan.visible).toEqual(PINNED);
         for (const id of PINNED) expect(plan.overflow).not.toContain(id);
@@ -62,12 +62,13 @@ describe("placeCanvasDock", () => {
         expect(placeCanvasDock({ containerWidth: 1600, width: 600, laneStart: 348, laneEnd: 1500 }).left).toBe(500);
     });
 
-    it("正中会压到左侧缩放控件时贴车道左缘", () => {
-        expect(placeCanvasDock({ containerWidth: 1280, width: 723, laneStart: 348, laneEnd: 1182 }).left).toBe(348);
+    /* 第 20 条：放不下画布正中时在车道里居中，不再贴着车道一侧（1280 下曾偏离中心 65px，1024 停靠 72px） */
+    it("正中会压到左侧缩放控件时在车道内居中", () => {
+        expect(placeCanvasDock({ containerWidth: 1280, width: 723, laneStart: 348, laneEnd: 1182 }).left).toBe(404);
     });
 
-    it("正中会压到右侧呼吸球时贴车道右缘", () => {
-        expect(placeCanvasDock({ containerWidth: 1000, width: 400, laneStart: 100, laneEnd: 560 }).left).toBe(160);
+    it("正中会压到右侧呼吸球时在车道内居中", () => {
+        expect(placeCanvasDock({ containerWidth: 1000, width: 400, laneStart: 100, laneEnd: 560 }).left).toBe(130);
     });
 
     it("比车道还宽时从车道左缘开始并限制 max-width", () => {
@@ -80,8 +81,16 @@ describe("planCanvasBottomBar", () => {
         const plan = planCanvasBottomBar({ containerWidth: 1280, touch: false, zoomRight: 332, orbLeft: 1198 });
         expect(plan.zoomCompact).toBe(false);
         expect(plan.overflow).toEqual([]);
-        expect(plan.left).toBe(348);
+        expect(plan.left).toBe(404);
         expectInsideLane(plan, 332, 1198);
+    });
+
+    it("1024 + Agent 停靠（画布 603px）：新建视频/图片/文字仍在 Dock 上，清空画布先进「更多」", () => {
+        const plan = planCanvasBottomBar({ containerWidth: 603, touch: false });
+        expect(plan.zoomCompact).toBe(true);
+        for (const id of ["tool-mode", "tool-video", "tool-image", "tool-text"] as const) expect(plan.visible).toContain(id);
+        expect(plan.overflow).toContain("tool-clear");
+        expect(plan.width).toBeLessThanOrEqual(plan.laneEnd - plan.laneStart);
     });
 
     it("1366 / 1440：有无选区 Dock 宽度一样，且都不重叠", () => {

@@ -12,6 +12,12 @@ export const SELECTION_TOOLBAR_HEIGHT = 40;
 /** 工具条左右与画布可视区边缘的最小距离 */
 export const SELECTION_TOOLBAR_SIDE_MARGIN = 16;
 const SCREEN_MARGIN = 12;
+/**
+ * 底部 Dock（canvas-toolbar.tsx：.canvas-toolbar-dock-wrap 距底 bottom-5 = 20px，行高 62px）占掉的屏幕高度。
+ * Dock 层级（50）高于多选工具条（35），工具条底边必须停在 Dock 上沿再往上 SCREEN_MARGIN 处，否则「打组」等按钮被盖住
+ * （实测 900 高视口：Dock 上沿 y=821，修前工具条 y=818–846）。
+ */
+export const CANVAS_BOTTOM_DOCK_SAFE_INSET = 20 + 62;
 const ANCHOR_GAP = 12;
 /**
  * 节点左上/右上的资源标签（「图片1」等，ResourceLabelBadge）在世界坐标里占的高度：
@@ -36,7 +42,7 @@ export function groupLabelScreenAnchor(bounds: CanvasBounds, viewport: ViewportT
 /**
  * 把世界坐标的选区边界换算成工具栏的屏幕锚点。
  * 工具栏挂在屏幕层（不随画布缩放），left 是水平中心、top 是底边（贴在选区上沿）。
- * 选区贴到画布顶部或左右边缘时，把工具栏收进可视区域，避免被裁掉；
+ * 选区贴到画布顶部或左右边缘时，把工具栏收进可视区域，避免被裁掉；底边不进入底部 Dock（bottomInset）；
  * 上方空间被顶栏占掉时翻到选区下方，不再压顶栏。
  * 与选区上沿的距离至少要让出节点上方的资源标签（nodeLabelClearance），不再压住「图片1」。
  * 水平方向按 toolbarWidth 夹边；传入实测宽度最准，缺省时用估算值，组件侧还会按实测宽度再夹一次。
@@ -48,6 +54,7 @@ export function toolbarScreenAnchor(
     gap = ANCHOR_GAP,
     topInset = CANVAS_TOP_BAR_SAFE_INSET,
     toolbarWidth = SELECTION_TOOLBAR_WIDTH,
+    bottomInset = CANVAS_BOTTOM_DOCK_SAFE_INSET,
 ) {
     const centerX = viewport.x + ((bounds.left + bounds.right) / 2) * viewport.k;
     const topY = viewport.y + bounds.top * viewport.k - Math.max(gap, nodeLabelClearance(viewport.k));
@@ -56,7 +63,8 @@ export function toolbarScreenAnchor(
     const maxX = size.width - halfWidth - SELECTION_TOOLBAR_SIDE_MARGIN;
     /* 顶栏层级高于工具栏：工具栏顶边不得进入顶栏 + 12px 间距（底边最小 = 80 + 12 + 40 = 132） */
     const minTop = Math.min(topInset + SCREEN_MARGIN + SELECTION_TOOLBAR_HEIGHT, Math.max(SELECTION_TOOLBAR_HEIGHT + SCREEN_MARGIN, size.height - SCREEN_MARGIN));
-    const maxTop = Math.max(minTop, size.height - SCREEN_MARGIN);
+    /* 底边上限扣掉底部 Dock + 安全边距；画布矮到放不下时退回 minTop，宁可贴顶栏也不进 Dock */
+    const maxTop = Math.max(minTop, size.height - bottomInset - SCREEN_MARGIN);
     let top = topY;
     if (topY < minTop) {
         /* 上方放不下：先翻到选区下方；下方也放不下（选区占满屏）就贴在顶栏下沿 */

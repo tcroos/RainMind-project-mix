@@ -509,6 +509,39 @@ describe("executeAgentRun backend settings", () => {
         expect(mocks.run?.executionId).toBe("replacement-executor");
     });
 
+    it("holds the canvas plan ops until a video quote is confirmed instead of dropping them", async () => {
+        mocks.run = planningRun();
+        const nextSettings = canvasSettings("image-default", "image-default-channel") as unknown as {
+            defaultModels: { videoModel: string };
+            systemChannels: Array<Record<string, unknown>>;
+            logicalModels: Array<Record<string, unknown>>;
+        };
+        nextSettings.defaultModels.videoModel = "video-model";
+        nextSettings.systemChannels.push({ id: "video-channel", name: "视频", enabled: true, baseUrl: "https://api.example.com/v1", apiKey: "video-secret", models: ["vendor/video-model"] });
+        nextSettings.logicalModels.push({ id: "video-model", name: "视频", capability: "video", enabled: true, bindings: [{ id: "video-binding", channelId: "video-channel", upstreamModel: "vendor/video-model", enabled: true, priority: 1 }] });
+        mocks.getAuthSettings.mockResolvedValue(nextSettings as never);
+        const plan = { ...canvasPlan("image-default"), deliverables: [...canvasPlan("image-default").deliverables, { id: "clip", title: "宣传视频", type: "video", model: "video-model", prompt: "生成宣传视频", count: 1, ratio: "16:9", seconds: 5, dependencies: [] }] };
+        mocks.fetchInternalApi.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] });
+            if (init?.method === "POST" && url.endsWith("/api/video-generation-tasks")) {
+                const body = JSON.parse(String(init.body || "{}")) as { quoteItems?: Array<{ targetId: string }> };
+                return Response.json({ quotes: (body.quoteItems || []).map((item) => ({ targetId: item.targetId, quote: { targetId: item.targetId, outputSeconds: 5, referenceSeconds: 0, totalSeconds: 5, points: 3, units: 1, fingerprint: "fixture", expiresAt: Date.now() + 300_000, confirmation: "fixture" } })) });
+            }
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.run?.status).toBe("awaiting_confirmation");
+        expect(mocks.events.some((event) => event.type === "canvas.ops")).toBe(false);
+        expect(mocks.events.some((event) => event.type === "run.quote_confirmation_required")).toBe(true);
+        const ops = mocks.run?.pendingCanvasPlan?.ops || [];
+        const outputs = ops.filter((op) => op.type === "add_node" && (op.nodeType === "image" || op.nodeType === "video"));
+        expect(outputs.map((op) => op.nodeType)).toEqual(["image", "video"]);
+        expect(mocks.fetchInternalApi.mock.calls.some(([url, init]) => init?.method === "POST" && String(url).endsWith("/api/image-tasks"))).toBe(false);
+    });
+
     it("accepts a strict JSON canvas plan and executes the model selected by the Agent", async () => {
         mocks.run = { ...planningRun(), selectedSkillIds: ["skill-one"] };
         const nextSettings = canvasSettings("image-default", "image-default-channel", "image-creative", "image-creative-channel") as unknown as { agentSkills: Array<Record<string, unknown>> };
@@ -1099,13 +1132,54 @@ describe("executeAgentRun backend settings", () => {
 
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
 
-        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 2, "text", 1, undefined, "points-agent-plan");
+        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 2, "text", 1, undefined, "points-agent-plan", undefined, { detachedFromTask: true });
         expect(mocks.run).toMatchObject({
             status: "failed",
             failureStage: "planning",
             failure: expect.any(String),
             candidateFailures: [{ channelId: "planner-channel", upstreamModel: "vendor/planner", error: expect.any(String) }],
         });
+    });
+
+    it("reports the invalid plan and the refund, not a refund/lease error, when the planner returns an invalid plan", async () => {
+        mocks.run = planningRun();
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        const invalidPlan = JSON.stringify({ intent: "generation", objective: "坏计划", reply: "坏计划", deliverables: [{ id: "x", title: "坏", type: "hologram", prompt: "", count: 0 }] });
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: invalidPlan } }] }, { headers: { "x-vozeb-pro-points-cost": "1", "x-vozeb-pro-points-record-id": "points-agent-bad" } });
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 1, "text", 1, undefined, "points-agent-bad", undefined, { detachedFromTask: true });
+        expect(mocks.run?.status).toBe("failed");
+        expect(mocks.run?.failure).toContain("没能整理出可执行的创作计划");
+        expect(mocks.run?.failure).toContain("本次规划费用已退回");
+        expect(mocks.run?.failure).not.toContain("租约");
+        expect(mocks.run?.candidateFailures?.[0]?.error).toContain("模型返回的任务参数无效");
+    });
+
+    it("keeps the invalid-plan reason when the planning refund itself fails", async () => {
+        mocks.run = planningRun();
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        const invalidPlan = JSON.stringify({ intent: "generation", objective: "坏计划", reply: "坏计划", deliverables: [{ id: "x", title: "坏", type: "hologram", prompt: "", count: 0 }] });
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: invalidPlan } }] }, { headers: { "x-vozeb-pro-points-cost": "1", "x-vozeb-pro-points-record-id": "points-agent-bad" } });
+            throw new Error(`unexpected request: ${url}`);
+        });
+        mocks.refundUserPoints.mockRejectedValueOnce(new Error("任务租约已失效，旧执行器不能提交或退款"));
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.run?.status).toBe("failed");
+        expect(mocks.run?.failure).toContain("没能整理出可执行的创作计划");
+        expect(mocks.run?.failure).toContain("暂未退回");
+        expect(mocks.run?.failure).not.toContain("租约");
+        log.mockRestore();
     });
 
     it("refunds a zero-cost planning record when persisting the conversation reply fails", async () => {
@@ -1127,7 +1201,7 @@ describe("executeAgentRun backend settings", () => {
 
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
 
-        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 0, "text", 1, undefined, "points-agent-free");
+        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 0, "text", 1, undefined, "points-agent-free", undefined, { detachedFromTask: true });
         expect(mocks.run?.status).toBe("failed");
     });
 
@@ -1144,7 +1218,7 @@ describe("executeAgentRun backend settings", () => {
 
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
 
-        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 3, "text", 1, undefined, "points-agent-cancelled");
+        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 3, "text", 1, undefined, "points-agent-cancelled", undefined, { detachedFromTask: true });
         expect(mocks.run?.status).toBe("cancelled");
     });
 });

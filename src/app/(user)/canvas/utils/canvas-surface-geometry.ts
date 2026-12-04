@@ -111,3 +111,22 @@ function forwardCurve(start: Position, end: Position) {
 function format(value: number) {
     return Number(value.toFixed(2));
 }
+
+/**
+ * 组框/选区框的「边框带」命中：只有落在边框线内外 tolerance 世界单位的带子里才算命中，
+ * 框内的大片空白不算（对照 Figma：组内空白按下是框选，不是抓整组）。
+ * tolerance 由调用方按屏幕像素 / 缩放换算，保证不同缩放下手感一致。
+ */
+export function isPointOnFrameEdge(point: Position, bounds: { left: number; top: number; right: number; bottom: number }, tolerance: number) {
+    const tol = Math.max(0, tolerance);
+    const insideOuter = point.x >= bounds.left - tol && point.x <= bounds.right + tol && point.y >= bounds.top - tol && point.y <= bounds.bottom + tol;
+    if (!insideOuter) return false;
+    const innerLeft = bounds.left + tol;
+    const innerRight = bounds.right - tol;
+    const innerTop = bounds.top + tol;
+    const innerBottom = bounds.bottom - tol;
+    // 框比两倍容差还窄时整块都算边框
+    if (innerLeft >= innerRight || innerTop >= innerBottom) return true;
+    const insideInner = point.x > innerLeft && point.x < innerRight && point.y > innerTop && point.y < innerBottom;
+    return !insideInner;
+}

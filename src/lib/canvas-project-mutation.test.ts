@@ -84,4 +84,29 @@ describe("canvas project mutations", () => {
         const second = createCanvasProjectMutation(previous, { ...previous, nodes: [{ ...previous.nodes[0], position: { x: 42, y: 0 } }, previous.nodes[1]] }, "mutation-b");
         expect(second.nodeUpserts?.map((node) => node.id)).toEqual(["node-a"]);
     });
+
+    it("ignores object key order (Postgres jsonb reorders keys on read-back)", () => {
+        const local = project();
+        local.nodes = [{ id: "node-a", type: "image" as CanvasProject["nodes"][number]["type"], title: "A", position: { x: 1, y: 2 }, width: 100, height: 80, metadata: { status: "success", content: "/a.png", task: { taskId: "t1", status: "success" } } }];
+        // 同样的内容，键顺序完全打乱，相当于从 jsonb 读回来的版本
+        const fromServer = JSON.parse(
+            JSON.stringify({ ...local, nodes: [{ metadata: { task: { status: "success", taskId: "t1" }, content: "/a.png", status: "success" }, height: 80, width: 100, position: { y: 2, x: 1 }, title: "A", type: "image", id: "node-a" }] }),
+        ) as CanvasProject;
+        expect(JSON.stringify(fromServer.nodes)).not.toBe(JSON.stringify(local.nodes));
+        expect(hasCanvasProjectMutationChanges(createCanvasProjectMutation(fromServer, local, "key-order"))).toBe(false);
+        expect(hasCanvasProjectMutationChanges(createCanvasProjectMutation(local, fromServer, "key-order-2"))).toBe(false);
+    });
+
+    it("treats an undefined field like a missing one, but still sees real nested and array-order changes", () => {
+        const base = project();
+        const withUndefined = { ...base, nodes: [{ ...base.nodes[0], metadata: { status: "success" as const, errorDetails: undefined } }, base.nodes[1]] };
+        const plain = { ...base, nodes: [{ ...base.nodes[0], metadata: { status: "success" as const } }, base.nodes[1]] };
+        expect(hasCanvasProjectMutationChanges(createCanvasProjectMutation(plain, withUndefined, "undef"))).toBe(false);
+        const refsA = { ...base, nodes: [{ ...base.nodes[0], metadata: { references: ["x", "y"] } }, base.nodes[1]] };
+        const refsB = { ...base, nodes: [{ ...base.nodes[0], metadata: { references: ["y", "x"] } }, base.nodes[1]] };
+        expect(createCanvasProjectMutation(refsA, refsB, "arr").nodeUpserts?.map((node) => node.id)).toEqual(["node-a"]);
+        const deepA = { ...base, nodes: [{ ...base.nodes[0], metadata: { task: { taskId: "t1", status: "running" as const } } }, base.nodes[1]] };
+        const deepB = { ...base, nodes: [{ ...base.nodes[0], metadata: { task: { status: "success" as const, taskId: "t1" } } }, base.nodes[1]] };
+        expect(createCanvasProjectMutation(deepA, deepB, "deep").nodeUpserts?.map((node) => node.id)).toEqual(["node-a"]);
+    });
 });

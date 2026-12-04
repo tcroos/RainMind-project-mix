@@ -128,6 +128,8 @@ function publicTask(task: NonNullable<Awaited<ReturnType<typeof getImageTask>>>)
     };
 }
 
+const CANCEL_SETTLEMENT_WAIT_MS = 8_000;
+
 export async function PATCH(request: Request, context: RouteContext) {
     const user = await getCurrentUser(request);
     const task = user ? await getImageTask((await context.params).id) : null;
@@ -150,7 +152,30 @@ export async function PATCH(request: Request, context: RouteContext) {
     const cancelled = await transitionImageTask(task, ["pending", "running"], { status: "cancelled", error: "任务已取消", retryable: false }, cancellationExecutionPatch(target));
     if (!cancelled) return NextResponse.json({ error: "当前任务无法取消" }, { status: 409 });
     const origin = resolveInternalOrigin(new URL(request.url).origin);
-    after(() => runGenerationTaskRecoveryBatch({ origin, publicOrigin: requestPublicOrigin(request), limit: 1, taskIds: [task.id] }));
+    // Settle the cancellation now (bounded) so the caller learns whether it was refunded or went to review, instead of
+    // the canvas silently showing an idle node while the charge waits for an administrator.
+    const settlement = runGenerationTaskRecoveryBatch({ origin, publicOrigin: requestPublicOrigin(request), limit: 1, taskIds: [task.id] });
+    const settled = await Promise.race([settlement.then(() => true, () => false), new Promise<false>((resolve) => setTimeout(() => resolve(false), CANCEL_SETTLEMENT_WAIT_MS))]);
+    if (!settled) after(() => settlement.catch(() => undefined));
+    const [latest, latestSchedule] = await Promise.all([getImageTask(task.id), getStoredGenerationTaskRecord("image", task.id)]);
+    const outcome = latest || cancelled;
+    const needsReview = latestSchedule?.executionPhase === "needs_review";
     const refreshedUser = await getCurrentUser(request);
-    return NextResponse.json({ task: { id: cancelled.id, kind: cancelled.kind, status: cancelled.status, model: generationModelId(cancelled.config), result: cancelled.result, error: cancelled.error } }, { headers: pointsResponseHeaders(refreshedUser) });
+    return NextResponse.json(
+        {
+            task: {
+                id: outcome.id,
+                kind: outcome.kind,
+                status: cancelled.status,
+                model: generationModelId(outcome.config),
+                result: outcome.result,
+                error: cancelled.error,
+                needsReview,
+                reviewReason: needsReview ? latestSchedule?.reviewReason || (latestSchedule?.resultPayload?.reviewReason as string | undefined) : undefined,
+                refunded: outcome.billing?.refunded === true,
+                settled: settled && !needsReview,
+            },
+        },
+        { headers: pointsResponseHeaders(refreshedUser) },
+    );
 }

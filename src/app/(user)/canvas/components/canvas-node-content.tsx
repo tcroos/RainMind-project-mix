@@ -7,15 +7,19 @@ import { BriefcaseBusiness, ChevronRight, CircleCheck, CircleX, Clock3, Globe2, 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
 import { imagePreviewUrl } from "@/lib/media-image-url";
+import { normalizeImagePreviewWidth } from "@/lib/media-image-variant";
 import { serverMediaUrl } from "@/services/server-media-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasResourceMentionText, CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
 import { CanvasPanoramaViewer } from "./canvas-panorama-viewer";
-import { CanvasNodeTaskId, CanvasNodeTaskStateOverlay } from "./canvas-node-task-state";
-import { canvasNodeSafeFailureMessage, deriveCanvasNodeTaskState } from "../[id]/canvas-node-task-state";
+import { CanvasNodeErrorDetails, CanvasNodeTaskStateOverlay } from "./canvas-node-task-state";
+import { deriveCanvasNodeTaskState } from "../[id]/canvas-node-task-state";
+import { describeCanvasError, describeCanvasReviewReason } from "../utils/canvas-user-error";
 import { CanvasNodeType, type CanvasNodeData } from "../types";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
 import { canvasResizeHitSize } from "../utils/canvas-node-resize";
+import { focusCanvasSurface } from "../utils/canvas-keyboard-focus";
+import { IMAGE_TO_IMAGE_SUGGESTION_PROMPT } from "../utils/canvas-reference-pick";
 
 export type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 export type NodeContentRendererProps = {
@@ -33,7 +37,8 @@ export type NodeContentRendererProps = {
     loadImage?: boolean;
     renderNodeContent?: (node: CanvasNodeData) => ReactNode;
     onContentChange: (nodeId: string, content: string) => void;
-    onPromptSuggestion?: (nodeId: string, prompt: string) => void;
+    /** options.needsImageReference：「图生图」建议，页面需先给该节点接上参考图（选画布里的图或上传）再填提示词 */
+    onPromptSuggestion?: (nodeId: string, prompt: string, options?: PromptSuggestionOptions) => void;
     onStopEditing: () => void;
     mentionReferences: CanvasResourceReference[];
     onRetry?: (node: CanvasNodeData) => void;
@@ -57,7 +62,7 @@ export function NodeContent(props: NodeContentRendererProps) {
     } else if (props.isBatchRoot) {
         content = <ImageNodeContent {...props} />;
     } else if (props.node.metadata?.status === "loading") {
-        content = <LoadingContent theme={props.theme} uploading={props.node.metadata.uploadState === "uploading"} taskId={task?.taskId} />;
+        content = <LoadingContent theme={props.theme} uploading={props.node.metadata.uploadState === "uploading"} />;
     } else if (props.node.metadata?.status === "error") {
         content = <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} taskId={task?.taskId} />;
     } else if (props.node.metadata?.status === "needs_review") {
@@ -193,23 +198,32 @@ export function BrandKitNodeContent({ node, theme }: NodeContentRendererProps) {
     );
 }
 
-export function LoadingContent({ theme, uploading = false, taskId }: Pick<NodeContentRendererProps, "theme"> & { uploading?: boolean; taskId?: string }) {
+/** 生成中不再显示 TaskID（对用户没有意义）；任务 ID 在「节点信息」和失败详情里 */
+export function LoadingContent({ theme, uploading = false }: Pick<NodeContentRendererProps, "theme"> & { uploading?: boolean }) {
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
             <span role="status" className="text-[10px] tracking-[0.2em]">
                 {uploading ? "上传中" : "生成中"}
             </span>
-            <CanvasNodeTaskId taskId={taskId} theme={theme} />
         </div>
     );
 }
 
 export function ErrorContent({ node, theme, onRetry, taskId }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry"> & { taskId?: string }) {
+    /* 节点上只放一句人话；原始报错与任务 ID 收进「详情」，可复制给管理员 */
+    const error = describeCanvasError(node.metadata?.errorDetails, node.metadata?.uploadState === "failed" ? "上传失败，请重新选择文件" : "生成失败，请重试");
     return (
         <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden px-5 py-4 text-center">
-            <div className="max-h-[60%] max-w-[260px] overflow-y-auto text-xs leading-5" style={{ color: theme.node.danger }}>
-                {canvasNodeSafeFailureMessage(node.metadata?.errorDetails) || "生成失败"}
+            <div
+                role="alert"
+                /* 长报错会出滚动条：可滚动区域要能用键盘聚焦才能滚（axe scrollable-region-focusable） */
+                tabIndex={0}
+                className="max-h-[50%] max-w-[260px] overflow-y-auto text-xs leading-5"
+                style={{ color: theme.node.danger }}
+                data-canvas-error-category={error.category}
+            >
+                {error.message}
             </div>
             <button
                 type="button"
@@ -224,20 +238,22 @@ export function ErrorContent({ node, theme, onRetry, taskId }: Pick<NodeContentR
                 <RefreshCw className="size-3.5" />
                 重试
             </button>
-            <CanvasNodeTaskId taskId={taskId} theme={theme} />
+            <CanvasNodeErrorDetails error={error} taskId={taskId} theme={theme} />
         </div>
     );
 }
 
 export function ReviewContent({ node, theme, onRetry, taskId }: Pick<NodeContentRendererProps, "node" | "theme" | "onRetry"> & { taskId?: string }) {
-    const reason = canvasNodeSafeFailureMessage(node.metadata?.errorDetails) || "";
-    const unrecoverable = /没有保存上游任务 ID|无法安全追回/.test(reason);
+    const raw = node.metadata?.errorDetails || "";
+    const unrecoverable = /没有保存上游任务 ID|无法安全追回/.test(raw);
+    const error = describeCanvasReviewReason(raw);
     const heading = unrecoverable ? "提交结果未知" : "结果待确认";
-    const description = unrecoverable ? "上游没有返回可查询的任务 ID，系统无法自动追回，也不会重复提交。" : reason || "上游任务状态尚未确认，系统不会重复创建。";
+    /* 「上游」「任务 ID」「自动重试」是后端术语：换成用户要知道的——会不会重复扣费、现在能点什么；原文在「详情」里 */
+    const description = unrecoverable ? "暂时无法确认这次是否已提交成功，系统不会重复提交或重复扣费。可以点「重新生成」再试一次。" : error.message;
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden px-5 py-4 text-center">
             <Clock3 className="size-6 shrink-0" style={{ color: theme.node.warningText }} />
-            <div className="max-h-[55%] max-w-[280px] overflow-y-auto text-xs leading-5" style={{ color: theme.node.text }}>
+            <div className="max-h-[55%] max-w-[280px] overflow-y-auto text-xs leading-5" style={{ color: theme.node.text }} tabIndex={0}>
                 <div className="font-medium" style={{ color: theme.node.warningText }}>
                     {heading}
                 </div>
@@ -256,7 +272,7 @@ export function ReviewContent({ node, theme, onRetry, taskId }: Pick<NodeContent
                 <RefreshCw className="size-3.5" />
                 {unrecoverable ? "重新生成" : "检查状态"}
             </button>
-            <CanvasNodeTaskId taskId={taskId} theme={theme} />
+            <CanvasNodeErrorDetails error={error} taskId={taskId} theme={theme} />
         </div>
     );
 }
@@ -266,7 +282,7 @@ export function CancelledContent({ theme, taskId }: Pick<NodeContentRendererProp
         <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-5 py-4 text-center" style={{ color: theme.node.placeholder }}>
             <CircleX className="size-6" />
             <span className="text-xs">任务已取消</span>
-            <CanvasNodeTaskId taskId={taskId} theme={theme} />
+            <CanvasNodeErrorDetails taskId={taskId} theme={theme} />
         </div>
     );
 }
@@ -331,7 +347,11 @@ export function TextContent({ node, theme, isEditingContent, textareaRef, mentio
                     onChange={(value) => onContentChange(node.id, value)}
                     onBlur={onStopEditing}
                     onKeyDown={(event) => {
-                        if (event.key === "Escape") onStopEditing();
+                        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+                        /* Esc 退出编辑回到「选中」态：焦点交还画布容器（节点保持选中），随后 Delete / 复制等快捷键直接作用于节点 */
+                        event.preventDefault();
+                        focusCanvasSurface(event.currentTarget);
+                        onStopEditing();
                     }}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
@@ -339,16 +359,28 @@ export function TextContent({ node, theme, isEditingContent, textareaRef, mentio
                 />
             ) : (
                 <div className={textClassName} style={textStyle} onWheel={(event) => event.stopPropagation()}>
-                    {node.metadata?.content ? <CanvasResourceMentionText value={node.metadata.content} references={mentionReferences} /> : <span style={{ color: theme.node.placeholder }}>点击编辑文字</span>}
+                    {node.metadata?.content ? <CanvasResourceMentionText value={node.metadata.content} references={mentionReferences} /> : <span style={{ color: theme.node.placeholder }}>双击编辑文字</span>}
                 </div>
             )}
         </div>
     );
 }
 
+export type PromptSuggestionOptions = { needsImageReference?: boolean };
+
+/**
+ * 参考序号角标（第六批 C3）：这是「在当前节点的提示词里怎么 @ 它」，不是节点名。
+ * 和左上角的节点名（纯文字、无底色）区分：右上角、带「@」前缀的胶囊；在当前上下文里被引用时实心蓝，否则深灰半透明。
+ * 底色用 slate-900/75 + 纯白字（≈11:1，修前 bg-black/35 + text-white/75 只有 2.13:1）。
+ */
 export function ResourceLabelBadge({ reference }: { reference: CanvasResourceReference }) {
     return (
-        <span className={`pointer-events-none absolute right-2 top-0 z-[80] -translate-y-[calc(100%+6px)] rounded-md px-1.5 py-0.5 text-[10px] font-medium ${reference.active ? "bg-[#2f80ff] text-white shadow-sm" : "bg-black/35 text-white/75"}`}>
+        <span
+            data-canvas-reference-badge={reference.active ? "active" : "inactive"}
+            title={reference.active ? `在当前提示词里引用为 @${reference.label}` : `可在提示词里用 @${reference.label} 引用`}
+            className={`pointer-events-none absolute right-2 top-0 z-[80] inline-flex -translate-y-[calc(100%+6px)] items-center rounded-full px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-none tracking-tight ${reference.active ? "bg-[#1d4ed8] text-white shadow-sm" : "bg-slate-900/75 text-white"}`}
+        >
+            <span aria-hidden className="mr-px opacity-80">@</span>
             {reference.label}
         </span>
     );
@@ -393,7 +425,7 @@ export function ImageNodeContent(props: NodeContentRendererProps) {
 export function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchExpanded, batchOpening, batchRecovering, onToggleBatch, onPromptSuggestion }: NodeContentRendererProps) {
     const suggestions = [
         { label: "文生图", prompt: "一张高质量的产品摄影图，简洁的白色背景，柔和的影棚灯光，突出产品质感与细节" },
-        { label: "图生图", prompt: "参考原图的人物与构图，转换为电影感色调，柔和的自然光，保留主体特征" },
+        { label: "图生图", prompt: IMAGE_TO_IMAGE_SUGGESTION_PROMPT, needsImageReference: true },
     ];
     const content = (
         <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-4" style={{ color: theme.node.placeholder }}>
@@ -415,7 +447,7 @@ export function EmptyImageContent({ node, theme, isBatchRoot, batchCount, batchE
     return content;
 }
 
-function SuggestionChips({ nodeId, theme, items, onPick }: { nodeId: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; items: Array<{ label: string; prompt: string }>; onPick?: (nodeId: string, prompt: string) => void }) {
+function SuggestionChips({ nodeId, theme, items, onPick }: { nodeId: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; items: Array<{ label: string; prompt: string; needsImageReference?: boolean }>; onPick?: (nodeId: string, prompt: string, options?: PromptSuggestionOptions) => void }) {
     if (!onPick) return null;
     return (
         <div className="flex max-w-full flex-wrap items-center justify-center gap-1.5">
@@ -428,7 +460,7 @@ function SuggestionChips({ nodeId, theme, items, onPick }: { nodeId: string; the
                     style={{ color: theme.node.subtleText }}
                     onClick={(event) => {
                         event.stopPropagation();
-                        onPick(nodeId, item.prompt);
+                        onPick(nodeId, item.prompt, item.needsImageReference ? { needsImageReference: true } : undefined);
                     }}
                     onMouseDown={(event) => event.stopPropagation()}
                     onPointerDown={(event) => event.stopPropagation()}
@@ -471,7 +503,7 @@ export function VideoNodeContent({ node, theme, isSelected = false, loadImage = 
                     theme={theme}
                     items={[
                         { label: "文生视频", prompt: "一段电影感的镜头，主体位于画面中央，缓慢推进，柔和自然光，浅景深" },
-                        { label: "首帧", prompt: "以输入图片作为起始画面，保持主体和构图，镜头缓慢推进，动作自然连贯" },
+                        { label: "首帧", prompt: "以输入图片作为起始画面，保持主体和构图，镜头缓慢推进，动作自然连贯", needsImageReference: true },
                         { label: "首尾帧", prompt: "从首帧平滑过渡到尾帧，保持主体一致，镜头稳定，动作连贯自然" },
                     ]}
                     onPick={onPromptSuggestion}
@@ -479,7 +511,7 @@ export function VideoNodeContent({ node, theme, isSelected = false, loadImage = 
             </div>
         );
     if (!loadImage) {
-        return <div className="h-full w-full rounded-[22px]" style={{ background: "transparent" }} data-canvas-video-placeholder aria-label="画布视频延迟加载" />;
+        return <div className="h-full w-full rounded-[22px]" style={{ background: "transparent" }} data-canvas-video-placeholder aria-hidden="true" />;
     }
     return (
         <video
@@ -569,8 +601,15 @@ export function ImageContent({
     const isBatchChild = Boolean(node.metadata?.batchRootId);
     const imageRef = useRef<HTMLImageElement>(null);
     const [imageFailed, setImageFailed] = useState(false);
-    const previewWidth = canvasImagePreviewWidth(node.width, scale, node.metadata?.naturalWidth);
-    const previewUrl = imagePreviewUrl(node.metadata!.content!, previewWidth);
+    /* 选档只升不降（性能第 11 条）：缩小视图时继续用已经加载过的大图，放大跨档才换一次；
+     * 同一张图缩小→放大不会再按新 scale 反复换 URL、重新请求解码。 */
+    const imageSource = node.metadata!.content!;
+    const desiredPreviewWidth = canvasImagePreviewWidth(node.width, scale, node.metadata?.naturalWidth);
+    const [loadedTier, setLoadedTier] = useState(() => ({ source: imageSource, width: canvasImageRequestWidth(null, imageSource, desiredPreviewWidth) }));
+    const previewWidth = canvasImageRequestWidth(loadedTier, imageSource, desiredPreviewWidth);
+    // 渲染期按上一档调整（React 推荐的「根据上次渲染派生」写法），只在升档/换图时触发一次本组件重渲染
+    if (loadedTier.source !== imageSource || loadedTier.width !== previewWidth) setLoadedTier({ source: imageSource, width: previewWidth });
+    const previewUrl = imagePreviewUrl(imageSource, previewWidth);
     const reportDimensions = useCallback(
         (image: HTMLImageElement) => {
             const width = node.metadata?.naturalWidth || image.naturalWidth;
@@ -603,8 +642,8 @@ export function ImageContent({
                     <img
                         ref={imageRef}
                         src={previewUrl}
+                        /* 装饰性：节点根元素的 aria-label 已经念出「图片节点：标题」，这里再念一遍是重复；alt="" 与 aria-label 并存还会触发 presentation-role-conflict */
                         alt=""
-                        aria-label="画布图片"
                         data-canvas-image
                         draggable={false}
                         decoding="async"
@@ -617,7 +656,7 @@ export function ImageContent({
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
                 ) : (
-                    <div className="h-full w-full" aria-label="画布图片预加载中" />
+                    <div className="h-full w-full" aria-hidden="true" data-canvas-image-placeholder />
                 )}
             </div>
             {isBatchRoot ? (
@@ -655,6 +694,16 @@ export function ImageContent({
             ) : null}
         </BatchFrame>
     );
+}
+
+/**
+ * 实际请求的预览宽度：先归一到服务端的变体档位（IMAGE_PREVIEW_WIDTHS），再与这张图已经用过的档位取大。
+ * 换了图片源就从头算。缩小时不降档，所以缩放手势前后同一张图最多只会「升档」请求一次。
+ */
+export function canvasImageRequestWidth(previous: { source: string; width: number } | null, source: string, desiredWidth: number) {
+    const tier = normalizeImagePreviewWidth(desiredWidth);
+    if (!previous || previous.source !== source) return tier;
+    return Math.max(previous.width, tier);
 }
 
 export function canvasImagePreviewWidth(nodeWidth: number, scale: number, naturalWidth?: number) {
@@ -762,7 +811,8 @@ export function ResizeHandle({
     return (
         <div
             data-canvas-resize-corner={corner}
-            aria-label="调整节点大小"
+            /* 纯指针手柄（无 role、不可聚焦）：对读屏隐藏，避免 axe aria-prohibited-attr；键盘改尺寸不在本批范围 */
+            aria-hidden="true"
             className={`absolute z-50 select-none ${cursorClass} ${enabled ? "" : "pointer-events-none"}`}
             style={style}
             onPointerDown={(event) => {
@@ -819,7 +869,8 @@ export function ConnectionHandleDot({
         <div
             ref={hitRef}
             data-canvas-handle={side === "left" ? "target" : "source"}
-            aria-label={side === "left" ? "输入连接点" : "输出连接点"}
+            /* 纯指针手柄（无 role、不可聚焦），对读屏隐藏；键盘连线走节点工具条/右键菜单 */
+            aria-hidden="true"
             className={`absolute top-1/2 z-30 flex size-12 -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity duration-150 ${visible ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"}`}
             onMouseDown={onConnectStart}
             onPointerMove={updateMagnet}

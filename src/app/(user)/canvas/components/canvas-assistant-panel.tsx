@@ -27,7 +27,11 @@ import { useCanvasAgentMessageScroll } from "./use-canvas-agent-message-scroll";
 import { CANVAS_AGENT_PANEL_MOTION_MS } from "./canvas-agent-panel-motion";
 import { readCanvasAgentPanelPreference, recentCanvasAgentToggleIntent, resolveCanvasAgentPanelMount, shouldRememberCanvasAgentClose, writeCanvasAgentPanelPreference } from "./canvas-agent-panel-preference";
 import { reconcileCreativeGenerationPreferences } from "@/lib/creative-model-capabilities";
-import { clearCanvasAssistantRun, findCanvasAssistantRunSession, patchCanvasAssistantRun, setCanvasAssistantRun, type CanvasAssistantRunState, type CanvasAssistantRunStates } from "./canvas-assistant-run-state";
+import { clearCanvasAssistantRun, patchCanvasAssistantRun, restoreCanvasAssistantRunSession, setCanvasAssistantRun, type CanvasAssistantRunState, type CanvasAssistantRunStates } from "./canvas-assistant-run-state";
+import { estimateCanvasPlanTaskPoints } from "./canvas-agent-plan-points";
+import { canvasAgentResultMedia } from "./canvas-agent-result-media";
+import { canvasAgentRevealIds } from "../utils/canvas-agent-viewport";
+import { useEffectiveConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantMessage, type CanvasAssistantReference, type CanvasAssistantSession, type CanvasNodeData } from "../types";
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { canvasAgentReferenceAliases, collectCanvasAgentMentionAssets, remapCanvasAgentReferences } from "./canvas-agent-mention";
@@ -64,7 +68,8 @@ type CanvasAssistantPanelProps = {
     onSelectNodeIds: (ids: Set<string>) => void;
     onSessionsChange: (sessions: CanvasAssistantSession[], activeSessionId: string | null) => void;
     onApplyOps: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot;
-    onLocateNode: (nodeId: string) => void;
+    /** options.avoid：Agent 面板的窗口坐标，定位时让开它；reveal：只在看不见时平移且不改选中 */
+    onLocateNode: (nodeId: string, options?: { avoid?: { left: number; top: number; right: number; bottom: number } | null; includeIds?: string[]; reveal?: boolean }) => void;
     onPasteImage: (file: File) => Promise<string>;
     closing: boolean;
     onCollapse: () => void;
@@ -167,6 +172,30 @@ export function CanvasAssistantPanel({
     const activeSession = useMemo(() => localSessions.find((session) => session.id === localActiveSessionId) || localSessions[0] || null, [localActiveSessionId, localSessions]);
     const activeRunState = activeSession ? runStatesBySession[activeSession.id] : undefined;
     const isRunning = Boolean(activeRunState);
+    const effectiveConfig = useEffectiveConfig();
+    const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+    const panelRef = useRef<HTMLElement>(null);
+    /** 浮层面板压在画布上的区域（窗口坐标）；收起/隐藏时为 null */
+    const panelAvoidRect = () => {
+        if (closing || suppressed) return null;
+        const rect = panelRef.current?.getBoundingClientRect();
+        return rect && rect.width > 0 && rect.height > 0 ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null;
+    };
+    /* Agent 往画布加节点时，新节点若被面板挡住或在屏幕外，平移到面板旁边的空处（只在看不见时动，不改选中） */
+    const revealAgentNodes = (ops?: CanvasAgentOp[]) => {
+        const ids = canvasAgentRevealIds(ops);
+        if (!ids.length) return;
+        onLocateNode(ids[0], { includeIds: ids, avoid: panelAvoidRect(), reveal: true });
+    };
+    const locateResultNode = (nodeId: string) => onLocateNode(nodeId, { avoid: panelAvoidRect() });
+    const resolveResultMedia = useCallback((nodeId: string) => canvasAgentResultMedia(nodesById.get(nodeId)), [nodesById]);
+    const planTaskPoints = useMemo(
+        () =>
+            activeRunState?.run?.status === "awaiting_confirmation"
+                ? estimateCanvasPlanTaskPoints(activeRunState.run.tasks || [], { apiSource: effectiveConfig.apiSource, modelPointCosts: effectiveConfig.modelPointCosts, logicalModels: effectiveConfig.logicalModels, imageTiers: effectiveConfig.imageTiers, generationPointMultipliers: effectiveConfig.generationPointMultipliers })
+                : undefined,
+        [activeRunState?.run, effectiveConfig.apiSource, effectiveConfig.generationPointMultipliers, effectiveConfig.imageTiers, effectiveConfig.logicalModels, effectiveConfig.modelPointCosts],
+    );
     const runPaused = Boolean(activeRunState?.paused);
     const runStage = activeRunState?.stage || ({ key: "planning", text: "正在理解你的需求" } satisfies CanvasAgentRunStage);
     const historySessions = localSessions.filter((session) => session.messages.length > 0);
@@ -375,6 +404,7 @@ export function CanvasAssistantPanel({
                             /* 计划阶段只把 ops 落到画布；"收到，我会…"这类模板回执不写进对话，
                              * 状态由下方的一行进度说明，避免对话流里堆无信息量的句子。 */
                             onApplyOps(ops);
+                            revealAgentNodes(ops);
                         },
                         onAssistant: (text, detail) => {
                             if (detail?.runId && detail.taskId) {
@@ -405,7 +435,11 @@ export function CanvasAssistantPanel({
                                             ? { key: "planning", text: "正在理解你的需求" }
                                             : { key: "executing", text: "任务仍在后台运行，正在恢复连接" },
                             }),
-                        onOps: onApplyOps,
+                        onOps: (ops) => {
+                            const next = onApplyOps(ops);
+                            revealAgentNodes(ops);
+                            return next;
+                        },
                     },
                     { signal: controller.signal },
                 );
@@ -429,35 +463,24 @@ export function CanvasAssistantPanel({
         setRunStatesBySession({});
         restoredProjectRef.current = projectId;
         let cancelled = false;
+        let settled = false;
         void listCreativeAgentRuns("canvas", { activeOnly: true, projectId })
             .then((runs) => {
                 if (cancelled) return;
+                settled = true;
                 let nextSessions = localSessionsRef.current;
+                let nextActiveSessionId = localActiveSessionIdRef.current;
                 const watches: Array<{ runId: string; sessionId: string; assistantId: string }> = [];
                 const nextRunStates: CanvasAssistantRunStates = {};
                 runs.forEach((run) => {
                     if (restoredRunIdsRef.current.has(run.id)) return;
                     restoredRunIdsRef.current.add(run.id);
-                    let session = findCanvasAssistantRunSession(nextSessions, run.id, run.conversationId);
-                    let assistantId = session?.messages.find((item) => item.runId === run.id)?.id || [...(session?.messages || [])].reverse().find((item) => item.role === "assistant")?.id;
-                    if (!session || !assistantId) {
-                        session = { ...createSession(), conversationId: run.conversationId };
-                        assistantId = nanoid();
-                        session = {
-                            ...session,
-                            title: "进行中的 Agent 任务",
-                            messages: [{ id: assistantId, runId: run.id, role: "assistant", text: "已恢复刷新前仍在执行的 Agent 任务。" }],
-                        };
-                        nextSessions = [session, ...nextSessions];
-                    } else {
-                        const restoredSession = {
-                            ...session,
-                            conversationId: run.conversationId,
-                            messages: session.messages.map((item) => (item.id === assistantId ? { ...item, runId: run.id } : item)),
-                        };
-                        session = restoredSession;
-                        nextSessions = nextSessions.map((item) => (item.id === restoredSession.id ? restoredSession : item));
-                    }
+                    /* 待确认阶段对话里只有用户那句话：在原对话里续上，而不是另起一个看不见的会话（N-c4） */
+                    const restored = restoreCanvasAssistantRunSession(nextSessions, nextActiveSessionId, run, nanoid, createSession);
+                    nextSessions = restored.sessions;
+                    nextActiveSessionId = restored.activeSessionId;
+                    const session = { id: restored.sessionId };
+                    const assistantId = restored.assistantId;
                     nextRunStates[session.id] = {
                         runId: run.id,
                         assistantMessageId: assistantId,
@@ -475,17 +498,22 @@ export function CanvasAssistantPanel({
                     watches.push({ runId: run.id, sessionId: session.id, assistantId });
                 });
                 if (!watches.length) return;
-                commitSessionState(nextSessions, localActiveSessionIdRef.current || nextSessions[0]?.id || null);
+                commitSessionState(nextSessions, nextActiveSessionId || nextSessions[0]?.id || null);
                 setRunStatesBySession((current) => ({ ...current, ...nextRunStates }));
                 watches.forEach(({ runId, sessionId, assistantId }) => {
                     void waitForBackendAgent(runId, sessionId, assistantId).catch((error) => appendMessage(sessionId, { id: nanoid(), role: "error", title: "恢复失败", text: friendlyAgentError(error, "Agent 任务恢复失败，请稍后重试。") }));
                 });
             })
             .catch((error) => {
-                if (!cancelled) message.error(friendlyAgentError(error, "Agent 任务恢复失败，请稍后重试。"));
+                if (cancelled) return;
+                settled = true;
+                message.error(friendlyAgentError(error, "Agent 任务恢复失败，请稍后重试。"));
             });
         return () => {
             cancelled = true;
+            /* 请求还没回来就被清理（开发模式 StrictMode 的挂载→卸载→再挂载、或 message 引用变化）：
+             * 放开项目标记，让下一次 effect 重新拉取；否则恢复结果被丢弃、也不会再拉，待确认的报价卡刷新后就没了（N-c4） */
+            if (!settled && restoredProjectRef.current === projectId) restoredProjectRef.current = "";
         };
     }, [message, snapshot.projectId]);
 
@@ -538,13 +566,17 @@ export function CanvasAssistantPanel({
         updateSessionRun(session.id, run.id, { quoteAction: "confirm", quoteActionError: undefined });
         try {
             const confirmedRun = await confirmCreativeAgentRun(run.id, run.videoQuoteDigest, session.conversationId);
-            updateSessionRun(session.id, run.id, { run: confirmedRun, quoteAction: undefined, quoteActionError: undefined, stage: { key: "executing", text: "报价已确认，正在安排生成任务" } });
+            updateSessionRun(session.id, run.id, { run: confirmedRun, quoteAction: undefined, quoteActionError: undefined, previousQuoteTotal: undefined, stage: { key: "executing", text: "报价已确认，正在安排生成任务" } });
         } catch (error) {
             const latestRun = await getCreativeAgentRun(run.id).catch(() => undefined);
+            /* 报价真的变了：留在原卡片上显示新旧价格，一键按新报价确认，不当成失败（N-c2 UX） */
+            const quoteChanged = latestRun?.status === "awaiting_confirmation" && Boolean(latestRun.videoQuoteDigest) && latestRun.videoQuoteDigest !== run.videoQuoteDigest;
             updateSessionRun(session.id, run.id, {
                 ...(latestRun ? { run: latestRun } : {}),
                 quoteAction: undefined,
-                quoteActionError: error instanceof Error ? error.message : "报价确认失败，请刷新后重试。",
+                /* 新旧价对比的「旧」= 用户刚刚点确认时看到的那个价 */
+                previousQuoteTotal: quoteChanged ? (run.videoQuoteTotalPoints ?? 0) : runState.previousQuoteTotal,
+                quoteActionError: quoteChanged ? undefined : error instanceof Error ? error.message : "报价确认失败，请刷新后重试。",
             });
         }
     };
@@ -675,7 +707,8 @@ export function CanvasAssistantPanel({
                                         item={assistantMessageToChatMessage(message)}
                                         theme={theme}
                                         user={user}
-                                        onLocateNode={onLocateNode}
+                                        onLocateNode={locateResultNode}
+                                        resolveResultMedia={resolveResultMedia}
                                         onRetryTask={(runId, taskId) => void retryFailedTask(runId, taskId, message.id)}
                                         onEditMessage={() => {
                                             setPrompt(message.text);
@@ -691,6 +724,9 @@ export function CanvasAssistantPanel({
                                         <CreativeRunQuoteConfirmation
                                             quotes={activeRunState.run.videoQuotes || []}
                                             totalPoints={activeRunState.run.videoQuoteTotalPoints || 0}
+                                            tasks={activeRunState.run.tasks}
+                                            taskPoints={planTaskPoints}
+                                            previousTotalPoints={activeRunState.previousQuoteTotal}
                                             confirming={activeRunState.quoteAction === "confirm"}
                                             cancelling={activeRunState.quoteAction === "cancel"}
                                             error={activeRunState.quoteActionError}
@@ -883,6 +919,7 @@ export function CanvasAssistantPanel({
             }
         >
             <motion.aside
+                ref={panelRef}
                 className={floating ? "canvas-agent-panel relative flex min-h-0 flex-1 flex-col" : "canvas-agent-panel canvas-agent-docked relative flex shrink-0 flex-col"}
                 aria-label="Canvas Agent 对话面板"
                 initial={false}

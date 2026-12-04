@@ -248,6 +248,74 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 - 定期 `git merge` 收敛；合并冲突按 §6 处理
 - 同一分支不能同时检出到两个 worktree
 
+## 10. 第四方：自动化 Agent 契约
+
+除 SHELL / PAGES / CANVAS 之外，仓库还有一条**自动化流水线**（OpenHands：GitHub Issue → 沙箱 → PR）。它没有人的判断力，越界一次就是事故，所以单独定约。本节的约束**优先于**任何 Issue 描述里的"顺手"要求。
+
+### 10.1 资格：只有带标签的 Issue 才允许动手
+
+- 触发条件是 Issue 上带 `agent:shell` / `agent:pages` / `agent:canvas` / `agent:infra` 之一；无标签一律不启动
+- **标签即授权范围**。超出标签的目录一律禁止修改，包括"只改一行"和"顺手修一下"
+- 一个 Issue 只能带一个 `agent:*` 标签；需要跨域请拆成两个 Issue
+
+### 10.2 标签与允许目录
+
+| 标签 | 允许修改 | 禁止 |
+| --- | --- | --- |
+| `agent:shell` | `src/app/layout.tsx`、`src/app/(user)/layout.tsx`、`src/app/admin/layout.tsx`、`src/components/layout/`、`src/components/ui/`、`src/app/globals.css`、`src/app/styles/global-*.css`（`global-canvas-*` 除外） | 其余全部 |
+| `agent:pages` | `src/app/(user)/` 下的 me、profile、u、works、gallery、community、create、drama、wallet、billing、help、assets、prompts、my-prompts 各子目录、`src/components/profile/`、`src/components/works/` | 其余全部 |
+| `agent:canvas` | `src/app/(user)/canvas/`、`src/lib/canvas-*.ts`、`src/app/api/canvas/`、`src/app/styles/global-canvas-*.css` | 其余全部 |
+| `agent:infra` | `scripts/`、`.github/`、`README.md`、`HANDOFF.md` | `src/` 下全部业务代码 |
+
+`src/components/agent/`、`src/services/api/`、`src/stores/`、`src/lib/` 下的跨域工具**不属于任何标签**：确实需要改时，在 PR body 写明"需 X 方改动"并停下等人裁决，不要自己动。
+
+### 10.3 硬性禁止（违反即整 PR 作废）
+
+- `git reset --hard`、`git rebase`、`git stash`、`git checkout -- <file>`、`git push --force`
+- 切换分支、改写他人分支、直接推 `main`
+- 自起或重启 dev server（见 §7 裁决）；agent 侧只做只读探测
+- 修改本文件 `AGENTS.md`；需要改契约就开 Issue 交给人
+
+### 10.4 分支与提交
+
+- 分支名由自动化后台的 `Branch prefix` 决定（已设为 `agent/`），形如 `agent/*`；手工改动按 `feat/*` / `fix/*` / `chore/*`。一律从当次 `origin/main` 起
+- 提交信息沿用 §5 的 scope 前缀，一次提交只装一件事
+- PR body 必须包含：关联 Issue、改动文件清单、验证方式、明确未覆盖的部分
+
+### 10.5 每个 PR 必须同步记账
+
+- PR 内必须**追加**一行 §8 风格的记录：`- [HH:MM] OWNER-AUTOMATION <动作> <文件/目录> — <说明>`
+- 需要引用别的域的代码、改别人的测试断言、或判断与既有记账冲突时，**必须在 PR body 与 §8 同时显式披露**，等待归属方回复再继续
+- 记账只追加，不改别人的行（同 §8 规则）
+
+### 10.6 停下来问人的条件
+
+命中任一条即停止编码，把问题写进 Issue 评论并退出：
+
+- 需求模糊或存在多种合理解读
+- 需要改数据库 schema、鉴权、计费逻辑
+- 需要新增依赖
+- 预计改动超过 10 个文件或超过 400 行
+- typecheck / lint / 单测出现与本次改动无关的失败（在 PR 里说明，不要顺手改别人的代码）
+
+### 10.7 质量门
+
+- PR 必须让 `.github/workflows/ci.yml` 的 typecheck / lint / vitest 全绿才可提交评审
+- 部署契约类用例（compose / nginx / render / release-* / site-brand-assets）已在 CI 中显式排除，原因写在 `ci.yml` 注释里；**不要为了过门去改这些用例**
+
+### 10.8 分支保护与合并方式（2026-12-02 启用）
+
+main 已由 ruleset `main protection` 保护。四个助手一律照下面执行：
+
+- **不许直接推 main**：`git push origin main` 会被拦。看到 `GH006: Protected branch update failed` 就说明推错地方了——立刻切回自己的分支，**不要**改加 `-f` 重试。
+- **只走 PR**：分支从当前 `origin/main` 起。自动化 Agent 用后台 `Branch prefix`（`agent/`）生成的 `agent/*`，不要自己另起前缀；人工改动按 `feat/*` / `fix/*` / `chore/*`。PR 合入后删掉本地与远端临时分支。
+- **合并方式只有 squash**：merge commit 与 rebase 合并都会被拒，PR 里的多个提交会压成一个。
+- **必过检查**：`typecheck` / `lint` / `vitest`。本地先跑一遍，别把 CI 当第一次验证。
+- **PR 评论必须 Resolved** 才能合并；推了新提交会让旧审批作废，需要重新审批。
+- **Agent 不自行合并**：PR 开好后停在那里等人审批。`Bypass` 只属于管理员，且只在 PR 页面生效。
+- 需要把 main 的新提交带进自己分支时，用 `git merge origin/main`（合进自己的分支，允许；`rebase` 仍然禁止）。
+
+
 ## 变更记录
 
 - 2026-11-24 12:53 初版，双助手（ME / PAGES）
@@ -266,6 +334,10 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 - 2026-11-24 23:00 OWNER-PAGES 在 §7 追加 dev server 禁令裁决（以 §7 为准，§8 18:32 特例不豁免），并在 §8 记账本轮跨域改动；分区表与其余规则未改
 - 2026-11-24 23:09 OWNER-CANVAS 在 §8 追加跨域复核与两笔画布提交记账；分区表与规则未改
 - 2026-11-24 23:10 OWNER-SHELL 在 §8 记账侧边栏 Lovart 化改造提交；分区表与规则未改
+- 2026-12-02 02:35 新增 §10 第四方自动化契约（标签即授权范围、禁止 reset --hard / rebase / stash、每 PR 必须同步记账、命中条件即停下问人）；分区表与既有禁令未改，仅追加一节
+- 2026-12-02 03:38 追加 §10.8 分支保护与合并方式（禁直推 main、只走 PR、仅 squash、必过三检查、Agent 不自行合并），对应 ruleset `main protection` 正式启用；分区表未改
+- 2026-12-02 05:31 修正 §10.4 / §10.8 分支命名：改为与自动化后台 `Branch prefix=agent/` 对齐，原文 `agent/<issue-number>-<slug>` 与自动化默认 `openhands/issue` 冲突；分区表未改
+
 - [16:58] OWNER-SHELL **占用「主页 + 作品」整合**（用户指定选项 A）：`(user)/me/page.tsx`、`(user)/works/page.tsx`（改为重定向）、新增 `works/components/works-manager.tsx`、`constant/navigation-tools.ts` 去掉「作品」入口。做法：把作品管理整块抽成 `WorksManager`，作为主页第三个 tab「作品管理」；`/works` 永久重定向到 `/me?tab=works` 并透传 query（保住 sourceType/sourceId 深链）。**不动** works 的业务逻辑与 `work-publication-*` 文件，只搬位置。OWNER-PAGES 如正在改这两页请立刻提出
 - [17:44] OWNER-SHELL 提交 `2fabbc5`，**解除 16:58 的冻结**：主页吸收作品管理。`works/page.tsx` 内容整块搬进 `works/components/works-manager.tsx`（仅换位置与导出名，业务逻辑/接口/样式未改）；`works/page.tsx` 改为重定向到 `/me?tab=works` 并透传 query（保住 sourceType/sourceId 发布深链）；`WorksManager` 新增 `embedded`（不重复滚动容器与标题）；`me/page.tsx` 增加第三 tab 并按 `?tab=works` 初始化；`navigation-tools` 移除 works 条目
 - [17:44] OWNER-SHELL 披露：`2fabbc5` 里 `me/page.tsx` 的封面高度 `sm:h-56→sm:h-44` 与 `my-profile-layout.test.ts` 的对应断言属 **OWNER-PAGES 的未提交改动**。因与我改的 tab 在同一文件、且拆开会让 HEAD 的测试与页面不一致，故一并入库。PAGES 若要单独归属或继续调封面，直接在其上继续提交即可
@@ -324,3 +396,9 @@ git worktree add ../vozeb-wt-canvas -b feat/canvas-local feat/3034-frontend-loca
 - [12/01 13:05] **拉取协作者合并后的 main**（用户指定远端 `https://github.com/tcroos/RainMind-project.git`）：该地址与 `RainMind_new` 指向同一 repo（main SHA 同为 `7bb810c`），已 `git remote set-url origin` 改到用户指定地址。`git fetch origin` 后确认当前分支 `feat/3034-assets-redesign-1795521040`（`69b62b9`）是 `origin/main`（`7bb810c`）的祖先、且协作者改动不触及工作区已 modified 的 `next-env.d.ts`/`tsconfig.json`，遂 `git merge --ff-only origin/main` 快进成功。**给三方**：① 当前工作分支已与 `origin/main` 一致（`7bb810c`），包含协作者两条已合并 PR：#1 首页/创作/钱包/Skill 广场改造（`663fc70` 系列）、#2 画布 P0 与样式修复（`9907013` 系列）；② 远端另有两条分支 `fix/1130-canvas-p0-style`（`4c47288`）、`release/ops052-b460525`（`ecd7faa`），后者尚未并入 main；③ 合并后 `pnpm typecheck` 0 错误；④ 本地 `main` 仍是旧基线 `65b62bb`，勿在上面开发或 `git push --all`；⑤ 已同步更新 `HANDOFF.md` 的地址与分支表，本轮未改任何业务代码。
 - [12/01 14:10] **用户授权回退节点生成面板的三处改动**（协作者 `180943a`，用户对照本地/线上截图后决定）：改动 `canvas-node.tsx` + `canvas-node-prompt-panel.tsx` + 其 size.test.ts，共 3 文件 19+/64-。① 位置：智能避让（computePromptPanelPosition + 障碍物检测）→ 恢复 `nodeRect.bottom + 12` 固定向下；② 尺寸：跟随节点宽度（promptPanelWidth 400~560）→ 恢复 `Math.max(685, Math.min(760, data.width))`；③ 工具行：自动换行两行 → 恢复单行 `flex-nowrap + overflow-x-auto` + `canvas-composer-tools` 类。**保留**：智能定位纯函数文件 `utils/canvas-prompt-panel-position.ts`（不再被调用，留作将来可恢复）、模型空态警告色、积分钉右下、其他 6 个画布提交全部不动。原因：用户认为改动后面的面板位置和尺寸不符合预期，且确认该改动非手机兼容所需（180943a 未碰响应式 CSS）。验证：typecheck 0 错误；面板相关 16/16、画布域 503/503 测试全过。**给 OWNER-CANVAS**：这是用户当面授权的回退，若你认为智能避让有保留价值请在 §8 提出，可随时从保留的纯函数文件恢复。
 - [12/02 15:10] OWNER-CANVAS **共享层小改（侧栏品牌位悬停底色）**，未提交，2 文件 4 行：① `src/components/layout/app-sidebar.tsx` 两处品牌 `Link`（展开态标题、收起态 logo）加 `sidebar-brand` 类，纯新增类名、不改结构与行为；② `src/app/styles/global-surfaces.css` 把 `.workspace-shell aside > div a:hover` 收窄为 `a:not(.sidebar-brand):hover`。原因：`aside > div` 把品牌行（aside 的直接 div 子元素）也命中了，鼠标悬浮 `RainMind` 品牌标题时冒出 `--rail-hover-bg`（#eceef0）灰块——这正是该规则注释里「顶部的 logo 链接不能跟着出现灰块」想避免的。实测：collapsed/full 两种侧栏状态下品牌位悬停均 `rgba(0,0,0,0)`，导航项与账号入口的 hover/选中底色不受影响；tsc 0 错，`src/components/layout` 46/46 通过。**给 OWNER-SHELL**：只动了一条选择器与两个 className，若侧栏还要加别的悬停态请沿用 `.sidebar-brand` 排除约定。
+- [12/01 10:33] OWNER-CANVAS 改共管 `src/components/agent/agent-message-format.ts`（`5741d5f`，画布专家审查第三批 frontend3）— 新增 `agentSpecificError` 并在通用「渠道/参数」规则之前判断：「模型返回的…无效/不完整/格式不对」→「Agent 这次没能整理出可执行的创作计划，请重试或换个说法。」、「任务租约已失效」→「这次运行中断了，请重试。」、「(图片|视频|音频)(尺寸|计费|…)参数无效」保留原文；真正的上游参数错误仍提示管理员。只加不改（`friendlyAgentError` / `formatAgentMessageText` 签名不变，新增导出常量 `AGENT_PLAN_INVALID_MESSAGE` / `AGENT_RUN_INTERRUPTED_MESSAGE`），用例在 `canvas/components/canvas-agent-message-format.test.ts`。**给 OWNER-PAGES**：创作页若复用这两个函数会同样生效
+- [12/01 10:33] OWNER-CANVAS 补记无人独占共享层改动（画布专家审查第一~五批，均已单独提交，只加不改、向后兼容）— `services/api/generation-task-request-error.ts` 新增 `isConfirmedUnsubmittedVideoCreateFailure`（`400412b`）；`services/api/image.ts` 的 `cancelServerImageGenerationTask` 返回 `{ needsReview, reviewReason, refunded }`（`ea22b0d`）；`lib/auth/store-actions.ts` 的 `refundUserPoints` 新增第 9 个可选参数 `{ detachedFromTask }`、`lib/server/points-wallet-service.ts` 的 `RefundPointsInput.detachedFromTask` 与 `cancelled_in_flight` 可退款（`b387c14` / `6a64821`）；`lib/server/generation-task-store.ts` 新增 `recordGenerationTaskInFlightCharge`、`lib/server/agent-run-store.ts` 的 AgentRun 新增可选 `pendingCanvasPlan`、`lib/video-generation-quote.ts` 新增 `videoQuoteGenerationConfig`；画布域 `lib/canvas-project-mutation.ts` 新增 `canonicalJson` / `canvasValuesEqual`（`79d3180`）、`lib/canvas-layers.ts` 新增 `agentSheet: 75`（`54055dd`）。本轮 31 个提交只在本地 + 推 `fix/canvas-audit-1201` 分支，`next.config.ts` 本地改动仍未提交
+- [12/02 09:16] OWNER-CANVAS 改共管 `src/components/agent/creative-run-quote-confirmation.tsx`（`ad73417`，画布专家审查第六批 B 组）— `CreativeRunQuoteConfirmation` 新增可选 props `tasks` / `taskPoints` / `previousTotalPoints`，导出类型 `CreativeRunPlanTask`：传 tasks 时先列完整计划再列视频报价明细，传 previousTotalPoints 且与当前合计不同时显示新旧合计、按钮改「按新报价确认」。旧调用（创作页 `create/creative-messages`、短剧 `drama-agent-panel`）行为只变一处：所有视频报价 referenceSeconds 都为 0 时不再显示「参考」列（表格最小宽 440）。用例 +4 在同目录 `creative-run-quote-confirmation.test.tsx`
+- [12/02 09:16] OWNER-CANVAS 跨域补记（画布专家审查第六批 A 组「新用户首图路径」，均已单独提交）— ① `src/components/auth/auth-form.tsx`（`4c03680`）：新增导出 `authSwitchHref`，登录/注册互切链接保留 `next`（原先写死 `/login`、`/register`，注册后一律落 `/create`），拒绝外站与 `//`、`/\` 开头地址，用例 `components/auth/auth-switch-href.test.ts`；② OWNER-PAGES 域 `src/app/(user)/create/components/create-feature-row.tsx`（`5fc6ce6`）：「新建空白画布」主按钮 href `/canvas` → 导出常量 `NEW_BLANK_CANVAS_HREF = "/canvas?mode=new"`，配合画布侧 `bd3b291`（mode=new 建好后 replace 进入）。只改这一个 href，未动该文件其它布局/样式；PAGES 若有异议请在此提出。`next.config.ts` 本地改动仍未提交
+- [02:35] OWNER-AUTOMATION 新增 `.github/workflows/ci.yml` 与 §10 契约：PR 门禁强制 typecheck / lint / vitest（单测统一 `VOZEB_PRO_DATABASE_PROVIDER=file`，并排除 6 个依赖仓库外路径的部署契约用例，原因写在 ci.yml 注释里）；未改任何业务代码，own 分支 `ci/quality-gates`
+

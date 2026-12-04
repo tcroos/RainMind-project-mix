@@ -6,9 +6,11 @@ import { uploadMediaFile } from "@/services/file-storage";
 import { NODE_DEFAULT_SIZE } from "../constants";
 import { CanvasNodeType, type CanvasNodeMetadata, type Position } from "../types";
 import { isAgentInternalNode } from "../utils/canvas-auto-layout";
-import { CANVAS_NODES_MIME, canvasClipboardMarkerText, canvasFileKind, clipboardFiles, readCanvasClipboardToken, resolveCanvasPasteSource } from "../utils/canvas-clipboard";
+import { CANVAS_FOREIGN_NODES_PASTE_MESSAGE, CANVAS_NODES_MIME, canvasClipboardMarkerText, canvasFileKind, canvasUnsupportedFilesMessage, clipboardFiles, readCanvasClipboardToken, resolveCanvasPasteSource } from "../utils/canvas-clipboard";
 import { findFreePlacement, nodeRect, rectsOverlap, CANVAS_PLACEMENT_GAP } from "../utils/canvas-node-placement";
 import { nodeSizeFromAspect, videoNodeSizeFromNatural } from "../utils/canvas-node-size";
+import { canvasEnterAction, focusNodePromptInput, isPlainEnter } from "../utils/canvas-keyboard-focus";
+import { canvasZoomShortcut } from "../utils/canvas-zoom";
 
 import { NODE_STATUS_SUCCESS, createCanvasNode } from "./canvas-page-elements";
 import { audioMetadata, imageMetadata, uploadCanvasImage, videoMetadata } from "./canvas-page-utils";
@@ -30,6 +32,9 @@ export function useCanvasFileActions({ state, interactions }: { state: CanvasPag
         setToolbarNodeId,
         setDialogNodeId,
         setEditingNodeId,
+        setEditRequestNonce,
+        quietPanelNodeIdRef,
+        dialogNodeId,
         setInfoNodeId,
         setCropNodeId,
         setMaskEditNodeId,
@@ -37,7 +42,7 @@ export function useCanvasFileActions({ state, interactions }: { state: CanvasPag
         nodesRef,
         selectedNodeIds,
     } = state;
-    const { getCanvasCenter, deleteNodes, deleteConnection, copySelectedNodes, getClipboardToken, pasteCopiedNodes, placeCanvasNode, revealCanvasRect, fitCanvasToContent, resetZoom, undoCanvas, redoCanvas } = interactions;
+    const { getCanvasCenter, deleteNodes, deleteConnection, copySelectedNodes, getClipboardToken, pasteCopiedNodes, placeCanvasNode, revealCanvasRect, fitCanvasToContent, fitCanvasToSelection, stepZoom, resetZoom, undoCanvas, redoCanvas } = interactions;
 
     const pendingUploadsRef = useRef(new Map<string, { file: File; type: CanvasNodeType }>());
     const uploadFileNode = useCallback(
@@ -181,15 +186,18 @@ export function useCanvasFileActions({ state, interactions }: { state: CanvasPag
                 pasteCopiedNodes();
                 return;
             }
+            if (source === "foreign-nodes") {
+                message.warning({ key: "canvas-paste-foreign", content: CANVAS_FOREIGN_NODES_PASTE_MESSAGE, duration: 6 });
+                return;
+            }
             if (source === "text") {
                 if (createTextNodeFromClipboard(text)) message.success("已从剪切板添加文本");
                 return;
             }
             const supported = files.filter((file) => canvasFileKind(file));
-            if (!supported.length) {
-                message.warning("剪切板里的文件类型暂不支持，请粘贴图片、视频或音频");
-                return;
-            }
+            const unsupported = files.filter((file) => !canvasFileKind(file));
+            if (unsupported.length) message.warning({ key: "canvas-paste-unsupported", content: canvasUnsupportedFilesMessage(unsupported, { partial: supported.length > 0 }), duration: 6 });
+            if (!supported.length) return;
             setSelectedNodeIds(new Set());
             const center = getCanvasCenter();
             void Promise.allSettled(
@@ -218,6 +226,17 @@ export function useCanvasFileActions({ state, interactions }: { state: CanvasPag
                 if (document.querySelector(".ant-modal-wrap:not([style*='display: none']),.ant-popover:not(.ant-popover-hidden),[data-canvas-resource-mention-menu]")) return;
                 setDialogNodeId(null);
             }
+            /* Ctrl/Cmd + = / - / 0：缩放画布并拦下浏览器的整页缩放（Figma 惯例）。输入框里这几个组合没有文字含义，
+               所以放在「焦点在输入框就不处理」之前；弹窗打开时交给弹窗，不动画布。 */
+            const zoomKey = canvasZoomShortcut(event);
+            if (zoomKey) {
+                event.preventDefault();
+                if (document.querySelector(".ant-modal-wrap:not([style*='display: none'])")) return;
+                if (zoomKey === "in") stepZoom(1);
+                else if (zoomKey === "out") stepZoom(-1);
+                else resetZoom();
+                return;
+            }
             if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement || target?.closest("[contenteditable='true'],[data-canvas-no-zoom]")) return;
 
             const key = event.key.toLowerCase();
@@ -241,6 +260,11 @@ export function useCanvasFileActions({ state, interactions }: { state: CanvasPag
                 setSelectedNodeIds(new Set(nodesRef.current.map((node) => node.id)));
                 setSelectedConnectionId(null);
                 setContextMenu(null);
+                /* 全选 ≥2 个节点由多选工具条接管，收起单节点面板 */
+                if (nodesRef.current.length >= 2) {
+                    setDialogNodeId(null);
+                    setToolbarNodeId(null);
+                }
                 return;
             }
 
@@ -266,11 +290,32 @@ export function useCanvasFileActions({ state, interactions }: { state: CanvasPag
                 return;
             }
 
-            if (!isModifierShortcut && !event.altKey && event.shiftKey && (event.code === "Digit1" || event.code === "Digit0")) {
+            if (!isModifierShortcut && !event.altKey && event.shiftKey && (event.code === "Digit1" || event.code === "Digit2" || event.code === "Digit0")) {
                 event.preventDefault();
                 if (event.code === "Digit1") fitCanvasToContent();
+                else if (event.code === "Digit2") fitCanvasToSelection();
                 else resetZoom();
                 return;
+            }
+
+            /* Enter：选中单个节点时进入输入——文字节点进入内容编辑，其它节点聚焦生成面板的提示词框（面板没开就带焦点打开）。
+               焦点在按钮/链接上时 Enter 归按钮自己，不抢。 */
+            if (isPlainEnter(event) && selectedNodeIds.size === 1 && !target?.closest("button,a,[role='button'],[role='menuitem'],[role='option']")) {
+                const nodeId = Array.from(selectedNodeIds)[0];
+                const action = canvasEnterAction(nodesRef.current.find((node) => node.id === nodeId));
+                if (action === "edit-text") {
+                    event.preventDefault();
+                    setEditingNodeId(nodeId);
+                    setEditRequestNonce((value) => value + 1);
+                    return;
+                }
+                if (action === "focus-prompt") {
+                    event.preventDefault();
+                    if (dialogNodeId === nodeId && focusNodePromptInput()) return;
+                    quietPanelNodeIdRef.current = null;
+                    setDialogNodeId(nodeId);
+                    return;
+                }
             }
 
             if (event.key === "Delete" || event.key === "Backspace") {
@@ -300,7 +345,7 @@ export function useCanvasFileActions({ state, interactions }: { state: CanvasPag
 
         window.addEventListener("keydown", handleKeyDown);
         return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [copySelectedNodes, deleteConnection, deleteNodes, fitCanvasToContent, getClipboardToken, pasteCopiedNodes, redoCanvas, resetZoom, selectedConnectionId, selectedNodeIds, undoCanvas]);
+    }, [copySelectedNodes, deleteConnection, deleteNodes, dialogNodeId, fitCanvasToContent, fitCanvasToSelection, getClipboardToken, pasteCopiedNodes, quietPanelNodeIdRef, redoCanvas, resetZoom, selectedConnectionId, selectedNodeIds, stepZoom, undoCanvas]);
     return {
         createImageFileNode,
         createVideoFileNode,

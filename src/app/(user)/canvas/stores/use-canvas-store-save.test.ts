@@ -278,6 +278,89 @@ describe("canvas save reliability", () => {
         expect(mocks.saveCanvasProjectMutation).toHaveBeenCalledWith(base.id, expect.objectContaining({ nodeUpserts: [expect.objectContaining({ id: "from-draft" })] }));
     });
 
+    it("qa Q1：服务端 jsonb 重排了键、内容一致的草稿不算改动（刷新不再误报）", () => {
+        const local = project("canvas-key-order", { nodes: [node("n1", { status: "success", content: "/a.png", task: { taskId: "t1", status: "success" } })] });
+        writeCanvasProjectDraft("user-a", local, local.updatedAt);
+        const draft = readCanvasProjectDraft("user-a", local.id)!;
+        const reordered = (value: unknown): unknown =>
+            Array.isArray(value) ? value.map(reordered) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value as Record<string, unknown>).reverse().map(([k, v]) => [k, reordered(v)])) : value;
+        const fromServer = { ...local, updatedAt: ACK_TIME, nodes: reordered(local.nodes) as CanvasProject["nodes"] };
+        expect(JSON.stringify(fromServer.nodes)).not.toBe(JSON.stringify(draft.project.nodes));
+        expect(canvasDraftHasChanges(draft, fromServer)).toBe(false);
+    });
+
+    it("qa Q1：草稿拍在「生成中」、之后服务端已出结果 —— 不算改动；有用户改动时恢复也不让结果倒退", async () => {
+        vi.useFakeTimers();
+        const loading = node("img", { prompt: "猫", status: "loading", imageTask: { id: "task-1", kind: "generation", model: "mock-image" }, task: { taskId: "task-1", status: "running" } });
+        const done = { ...node("img", { prompt: "猫", status: "success", content: "/r/1.webp", serverUrl: "/r/1.webp", imageTask: { id: "task-1", kind: "generation", model: "mock-image" }, task: { taskId: "task-1", status: "success" } }), width: 400, height: 300 };
+        const server = project("canvas-draft-generation", { updatedAt: ACK_TIME, nodes: [done] });
+        writeCanvasProjectDraft("user-a", project(server.id, { nodes: [loading] }), "Mon 2026-11-30 5:00 AM EST (UTC-05:00)");
+        expect(canvasDraftHasChanges(readCanvasProjectDraft("user-a", server.id)!, server)).toBe(false);
+
+        // 用户在草稿里还挪了节点：这是真改动，要提示；恢复后位置用草稿的，生成结果用服务端的
+        writeCanvasProjectDraft("user-a", project(server.id, { nodes: [{ ...loading, position: { x: 500, y: 60 } }] }), "Mon 2026-11-30 5:00 AM EST (UTC-05:00)");
+        const draft = readCanvasProjectDraft("user-a", server.id)!;
+        expect(canvasDraftHasChanges(draft, server)).toBe(true);
+        mocks.getCanvasProject.mockResolvedValue(server);
+        mocks.saveCanvasProjectMutation.mockResolvedValue({ projectId: server.id, updatedAt: "Mon 2026-11-30 8:00 AM EST (UTC-05:00)", mutationId: "r" });
+        await useCanvasStore.getState().loadProject(server.id);
+        useCanvasStore.getState().restoreProjectDraft(server.id, draft);
+        const restored = useCanvasStore.getState().projects.find((item) => item.id === server.id)!.nodes[0];
+        expect(restored.position).toEqual({ x: 500, y: 60 });
+        expect(restored.metadata).toMatchObject({ status: "success", content: "/r/1.webp", task: { status: "success" } });
+        expect(restored.width).toBe(400);
+        await vi.advanceTimersByTimeAsync(250);
+        const sent = mocks.saveCanvasProjectMutation.mock.calls[0][1];
+        expect(sent.nodeUpserts[0]).toMatchObject({ id: "img", position: { x: 500, y: 60 }, metadata: { status: "success" } });
+    });
+
+    it("qa Q12：断网时前一笔保存卡在静默重试，关页（keepalive flush）也会同步写下本地草稿", async () => {
+        vi.useFakeTimers();
+        const base = project("canvas-offline-close");
+        mocks.getCanvasProject.mockResolvedValue(base);
+        mocks.saveCanvasProjectMutation.mockRejectedValue(new TypeError("Failed to fetch"));
+        await useCanvasStore.getState().loadProject(base.id);
+
+        online = false;
+        useCanvasStore.getState().updateProject(base.id, { nodes: [node("first")] });
+        await vi.advanceTimersByTimeAsync(250); // 第一次失败 → 进入 1s 静默重试等待（状态仍是 saving）
+        expect(useCanvasStore.getState().saveStateByProject[base.id]).toMatchObject({ status: "saving" });
+        // 进入静默重试时就已经落了草稿
+        expect(readCanvasProjectDraft("user-a", base.id)?.project.nodes.map((item) => item.id)).toEqual(["first"]);
+
+        // 用户又加了一个节点，然后直接关页：pagehide → flushProjectSave(id, true)
+        useCanvasStore.getState().updateProject(base.id, { nodes: [node("first"), node("second")] });
+        void useCanvasStore.getState().flushProjectSave(base.id, true);
+        // 不推进任何定时器/微任务：页面这时已经卸载，草稿必须已经同步写好
+        expect(readCanvasProjectDraft("user-a", base.id)?.project.nodes.map((item) => item.id)).toEqual(["first", "second"]);
+    });
+
+    it("草稿记下基线：只把用户改过的节点的基线版本存进去，下次打开据此三方合并", async () => {
+        vi.useFakeTimers();
+        const base = project("canvas-draft-base", { nodes: [node("same"), node("moved")] });
+        mocks.getCanvasProject.mockResolvedValue(base);
+        mocks.saveCanvasProjectMutation.mockRejectedValue(new TypeError("Failed to fetch"));
+        await useCanvasStore.getState().loadProject(base.id);
+        useCanvasStore.getState().updateProject(base.id, { nodes: [node("same"), { ...node("moved"), position: { x: 50, y: 0 } }, node("added")] });
+        await vi.advanceTimersByTimeAsync(250);
+        const draft = readCanvasProjectDraft("user-a", base.id)!;
+        expect(draft.baseNodeIds).toEqual(["same", "moved"]);
+        expect(draft.baseNodes?.map((item) => item.id)).toEqual(["moved"]);
+        // 之后服务端被别处改了 same、又新增了 remote：都算服务端的，不算本地改动；只有 moved/added 是本地改动
+        const server = project(base.id, { updatedAt: ACK_TIME, nodes: [{ ...node("same"), title: "别处改名" }, node("moved"), node("remote")] });
+        expect(canvasDraftHasChanges(draft, server)).toBe(true);
+        expect(canvasDraftHasChanges(draft, { ...server, nodes: [...server.nodes.slice(0, 1), { ...node("moved"), position: { x: 50, y: 0 } }, node("remote"), node("added")] })).toBe(false);
+    });
+
+    it("does not leave a draft behind when a leaving flush has nothing unsaved", async () => {
+        const base = project("canvas-leaving-clean", { nodes: [node("n1")] });
+        mocks.getCanvasProject.mockResolvedValue(base);
+        await useCanvasStore.getState().loadProject(base.id);
+        await useCanvasStore.getState().flushProjectSave(base.id, true);
+        expect(mocks.saveCanvasProjectMutation).not.toHaveBeenCalled();
+        expect(readCanvasProjectDraft("user-a", base.id)).toBeNull();
+    });
+
     it("saves the local content as a new copy", async () => {
         const base = project("canvas-copy", { nodes: [node("n1")] });
         mocks.getCanvasProject.mockResolvedValue(base);

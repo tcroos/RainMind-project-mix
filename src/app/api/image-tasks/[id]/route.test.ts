@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     getSchedule: vi.fn(),
     recover: vi.fn(),
     schedule: vi.fn(),
+    transitionImageTask: vi.fn(),
 }));
 
 vi.mock("next/server", async (importOriginal) => {
@@ -14,7 +15,7 @@ vi.mock("next/server", async (importOriginal) => {
 });
 vi.mock("@/lib/auth/session", () => ({ getCurrentUser: mocks.currentUser }));
 vi.mock("@/app/api/image-tasks/image-task-reference-urls", () => ({ requestPublicOrigin: vi.fn(() => "https://public.example.com") }));
-vi.mock("@/lib/server/image-task-store", () => ({ getImageTask: mocks.getImageTask, transitionImageTask: vi.fn() }));
+vi.mock("@/lib/server/image-task-store", () => ({ getImageTask: mocks.getImageTask, transitionImageTask: mocks.transitionImageTask }));
 vi.mock("@/lib/server/generation-task-recovery-service", () => ({ runGenerationTaskRecoveryBatch: mocks.recover }));
 vi.mock("@/lib/server/generation-task-store", () => ({ getStoredGenerationTaskRecord: mocks.getSchedule }));
 vi.mock("@/lib/server/generation-task-scheduler", () => ({ scheduleGenerationTask: mocks.schedule }));
@@ -23,7 +24,7 @@ vi.mock("@/lib/server/points-response", () => ({ pointsResponseHeaders: vi.fn(()
 vi.mock("@/lib/server/generation-channel", () => ({ generationModelId: vi.fn(() => "image-model") }));
 
 import { after } from "next/server";
-import { GET, POST } from "./route";
+import { GET, PATCH, POST } from "./route";
 
 const context = { params: Promise.resolve({ id: "image-one" }) };
 
@@ -165,3 +166,34 @@ function imageTask(patch: Record<string, unknown> = {}) {
         ...patch,
     };
 }
+
+describe("PATCH /api/image-tasks/[id] (stop generation)", () => {
+    const patch = () => PATCH(new Request("http://localhost/api/image-tasks/image-one", { method: "PATCH", headers: { "Content-Type": "application/json", cookie: "session=test" }, body: JSON.stringify({ status: "cancelled" }) }), context);
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.currentUser.mockResolvedValue({ id: "user", role: "user" });
+        mocks.transitionImageTask.mockResolvedValue({ ...imageTask(), status: "cancelled", error: "任务已取消" });
+        mocks.recover.mockResolvedValue({ claimed: 1 });
+    });
+
+    it("settles the cancellation before answering and reports the refund", async () => {
+        mocks.getImageTask.mockResolvedValueOnce(imageTask()).mockResolvedValue({ ...imageTask(), status: "cancelled", billing: { pointsRecordId: "debit", pointsCost: 2, refunded: true } });
+        mocks.getSchedule.mockResolvedValueOnce({ executionPhase: "submitting" }).mockResolvedValue({ executionPhase: "completed", lastUpstreamStatus: "cancelled_in_flight" });
+
+        const response = await patch();
+
+        expect(response.status).toBe(200);
+        expect(mocks.recover).toHaveBeenCalledWith(expect.objectContaining({ taskIds: ["image-one"], limit: 1 }));
+        expect((await response.json()).task).toMatchObject({ status: "cancelled", needsReview: false, refunded: true, settled: true });
+    });
+
+    it("tells the caller when the stop went to review, with its reason", async () => {
+        mocks.getImageTask.mockResolvedValueOnce(imageTask()).mockResolvedValue({ ...imageTask(), status: "running" });
+        mocks.getSchedule.mockResolvedValueOnce({ executionPhase: "submitting" }).mockResolvedValue({ executionPhase: "needs_review", lastUpstreamStatus: "cancel_unconfirmed", resultPayload: { reviewReason: "已停止生成，但无法确认上游是否已执行" } });
+
+        const payload = await (await patch()).json();
+
+        expect(payload.task).toMatchObject({ status: "cancelled", needsReview: true, reviewReason: "已停止生成，但无法确认上游是否已执行", refunded: false, settled: false });
+    });
+});

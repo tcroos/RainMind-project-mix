@@ -26,8 +26,16 @@ import { CanvasTopBar } from "../components/canvas-top-bar";
 import { CanvasZoomControls } from "../components/canvas-zoom-controls";
 import { CanvasNodeType, type CanvasNodeData, type Position } from "../types";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
-import { applyNodeGroup, buildGroupLabels, commonGroupId, expandGroupSelection } from "../utils/canvas-node-group";
-import { arrangeCanvasNodes, type CanvasArrangeMode } from "../utils/canvas-node-arrange";
+import { shouldAutoFocusPromptPanel } from "../utils/canvas-keyboard-focus";
+import { applyNodeGroup, buildGroupLabels, clearNonMembersFromGroupFrame, commonGroupId, expandGroupSelection, renameNodeGroup } from "../utils/canvas-node-group";
+import { alignCanvasNodes, arrangeCanvasNodes, distributeCanvasNodes, type CanvasAlignMode, type CanvasArrangeMode, type CanvasDistributeMode, type CanvasNodePositionUpdate } from "../utils/canvas-node-arrange";
+import { renameCanvasNode } from "../utils/canvas-node-identity";
+import { exportCanvasProjectsWithFeedback } from "../utils/canvas-export";
+import { isAgentInternalNode } from "../utils/canvas-auto-layout";
+import type { PromptSuggestionOptions } from "../components/canvas-node-content";
+import { CanvasReferencePickerDialog } from "../components/canvas-reference-picker-dialog";
+import { CANVAS_EMPTY_GUIDE_EXAMPLES, CanvasEmptyGuide } from "../components/canvas-empty-guide";
+import { useCanvasImageReferencePick } from "./use-canvas-image-reference-pick";
 
 const CanvasAssistantPanel = dynamic(() => import("../components/canvas-assistant-panel").then((mod) => mod.CanvasAssistantPanel), { ssr: false });
 import { CanvasConnectionMenuErrorBoundary, CanvasRefreshShell, ConnectionCreateMenu, NodeCreateMenu } from "./canvas-page-elements";
@@ -46,6 +54,13 @@ export default function CanvasPage() {
 }
 
 import { useCanvasPageController } from "./use-canvas-page-controller";
+
+/** 把位置更新写回节点数组（只替换有更新的节点） */
+function applyPositionUpdates(nodes: CanvasNodeData[], updates: readonly CanvasNodePositionUpdate[]) {
+    if (!updates.length) return nodes;
+    const byId = new Map(updates.map((update) => [update.id, update.position]));
+    return nodes.map((node) => (byId.has(node.id) ? { ...node, position: byId.get(node.id)! } : node));
+}
 
 function VozebProCanvasPage() {
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
@@ -105,6 +120,7 @@ function VozebProCanvasPage() {
         setSelectedNodeIds,
         selectedConnectionId,
         setSelectedConnectionId,
+        hoverStore,
         setHoveredNodeId,
         pendingConnectionCreate,
         setPendingConnectionCreate,
@@ -171,7 +187,9 @@ function VozebProCanvasPage() {
         setOpeningBatchIds,
         isNodeDragging,
         setIsNodeDragging,
+        followNodeRequest,
         nodesRef,
+        quietPanelNodeIdRef,
         connectionsRef,
         selectedNodeIdsRef,
         viewportRef,
@@ -210,14 +228,10 @@ function VozebProCanvasPage() {
         emotionNode,
         previewNode,
         hasMultipleSelectedNodes,
-        activeNodeId,
         batchChildCountById,
         batchMotionById,
-        relatedHighlight,
         configInputsById,
-        resourceContextNodeId,
-        canvasResourceReferences,
-        resourceReferenceByNodeId,
+        resourceReferenceIndex,
         mentionReferencesByNodeId,
         agentSnapshot,
         applyAgentOps,
@@ -414,27 +428,56 @@ function VozebProCanvasPage() {
         },
         [scheduleHoveredNode],
     );
+    /* 「图生图 / 首帧」建议先给节点接上参考图（画布只有一张图直接连，多张弹出选择，没有就上传），见 use-canvas-image-reference-pick */
+    const imageReferencePick = useCanvasImageReferencePick({ nodesRef, connectionsRef, setConnections, setSelectedNodeIds, setDialogNodeId, createImageFileNode, message });
+    const requestImageReference = imageReferencePick.requestImageReference;
     const handlePromptSuggestion = useCallback(
-        (nodeId: string, prompt: string) => {
+        (nodeId: string, prompt: string, options?: PromptSuggestionOptions) => {
             handleNodePromptChange(nodeId, prompt);
             setSelectedNodeIds(new Set([nodeId]));
+            quietPanelNodeIdRef.current = null;
             setDialogNodeId(nodeId);
+            if (options?.needsImageReference) requestImageReference(nodeId);
         },
-        [handleNodePromptChange],
+        [handleNodePromptChange, requestImageReference],
     );
+    /* 空画布引导：点示例提示词 = 建一个图片节点并填好提示词，面板打开后点「生成」即可出第一张图 */
+    const startFromExamplePrompt = useCallback(
+        (prompt: string) => {
+            const id = createNode(CanvasNodeType.Image);
+            if (id) handleNodePromptChange(id, prompt);
+        },
+        [createNode, handleNodePromptChange],
+    );
+    const canvasIsEmpty = useMemo(() => !nodes.some((node) => !isAgentInternalNode(node)), [nodes]);
     const handleNodeRetryAction = useCallback((node: CanvasNodeData) => (node.metadata?.uploadState ? retryFileUpload(node.id) : void handleRetryNode(node)), [handleRetryNode, retryFileUpload]);
-    const handleOpenPanel = useCallback((node: CanvasNodeData) => {
+    const handleOpenPanel = useCallback((node: CanvasNodeData, options?: { focus?: boolean }) => {
+        /* 单击选中打开的面板不抢焦点（焦点留在画布，Delete/Ctrl+C 作用于节点）；双击等有输入意图的入口照常聚焦 */
+        quietPanelNodeIdRef.current = options?.focus ? null : node.id;
         setSelectedNodeIds(new Set([node.id]));
         setSelectedConnectionId(null);
         setToolbarNodeId(node.id);
         setDialogNodeId(node.id);
     }, []);
+    /* 画布内导出：用页面上的最新节点/连线（含还在防抖中没存上的改动），与列表页「导出画布」同一格式 */
+    const [exportingProject, setExportingProject] = useState(false);
+    const exportCurrentProject = useCallback(async () => {
+        if (exportingProject || !currentProject) return;
+        setExportingProject(true);
+        try {
+            await exportCanvasProjectsWithFeedback(message, () => [{ ...currentProject, nodes: nodesRef.current, connections: connectionsRef.current }], `canvas-export-${currentProject.id}`);
+        } finally {
+            setExportingProject(false);
+        }
+    }, [connectionsRef, currentProject, exportingProject, message, nodesRef]);
     const handleViewImage = useCallback((node: CanvasNodeData) => setPreviewNodeId(node.id), []);
     const handleRemoveReferences = useCallback((ids: string[]) => setConnections((current) => current.filter((connection) => !ids.includes(connection.id))), []);
     const handleGroupNodes = useCallback(
         (ids: string[]) => {
             if (ids.length < 2) return;
-            const nextNodes = applyNodeGroup(nodesRef.current, ids, `group-${crypto.randomUUID()}`);
+            const grouped = applyNodeGroup(nodesRef.current, ids, `group-${crypto.randomUUID()}`);
+            /* 组框只框成员（D4）：压在新组框里的非成员在同一次修改里推到框外，撤销一步就回到打组前 */
+            const nextNodes = applyPositionUpdates(grouped, clearNonMembersFromGroupFrame(grouped, ids));
             setNodes(nextNodes);
             updateProject(projectId, { nodes: nextNodes });
             void flushProjectSave(projectId);
@@ -451,6 +494,41 @@ function VozebProCanvasPage() {
             void flushProjectSave(projectId);
         },
         [projectId, setNodes, updateProject, flushProjectSave],
+    );
+
+    /* 组改名（D3）：写到全部成员的 metadata.groupName；空名恢复「组 N」。一次 setNodes = 一步撤销 */
+    const handleRenameGroup = useCallback(
+        (groupId: string, name: string) => {
+            const nextNodes = renameNodeGroup(nodesRef.current, groupId, name);
+            if (nextNodes === nodesRef.current) return;
+            setNodes(nextNodes);
+            updateProject(projectId, { nodes: nextNodes });
+            void flushProjectSave(projectId);
+        },
+        [flushProjectSave, nodesRef, projectId, setNodes, updateProject],
+    );
+    /* 节点改名（C1）：写 title + titleCustom（重新生成不再覆盖），进撤销栈并立即保存，刷新后保持 */
+    const handleRenameNode = useCallback(
+        (nodeId: string, title: string) => {
+            const nextNodes = renameCanvasNode(nodesRef.current, nodeId, title);
+            if (nextNodes === nodesRef.current) return;
+            setNodes(nextNodes);
+            updateProject(projectId, { nodes: nextNodes });
+            void flushProjectSave(projectId);
+        },
+        [flushProjectSave, nodesRef, projectId, setNodes, updateProject],
+    );
+    /* F2 / 右键「重命名」：给目标节点一个新的 nonce，节点组件看到后进入标题编辑 */
+    const [renameRequest, setRenameRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
+    const requestRenameNode = useCallback(
+        (nodeId: string) => {
+            setSelectedNodeIds(new Set([nodeId]));
+            setDialogNodeId(null);
+            setRenameRequest((current) => ({ nodeId, nonce: (current?.nonce || 0) + 1 }));
+            /* 请求是一次性的：稍后清掉，节点被视口裁剪后重新挂载时不会又自己进入改名 */
+            window.setTimeout(() => setRenameRequest((current) => (current?.nodeId === nodeId ? null : current)), 400);
+        },
+        [setDialogNodeId, setSelectedNodeIds],
     );
 
     /* 多选悬浮工具栏的动作 —— 与底部工具栏复用同一批页面层回调 */
@@ -517,6 +595,21 @@ function VozebProCanvasPage() {
         [flushProjectSave, nodesRef, projectId, setNodes, setSelectedNodeIds, setToolbarNodeId, updateProject],
     );
 
+    /* Ctrl/Cmd+D：创建副本（与多选工具条「创建副本」同一逻辑）。焦点在输入框里时不拦，交给浏览器/输入框。 */
+    useEffect(() => {
+        const handleDuplicateKey = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "d") return;
+            const target = event.target instanceof Element ? event.target : null;
+            if (target?.closest("input,textarea,select,[contenteditable='true'],[data-canvas-no-zoom]")) return;
+            const ids = Array.from(selectedNodeIdsRef.current);
+            if (!ids.length) return;
+            event.preventDefault();
+            handleDuplicateSelection(ids);
+        };
+        window.addEventListener("keydown", handleDuplicateKey);
+        return () => window.removeEventListener("keydown", handleDuplicateKey);
+    }, [handleDuplicateSelection, selectedNodeIdsRef]);
+
     const handleRunSelection = useCallback(
         (ids: string[]) => {
             const idSet = new Set(ids);
@@ -533,18 +626,44 @@ function VozebProCanvasPage() {
         [handleGenerateNode, message, nodesRef],
     );
 
-    const handleArrangeSelection = useCallback(
-        (ids: string[], mode: CanvasArrangeMode) => {
-            const updates = arrangeCanvasNodes(nodesRef.current, ids, mode);
+    /* 排列 / 对齐 / 分布共用：一次 setNodes 写全部位置 = 一步撤销，并立即保存 */
+    const commitPositionUpdates = useCallback(
+        (updates: CanvasNodePositionUpdate[]) => {
             if (!updates.length) return;
-            const updatesById = new Map(updates.map((update) => [update.id, update.position]));
-            const nextNodes = nodesRef.current.map((node) => (updatesById.has(node.id) ? { ...node, position: updatesById.get(node.id)! } : node));
+            const nextNodes = applyPositionUpdates(nodesRef.current, updates);
             setNodes(nextNodes);
             updateProject(projectId, { nodes: nextNodes });
             void flushProjectSave(projectId);
         },
         [flushProjectSave, nodesRef, projectId, setNodes, updateProject],
     );
+    const handleArrangeSelection = useCallback((ids: string[], mode: CanvasArrangeMode) => commitPositionUpdates(arrangeCanvasNodes(nodesRef.current, ids, mode)), [commitPositionUpdates, nodesRef]);
+    const handleAlignSelection = useCallback((ids: string[], mode: CanvasAlignMode) => commitPositionUpdates(alignCanvasNodes(nodesRef.current, ids, mode)), [commitPositionUpdates, nodesRef]);
+    const handleDistributeSelection = useCallback((ids: string[], mode: CanvasDistributeMode) => commitPositionUpdates(distributeCanvasNodes(nodesRef.current, ids, mode)), [commitPositionUpdates, nodesRef]);
+
+    /* ⌘/Ctrl+G 打组、Shift+⌘/Ctrl+G 解组；F2 重命名单个选中节点。焦点在输入框里时不拦（浏览器/输入框自己的行为优先） */
+    useEffect(() => {
+        const handleIdentityKeys = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.altKey || event.isComposing) return;
+            const target = event.target instanceof Element ? event.target : null;
+            if (target?.closest("input,textarea,select,[contenteditable='true'],[role='textbox'],[data-canvas-no-zoom]")) return;
+            const ids = Array.from(selectedNodeIdsRef.current);
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "g") {
+                /* 画布上一律吞掉 ⌘G（浏览器默认是「查找下一个」），即使没有可打组的选区 */
+                event.preventDefault();
+                if (event.shiftKey) {
+                    if (ids.some((id) => nodesRef.current.find((node) => node.id === id)?.metadata?.groupId)) handleUngroupNodes(ids);
+                } else if (ids.length >= 2) handleGroupNodes(ids);
+                return;
+            }
+            if (event.key === "F2" && !event.ctrlKey && !event.metaKey && !event.shiftKey && ids.length === 1) {
+                event.preventDefault();
+                requestRenameNode(ids[0]);
+            }
+        };
+        window.addEventListener("keydown", handleIdentityKeys);
+        return () => window.removeEventListener("keydown", handleIdentityKeys);
+    }, [handleGroupNodes, handleUngroupNodes, nodesRef, requestRenameNode, selectedNodeIdsRef]);
 
     /* 从组工具栏点「添加素材」时记下目标组：新节点落在组框右侧并直接归组 */
     const assetInsertTargetRef = useRef<{ groupId?: string; position?: Position } | null>(null);
@@ -570,8 +689,10 @@ function VozebProCanvasPage() {
             onAddMaterial: handleAddMaterial,
             onDelete: (ids: string[]) => deleteNodes(new Set(ids)),
             onArrange: handleArrangeSelection,
+            onAlign: handleAlignSelection,
+            onDistribute: handleDistributeSelection,
         }),
-        [deleteNodes, downloadSelectedMedia, handleAddMaterial, handleArrangeSelection, handleDuplicateSelection, handleRunSelection, handleSaveAssets],
+        [deleteNodes, downloadSelectedMedia, handleAddMaterial, handleAlignSelection, handleArrangeSelection, handleDistributeSelection, handleDuplicateSelection, handleRunSelection, handleSaveAssets],
     );
     const handleImageSettingsOpenChange = useCallback((open: boolean) => {
         setNodeImageSettingsOpen(open);
@@ -608,6 +729,7 @@ function VozebProCanvasPage() {
                 onGenerate={handleGenerateNode}
                 onStop={confirmStopGeneration}
                 onImageSettingsOpenChange={handleImageSettingsOpenChange}
+                autoFocus={shouldAutoFocusPromptPanel(panelNode.id, quietPanelNodeIdRef.current)}
             />
         ),
         [confirmStopGeneration, emptyMentionReferences, handleConfigNodeChange, handleGenerateNode, handleImageSettingsOpenChange, handleNodePromptChange, handleRemoveReferences, locateCanvasNode, mentionReferencesByNodeId, runningNodeId],
@@ -630,6 +752,23 @@ function VozebProCanvasPage() {
     );
     const renderCanvasNodeContent = useCallback((contentNode: CanvasNodeData) => renderCanvasNodePanel(contentNode), [renderCanvasNodePanel]);
 
+    /* 右键菜单的重命名 / 打组 / 解组（D1）：作用对象 = 右键的节点在选区里时用整个选区，否则只有它自己 */
+    const contextMenuGroupActions = (nodeId: string) => {
+        const selected = selectedNodeIdsRef.current;
+        const ids = selected.has(nodeId) ? Array.from(selected) : [nodeId];
+        const groupId = commonGroupId(nodes, ids);
+        const anyGrouped = ids.some((id) => nodes.find((node) => node.id === id)?.metadata?.groupId);
+        const close = (fn: () => void) => () => {
+            setContextMenu(null);
+            fn();
+        };
+        return {
+            onRename: ids.length === 1 ? close(() => requestRenameNode(nodeId)) : undefined,
+            onGroup: ids.length >= 2 && !groupId ? close(() => handleGroupNodes(ids)) : undefined,
+            onUngroup: anyGrouped ? close(() => handleUngroupNodes(ids)) : undefined,
+        };
+    };
+
     const canvasNodeProps = useMemo(
         () => ({
             onHoverStart: handleHoverStart,
@@ -643,12 +782,14 @@ function VozebProCanvasPage() {
             onOpenPanel: handleOpenPanel,
             onImageDimensions: handleImageDimensions,
             onViewImage: handleViewImage,
+            onRename: handleRenameNode,
         }),
-        [generateImageFromTextNode, handleHoverEnd, handleHoverStart, handleImageDimensions, handleNodeContentChange, handleNodeRetryAction, handleOpenPanel, handlePromptSuggestion, handleViewImage, setBatchPrimary, toggleBatchExpanded],
+        [handleRenameNode, generateImageFromTextNode, handleHoverEnd, handleHoverStart, handleImageDimensions, handleNodeContentChange, handleNodeRetryAction, handleOpenPanel, handlePromptSuggestion, handleViewImage, setBatchPrimary, toggleBatchExpanded],
     );
     const getCanvasNodeViewProps = useCallback(
         (node: CanvasNodeData) => ({
             editRequestNonce: editingNodeId === node.id ? editRequestNonce : 0,
+            renameRequestNonce: renameRequest?.nodeId === node.id ? renameRequest.nonce : 0,
             showPanel: dialogNodeId === node.id,
             batchCount: batchChildCountById.get(node.id) || 0,
             batchExpanded: Boolean(node.metadata?.imageBatchExpanded),
@@ -657,10 +798,9 @@ function VozebProCanvasPage() {
             batchRecovering: collapsingBatchIds.has(node.id),
             batchMotion: batchMotionById.get(node.id),
             showImageInfo,
-            resourceLabel: resourceReferenceByNodeId.get(node.id),
             mentionReferences: mentionReferencesByNodeId.get(node.id) || emptyMentionReferences,
         }),
-        [batchChildCountById, batchMotionById, collapsingBatchIds, dialogNodeId, editingNodeId, editRequestNonce, emptyMentionReferences, mentionReferencesByNodeId, openingBatchIds, resourceReferenceByNodeId, showImageInfo],
+        [batchChildCountById, batchMotionById, collapsingBatchIds, dialogNodeId, editingNodeId, editRequestNonce, emptyMentionReferences, mentionReferencesByNodeId, openingBatchIds, renameRequest, showImageInfo],
     );
 
     if (!projectLoaded)
@@ -678,7 +818,7 @@ function VozebProCanvasPage() {
             <CanvasRefreshShell />
         );
     return (
-        <main className="flex h-full min-h-0 w-full min-w-0 max-w-full overflow-hidden" style={{ ...paletteStyle, background: theme.canvas.backdrop, color: theme.node.text }}>
+        <main className="canvas-page flex h-full min-h-0 w-full min-w-0 max-w-full overflow-hidden" style={{ ...paletteStyle, background: theme.canvas.backdrop, color: theme.node.text }}>
             {!entryReady ? (
                 <div role="status" aria-label="项目正在加载中" className="fixed inset-0 z-[1500] flex flex-col items-center justify-center gap-4" style={{ background: theme.canvas.backdrop, color: theme.node.text }}>
                     <LoaderCircle className="size-8 animate-spin" />
@@ -727,6 +867,8 @@ function VozebProCanvasPage() {
                     onWorkbench={() => router.push("/create")}
                     onDeleteProject={deleteCurrentProject}
                     onImportImage={() => handleUploadRequest()}
+                    onExport={() => void exportCurrentProject()}
+                    exporting={exportingProject}
                     onUndo={undoCanvas}
                     onRedo={redoCanvas}
                     assetsOpen={assetPickerOpen}
@@ -764,14 +906,17 @@ function VozebProCanvasPage() {
                     minimapOpen={isMiniMapOpen}
                     selectedNodeIds={selectedNodeIds}
                     selectedConnectionId={selectedConnectionId}
-                    relatedNodeIds={relatedHighlight.nodeIds}
-                    relatedConnectionIds={relatedHighlight.connectionIds}
+                    hoverStore={hoverStore}
+                    resourceReferenceIndex={resourceReferenceIndex}
+                    resourceContextNodeId={dialogNodeId}
                     nodeProps={canvasNodeProps}
                     getNodeViewProps={getCanvasNodeViewProps}
                     renderPanel={renderCanvasPanel}
                     renderNode={renderCanvasNodeContent}
                     onGroupNodes={handleGroupNodes}
                     onUngroupNodes={handleUngroupNodes}
+                    onRenameGroup={handleRenameGroup}
+                    followNodeRequest={followNodeRequest}
                     groupLabels={groupLabels}
                     selectionActions={selectionActions}
                     onNodesCommit={(updates) => {
@@ -795,6 +940,8 @@ function VozebProCanvasPage() {
                         setSelectedNodeIds(nodeIds);
                         setSelectedConnectionId(connectionId);
                         setToolbarNodeId(nodeIds.size === 1 && !connectionId ? Array.from(nodeIds)[0] : null);
+                        /* 多选时由多选工具条接管，收起单节点生成面板 */
+                        if (nodeIds.size >= 2) setDialogNodeId(null);
                         setContextMenu(null);
                     }}
                     onViewportCommit={(next) => {
@@ -875,6 +1022,15 @@ function VozebProCanvasPage() {
                     }
                 />
 
+                {projectLoaded && entryReady && canvasIsEmpty ? <CanvasEmptyGuide examples={CANVAS_EMPTY_GUIDE_EXAMPLES} onPick={startFromExamplePrompt} /> : null}
+                <CanvasReferencePickerDialog
+                    open={Boolean(imageReferencePick.picker)}
+                    sources={(imageReferencePick.picker?.sourceIds || []).flatMap((id) => nodes.find((node) => node.id === id) || [])}
+                    onChoose={imageReferencePick.chooseReference}
+                    onUpload={(file) => void imageReferencePick.uploadReference(file)}
+                    onClose={imageReferencePick.closePicker}
+                />
+
                 <CanvasNodeHoverToolbar
                     node={isNodeDragging || nodeImageSettingsOpen ? null : toolbarNode}
                     viewport={viewport}
@@ -883,7 +1039,10 @@ function VozebProCanvasPage() {
                     onEditText={openTextEditor}
                     onDecreaseFont={(node) => handleFontSizeChange(node.id, Math.max(10, (node.metadata?.fontSize || 14) - 2))}
                     onIncreaseFont={(node) => handleFontSizeChange(node.id, Math.min(32, (node.metadata?.fontSize || 14) + 2))}
-                    onToggleDialog={(node) => setDialogNodeId((current) => (current === node.id ? null : node.id))}
+                    onToggleDialog={(node) => {
+                        quietPanelNodeIdRef.current = null;
+                        setDialogNodeId((current) => (current === node.id ? null : node.id));
+                    }}
                     onGenerateImage={generateImageFromTextNode}
                     onUpload={(node) => handleUploadRequest(node.id)}
                     onDownload={downloadNodeImage}
@@ -903,6 +1062,9 @@ function VozebProCanvasPage() {
                     onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
                     onDelete={(node) => deleteNodes(new Set([node.id]))}
                 />
+
+                {/* 缩放条放在 Dock 之前：底部一行视觉上是「缩放条（左）→ Dock（中）→ Agent 球（右）」，Tab 顺序跟着走（第 16 条） */}
+                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
 
                 <CanvasToolbar
                     selectedCount={selectedNodeIds.size}
@@ -946,8 +1108,6 @@ function VozebProCanvasPage() {
                     onOpenShortcuts={() => setShortcutsOpen(true)}
                 />
 
-                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
-
                 {contextMenu ? (
                     <CanvasNodeContextMenu
                         menu={contextMenu}
@@ -957,6 +1117,7 @@ function VozebProCanvasPage() {
                             duplicateNode(contextMenu.nodeId);
                             setContextMenu(null);
                         }}
+                        {...(contextMenu.type === "node" ? contextMenuGroupActions(contextMenu.nodeId) : {})}
                         onDelete={() => {
                             if (contextMenu.type === "node") {
                                 const selectedIds = selectedNodeIdsRef.current;

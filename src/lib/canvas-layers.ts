@@ -7,7 +7,7 @@
  * 的「画布层级表」区块，两边由 `canvas-layers.test.ts` 保持一致。
  *
  * 画布内容 < 节点 < 节点悬停工具条 < 多选/组工具条 < 生成面板 < 拖拽中的连线/剪刀
- *   < 底栏·缩放·小地图 < Agent 面板/球 < 顶栏 < 右键菜单/下拉 < Modal（antd 1000）< 挂在 Modal 之上的 portal 浮层
+ *   < 底栏·缩放·小地图 < Agent 面板/球 < 顶栏 < 手机全屏 Agent 面板 < 右键菜单/下拉 < Modal（antd 1000）< 挂在 Modal 之上的 portal 浮层
  *
  * 节点本身在世界层（带 transform，自成层叠上下文）里排序，`node` / `nodeSelected` 只在世界层内部有效。
  */
@@ -22,6 +22,8 @@ export const CANVAS_LAYERS = {
     dock: 50,
     agent: 60,
     topbar: 70,
+    /** 手机（≤768 / 触屏）上 Agent 是全屏面板：必须盖住顶栏，否则标题栏的历史/关闭按钮被顶栏挡住点不到（第 20 条） */
+    agentSheet: 75,
     menu: 80,
     modal: 1000,
     portalPopover: 1200,
@@ -40,6 +42,7 @@ const CSS_VAR_NAMES: Record<CanvasLayer, string> = {
     dock: "--canvas-z-dock",
     agent: "--canvas-z-agent",
     topbar: "--canvas-z-topbar",
+    agentSheet: "--canvas-z-agent-sheet",
     menu: "--canvas-z-menu",
     modal: "--canvas-z-modal",
     portalPopover: "--canvas-z-portal-popover",

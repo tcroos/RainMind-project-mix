@@ -45,6 +45,8 @@ export function sanitizeClonedNodeMetadata(metadata: CanvasNodeMetadata | undefi
     if (metadata.isBatchRoot) next.isBatchRoot = false;
     if (metadata.imageBatchExpanded !== undefined) next.imageBatchExpanded = false;
     if (groupId) next.groupId = groupId;
+    /* 不再属于任何组的副本不带旧组名（组名只对 groupId 有意义） */
+    else delete next.groupName;
     return next;
 }
 

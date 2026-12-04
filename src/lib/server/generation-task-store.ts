@@ -815,6 +815,30 @@ export async function appendGenerationTaskBillingEvidence(type: GenerationTaskTy
     }));
 }
 
+export type GenerationTaskInFlightCharge = { pointsRecordId: string; pointsCost: number; recordedAt?: number };
+
+/**
+ * Remember the charge the system proxy made for a fenced request while the request is still in flight. Until the
+ * provider answers, the task's own `billing` is empty, so a user cancellation in that window had no way to find (and
+ * refund) the charge. Stored in the task payload (merged, never replaced by schedule patches); read only by the
+ * cancellation path. Billing semantics of `billing` itself are untouched.
+ */
+export async function recordGenerationTaskInFlightCharge(type: GenerationTaskType, id: string, userId: string, charge: GenerationTaskInFlightCharge) {
+    const entry = { pointsRecordId: charge.pointsRecordId, pointsCost: charge.pointsCost, recordedAt: charge.recordedAt ?? Date.now() };
+    if (getDatabaseProvider() === "postgres") {
+        await ensurePostgresSchema();
+        await postgresQuery(`UPDATE generation_tasks SET payload = jsonb_set(payload, '{inFlightCharge}', $4::jsonb) WHERE id=$1 AND task_type=$2 AND user_id=$3 AND ${LIVE_GENERATION_TASK_SQL}`, [id, type, userId, JSON.stringify(entry)]);
+        return;
+    }
+    await withGenerationTaskFileMutation(async tasks => ({
+        tasks: tasks.map(record => {
+            if (record.id !== id || record.type !== type || record.userId !== userId || !isLiveGenerationTask(record)) return record;
+            return { ...record, payload: { ...record.payload, inFlightCharge: entry } };
+        }),
+        result: undefined,
+    }));
+}
+
 /** Append evidence only. Never restore a lost lease or rewrite task/webhook state. */
 export async function appendGenerationTaskLateEvidence(type: GenerationTaskType, id: string, evidence: unknown) {
     const entry = { receivedAt: Date.now(), evidence };
