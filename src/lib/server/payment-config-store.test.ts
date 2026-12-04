@@ -26,6 +26,10 @@ describe("payment provider checkout readiness", () => {
     it("rejects an unsupported Alipay mode", () => {
         expect(isPaymentRuntimeProviderCheckoutReady(config({ alipay: { enabled: true, saved: true } }, alipayValues("both")), "alipay")).toBe(false);
     });
+
+    it("keeps Qixiang checkout ready with pid, key and default API URL", () => {
+        expect(isPaymentRuntimeProviderCheckoutReady(config({ qixiang: { enabled: true, saved: true } }, { VOZEB_PRO_QIXIANG_PID: "5168", VOZEB_PRO_QIXIANG_KEY: "real_merchant_key" }), "qixiang")).toBe(true);
+    });
 });
 
 function config(providers: PaymentRuntimeConfig["providers"] = {}, valuesByEnvName: Record<string, string> = {}): PaymentRuntimeConfig {

@@ -5,6 +5,7 @@ import { BillingInputError } from "@/lib/server/billing-errors";
 import type { JsonValue } from "@/lib/server/database";
 import { getPaymentRuntimeEnv, getPaymentRuntimeValue, type PaymentRuntimeConfig } from "@/lib/server/payment-config-store";
 import { loadPaymentPublicKey, verifyRsaSha256 } from "@/lib/server/payment-signature-utils";
+import { qixiangDecimalCents, qixiangKey, qixiangSafeEqual, qixiangSign } from "@/lib/server/qixiang-payment";
 
 type WebhookStatus = "succeeded" | "ignored";
 
@@ -148,10 +149,40 @@ const wechatWebhookAdapter: PaymentWebhookAdapter = {
     },
 };
 
+const qixiangWebhookAdapter: PaymentWebhookAdapter = {
+    parse(provider, rawBody, _headers, paymentConfig) {
+        const allowed = new Set(["pid", "trade_no", "out_trade_no", "type", "name", "money", "trade_status", "param", "sign", "sign_type"]);
+        const params: Record<string, string> = {};
+        const search = new URLSearchParams(rawBody.trim().replace(/^\?/, ""));
+        for (const [name, value] of search.entries()) {
+            if (!allowed.has(name)) throw new BillingInputError(`七相回调包含未知字段：${name.slice(0, 40)}`, 400);
+            if (Object.prototype.hasOwnProperty.call(params, name)) throw new BillingInputError(`七相回调字段重复：${name.slice(0, 40)}`, 400);
+            params[name] = value;
+        }
+        const key = qixiangKey(paymentConfig);
+        const sign = params.sign || "";
+        const expectedPid = getPaymentRuntimeEnv(paymentConfig, "VOZEB_PRO_QIXIANG_PID");
+        const signatureValid = Boolean(sign) && qixiangSafeEqual(qixiangSign(params, key), sign) && (!expectedPid || params.pid === expectedPid);
+        const tradeStatus = normalizeText(params.trade_status, "", 40).toUpperCase();
+        return {
+            eventId: normalizeText(params.trade_no || params.out_trade_no, deterministicEventId(provider, rawBody), 160),
+            eventType: tradeStatus ? `qixiang.${tradeStatus.toLowerCase()}` : "qixiang.notify",
+            orderNo: normalizeOptionalId(params.out_trade_no),
+            status: tradeStatus === "TRADE_SUCCESS" ? "succeeded" : "ignored",
+            providerTradeId: normalizeOptionalText(params.trade_no, 160),
+            amountCents: qixiangDecimalCents(params.money),
+            currency: normalizeCurrency("CNY"),
+            payload: params,
+            signatureValid,
+        };
+    },
+};
+
 export function resolveWebhookAdapter(provider: string) {
     if (provider === "stripe") return stripeWebhookAdapter;
     if (provider === "alipay") return alipayWebhookAdapter;
     if (provider === "wechat") return wechatWebhookAdapter;
+    if (provider === "qixiang") return qixiangWebhookAdapter;
     return customWebhookAdapter;
 }
 

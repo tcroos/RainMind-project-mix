@@ -94,6 +94,29 @@ export async function checkAuthRateLimit(scope: string, request: Request, accoun
     return combined;
 }
 
+export async function checkEmailCodeRateLimit(
+    scope: string,
+    request: Request,
+    email: unknown,
+    config: RateLimitConfig & { ipMaxRequests?: number },
+): Promise<AuthRateLimitResult> {
+    const normalizedScope = normalizeAuthScope(scope);
+    const normalizedEmail = normalizeAuthIdentity(email);
+    const ipMaxRequests = Math.max(1, Math.floor(config.ipMaxRequests ?? config.maxRequests * 60));
+    const ipConfig = { maxRequests: ipMaxRequests, windowMs: config.windowMs };
+    let combined: AuthRateLimitResult = { allowed: true, remaining: config.maxRequests, resetAt: Date.now() + config.windowMs };
+
+    const ip = getClientIp(request);
+    const ipResult = await checkRateLimit(`email-code-ip:${normalizedScope}:ip:${ip === "unknown" ? "unknown-client" : ip}`, ip === "unknown" ? { ...ipConfig, maxRequests: ipMaxRequests * 20 } : ipConfig);
+    if (!ipResult.allowed) return { ...ipResult, dimension: "ip" };
+    combined = { ...ipResult, dimension: "ip" };
+
+    if (!normalizedEmail) return combined;
+    const emailResult = await checkRateLimit(`email-code-email:${normalizedScope}:email:${normalizedEmail}`, config);
+    if (!emailResult.allowed) return { ...emailResult, dimension: "account" };
+    return emailResult.remaining < combined.remaining ? { ...emailResult, dimension: "account" } : combined;
+}
+
 export async function checkRateLimit(key: string, config: RateLimitConfig): Promise<RateLimitResult> {
     const normalized = { maxRequests: Math.max(1, Math.floor(config.maxRequests)), windowMs: Math.max(1000, Math.floor(config.windowMs)) };
     if (getDatabaseProvider() === "postgres") {
@@ -107,10 +130,15 @@ export async function checkRateLimit(key: string, config: RateLimitConfig): Prom
 }
 
 export async function checkGenerationRateLimit(userId: string, request: Request, type: GenerationRateLimitType) {
-    // 动态读取后台「生成保护配置」；用动态 import 避免与 auth/store 形成模块环。
-    const { getAuthSettings } = await import("@/lib/auth/store");
-    const settings = await getAuthSettings();
-    const config = settings.generationControl?.rateLimits?.[type] || generationRateLimits[type];
+    let config = generationRateLimits[type];
+    try {
+        // 动态读取后台「生成保护配置」；用动态 import 避免与 auth/store 形成模块环。
+        const { getAuthSettings } = await import("@/lib/auth/store");
+        const settings = await getAuthSettings();
+        config = settings.generationControl?.rateLimits?.[type] || config;
+    } catch {
+        // 配置库暂不可用时沿用内置默认频控，避免整个生成链路不可用。
+    }
     if (generationRateLimitBypassUserIds().has(userId)) {
         return { allowed: true, remaining: config.maxRequests, resetAt: Date.now() + config.windowMs };
     }

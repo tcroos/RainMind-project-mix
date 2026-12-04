@@ -15,6 +15,7 @@ const providers = [
     { label: "支付宝", value: "alipay", icon: Landmark, description: "支付宝安全支付" },
     { label: "微信支付", value: "wechat", icon: QrCode, description: "微信扫码支付" },
     { label: "PayPly", value: "payply", icon: WalletCards, description: "自定义支付接口" },
+    { label: "七相聚合支付", value: "qixiang", icon: Landmark, description: "微信 / 支付宝安全支付" },
     { label: "人工确认", value: "manual", icon: FileText, description: "线下转账或人工开通" },
 ] as const;
 
@@ -24,6 +25,7 @@ export function BillingCheckoutPage({ productId, returnTo = "" }: { productId: s
     const [product, setProduct] = useState<BillingProduct | null>(null);
     const [paymentProviders, setPaymentProviders] = useState<string[]>([]);
     const [provider, setProvider] = useState("");
+    const [paymentMethod, setPaymentMethod] = useState<"wxpay" | "alipay">("wxpay");
     const [quantity, setQuantity] = useState(1);
     const [coupons, setCoupons] = useState<UserCoupon[]>([]);
     const [selectedCouponId, setSelectedCouponId] = useState("");
@@ -115,7 +117,7 @@ export function BillingCheckoutPage({ productId, returnTo = "" }: { productId: s
         setSubmitting(true);
         try {
             const order = await createBillingOrder({ productId: product.id, provider, quantity, userCouponId: selectedCouponId || undefined });
-            const result = await createPaymentCheckout(order.order.id, { provider });
+            const result = await createPaymentCheckout(order.order.id, { provider, ...(provider === "qixiang" ? { method: paymentMethod } : {}) });
             setCheckout(result.checkout);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "创建支付订单失败");
@@ -281,6 +283,26 @@ export function BillingCheckoutPage({ productId, returnTo = "" }: { productId: s
                                         );
                                     })}
                                 </div>
+
+                                {provider === "qixiang" ? (
+                                    <div className="mt-4 border-t border-stone-200 pt-4 dark:border-stone-800">
+                                        <div className="mb-3 text-xs font-medium text-stone-600 dark:text-stone-400">支付方式</div>
+                                        <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="支付通道方式">
+                                            {(["wxpay", "alipay"] as const).map((method) => (
+                                                <button
+                                                    key={method}
+                                                    type="button"
+                                                    role="radio"
+                                                    aria-checked={paymentMethod === method}
+                                                    className={`min-w-28 rounded-xl border px-4 py-2.5 text-sm font-medium transition ${paymentMethod === method ? "border-[#e2671f] bg-[#fffaf6] text-[#c95616] dark:bg-[#1d1712] dark:text-[#ffb27a]" : "border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:bg-stone-50 dark:border-stone-800 dark:bg-stone-950 dark:text-stone-400"}`}
+                                                    onClick={() => setPaymentMethod(method)}
+                                                >
+                                                    {method === "wxpay" ? "微信支付" : "支付宝"}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ) : null}
 
                                 <div className="mt-auto border-t border-stone-200 pt-4 sm:pt-7 dark:border-stone-800">
                                     <div className="mb-3 border-b border-stone-200 pb-3 dark:border-stone-800 sm:mb-4 sm:pb-4">

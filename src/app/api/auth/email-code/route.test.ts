@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-    checkAuthRateLimit: vi.fn(),
+    checkEmailCodeRateLimit: vi.fn(),
     createEmailVerificationCode: vi.fn(),
     getAuthSettings: vi.fn(),
     getCurrentUser: vi.fn(),
@@ -17,14 +17,14 @@ vi.mock("@/lib/auth/store", () => ({
     isAuthInputError: vi.fn(() => false),
 }));
 vi.mock("@/lib/mail/smtp", () => ({ sendSmtpMail: mocks.sendSmtpMail }));
-vi.mock("@/lib/server/security", () => ({ checkAuthRateLimit: mocks.checkAuthRateLimit }));
+vi.mock("@/lib/server/security", () => ({ checkEmailCodeRateLimit: mocks.checkEmailCodeRateLimit }));
 
 import { POST } from "./route";
 
 describe("POST /api/auth/email-code", () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.checkAuthRateLimit.mockResolvedValue({ allowed: true, remaining: 4, resetAt: Date.now() + 60_000 });
+        mocks.checkEmailCodeRateLimit.mockResolvedValue({ allowed: true, remaining: 4, resetAt: Date.now() + 60_000 });
         mocks.getCurrentUser.mockResolvedValue(null);
         mocks.readJsonBody.mockResolvedValue({ purpose: "password-reset", email: "person@example.com" });
         mocks.getAuthSettings.mockResolvedValue({ site: { title: "无限创作" }, mail: { host: "smtp.example.com" } });

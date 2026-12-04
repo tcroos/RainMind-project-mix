@@ -7,6 +7,7 @@ import type { BillingOrderRecord, JsonValue } from "@/lib/server/database";
 import { getPaymentRuntimeConfig, getPaymentRuntimeEnv, getPaymentRuntimeValue, type PaymentRuntimeConfig } from "@/lib/server/payment-config-store";
 import { loadPaymentPublicKey, verifyRsaSha256 } from "@/lib/server/payment-signature-utils";
 import { fetchSafeOutbound } from "@/lib/server/safe-outbound-fetch";
+import { qixiangApiUrl, qixiangDecimalCents, qixiangKey, qixiangPid, qixiangPostForm } from "./qixiang-payment";
 
 export type VerifiedPaymentTransaction = {
     status: "succeeded" | "pending" | "failed";
@@ -33,6 +34,7 @@ export async function verifyPaymentTransaction(provider: string, parsed: ParsedP
         else if (provider === "alipay") queried = await queryAlipayPayment(order, callback, config);
         else if (provider === "wechat") queried = await queryWechatPayment(order, config);
         else if (provider === "payply") queried = await queryPayplyPayment(order, callback, config);
+        else if (provider === "qixiang") queried = await queryQixiangPayment(order, config);
     } catch (error) {
         return { verified: false, reason: error instanceof Error ? error.message.slice(0, 300) : "支付商交易查询失败", payment: callback };
     }
@@ -184,6 +186,27 @@ async function queryWechatPayment(order: BillingOrderRecord, config: PaymentRunt
         amountCents: optionalInteger(readPath(payload, "amount.payer_total") ?? readPath(payload, "amount.total")),
         currency: currency(readPath(payload, "amount.payer_currency") || readPath(payload, "amount.currency") || "CNY"),
         paidAt: optionalIso(payload.success_time),
+        rawPayload: sanitizeJson(payload),
+    };
+}
+
+async function queryQixiangPayment(order: BillingOrderRecord, config: PaymentRuntimeConfig): Promise<VerifiedPaymentTransaction> {
+    const payload = await qixiangPostForm(qixiangApiUrl(config, "query"), {
+        act: "order",
+        pid: qixiangPid(config),
+        key: qixiangKey(config),
+        out_trade_no: order.orderNo,
+    });
+    const code = Number(payload.code);
+    if (code !== 1) throw new BillingInputError(String(payload.msg || "七相查单失败").slice(0, 300), 502);
+    const status = Number(payload.status);
+    return {
+        status: status === 1 ? "succeeded" : status === 0 ? "pending" : "failed",
+        orderNo: clean(payload.out_trade_no, 120),
+        providerTradeId: clean(payload.trade_no, 160),
+        providerPaymentId: clean(payload.api_trade_no, 160),
+        amountCents: qixiangDecimalCents(payload.money),
+        currency: "CNY",
         rawPayload: sanitizeJson(payload),
     };
 }

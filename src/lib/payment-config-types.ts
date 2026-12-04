@@ -1,4 +1,4 @@
-export type PaymentProviderId = "stripe" | "alipay" | "wechat" | "payply" | "manual";
+export type PaymentProviderId = "stripe" | "alipay" | "wechat" | "payply" | "qixiang" | "manual";
 
 export const ALIPAY_PAYMENT_MODES = ["official", "face_to_face"] as const;
 export type AlipayPaymentMode = (typeof ALIPAY_PAYMENT_MODES)[number];
@@ -327,6 +327,40 @@ export const PAYMENT_PROVIDER_DEFINITIONS: PaymentProviderDefinition[] = [
             { key: "webhookAmountYuanField", label: "金额元字段", kind: "text", envNames: ["VOZEB_PRO_PAYPLY_WEBHOOK_AMOUNT_YUAN_FIELD"], placeholder: "data.amount", advanced: true },
             { key: "webhookCurrencyField", label: "币种字段", kind: "text", envNames: ["VOZEB_PRO_PAYPLY_WEBHOOK_CURRENCY_FIELD"], placeholder: "data.currency", advanced: true },
             { key: "webhookPaidAtField", label: "支付时间字段", kind: "text", envNames: ["VOZEB_PRO_PAYPLY_WEBHOOK_PAID_AT_FIELD"], placeholder: "data.paidAt", advanced: true },
+        ],
+    },
+    {
+        id: "qixiang",
+        name: "七相聚合支付",
+        description: "易支付 V1 通用接口，支持微信与支付宝自适应支付页；由后台配置商户号与 MD5 密钥。",
+        checkoutKind: "自适应支付链接",
+        checkoutFieldKeys: ["apiUrl", "pid", "key"],
+        webhookFieldKeys: ["key"],
+        fields: [
+            { key: "apiUrl", label: "下单接口地址", kind: "url", required: true, any: true, envNames: ["VOZEB_PRO_QIXIANG_API_URL"], defaultValue: "https://api.payqixiang.cn/mapi.php", placeholder: "https://api.payqixiang.cn/mapi.php" },
+            { key: "pid", label: "商户 ID (PID)", kind: "text", required: true, envNames: ["VOZEB_PRO_QIXIANG_PID"], placeholder: "5168" },
+            { key: "key", label: "商户 MD5 密钥", kind: "secret", secret: true, required: true, envNames: ["VOZEB_PRO_QIXIANG_KEY"], placeholder: "商户后台 MD5 密钥" },
+            {
+                key: "queryUrl",
+                label: "查单接口地址",
+                kind: "url",
+                any: true,
+                envNames: ["VOZEB_PRO_QIXIANG_QUERY_URL"],
+                defaultValue: "https://api.payqixiang.cn/api.php?act=order",
+                placeholder: "默认由下单地址推导",
+                advanced: true,
+            },
+            {
+                key: "refundUrl",
+                label: "退款接口地址",
+                kind: "url",
+                any: true,
+                envNames: ["VOZEB_PRO_QIXIANG_REFUND_URL"],
+                defaultValue: "https://api.payqixiang.cn/api.php?act=refund",
+                placeholder: "默认由下单地址推导",
+                advanced: true,
+            },
+            { key: "notifyUrl", label: "异步通知地址", kind: "url", any: true, envNames: ["VOZEB_PRO_QIXIANG_NOTIFY_URL"], placeholder: "默认 /api/billing/webhooks/qixiang", advanced: true },
         ],
     },
     {

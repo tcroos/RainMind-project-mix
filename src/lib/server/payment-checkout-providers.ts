@@ -10,14 +10,48 @@ import { loadPaymentPublicKey, verifyRsaSha256 } from "@/lib/server/payment-sign
 import { fetchSafeOutbound } from "@/lib/server/safe-outbound-fetch";
 import type { CreatePaymentCheckoutOptions, PaymentCheckoutKind, PaymentCheckoutResult } from "./payment-checkout-types";
 import { normalizePaymentForm, type PaymentForm } from "./payment-form";
+import { qixiangApiUrl, qixiangKey, qixiangPid, qixiangPostForm, qixiangSign, qixiangYuan } from "./qixiang-payment";
 
 export async function createProviderCheckout(provider: string, order: BillingOrderRecord, options: CreatePaymentCheckoutOptions, paymentConfig: PaymentRuntimeConfig): Promise<PaymentCheckoutResult> {
     if (provider === "stripe") return createStripeCheckout(order, options, paymentConfig);
     if (provider === "alipay") return createAlipayCheckout(order, options, paymentConfig);
     if (provider === "wechat") return createWechatNativeCheckout(order, options, paymentConfig);
     if (provider === "payply") return createPayplyCheckout(order, options, paymentConfig);
+    if (provider === "qixiang") return createQixiangCheckout(order, options, paymentConfig);
     if (provider === "manual" || provider === "custom") return createManualCheckout(provider, order);
     throw new BillingInputError("暂不支持该支付渠道", 400);
+}
+
+async function createQixiangCheckout(order: BillingOrderRecord, options: CreatePaymentCheckoutOptions, paymentConfig: PaymentRuntimeConfig): Promise<PaymentCheckoutResult> {
+    const method = normalizeText(options.method || "wxpay", "wxpay", 16).toLowerCase();
+    if (method !== "wxpay" && method !== "alipay") throw new BillingInputError("七相支付仅支持微信或支付宝", 400);
+    const origin = resolveOrigin(options.origin);
+    const params: Record<string, string> = {
+        pid: qixiangPid(paymentConfig),
+        type: method,
+        out_trade_no: order.orderNo,
+        notify_url: getPaymentRuntimeEnv(paymentConfig, "VOZEB_PRO_QIXIANG_NOTIFY_URL") || `${origin}/api/billing/webhooks/qixiang`,
+        return_url: `${origin}/billing/success?orderId=${encodeURIComponent(order.id)}`,
+        name: normalizeText(order.subject, "RainMind 订单", 120),
+        money: qixiangYuan(order.amountCents),
+        clientip: "127.0.0.1",
+        device: "jump",
+    };
+    params.sign = qixiangSign(params, qixiangKey(paymentConfig));
+    params.sign_type = "MD5";
+    const payload = await qixiangPostForm(qixiangApiUrl(paymentConfig, "checkout"), params);
+    const code = Number(payload.code);
+    const url = normalizeOptionalText(payload.payurl, 2000);
+    if (code !== 1 || !url) throw new BillingInputError(normalizeText(payload.msg, "七相支付下单失败", 300), 502);
+    return {
+        provider: "qixiang",
+        orderId: order.id,
+        orderNo: order.orderNo,
+        kind: "redirect",
+        url,
+        providerOrderId: normalizeOptionalText(payload.trade_no, 160) || order.orderNo,
+        expiresAt: order.expiresAt,
+    };
 }
 
 function createManualCheckout(provider: string, order: BillingOrderRecord): PaymentCheckoutResult {

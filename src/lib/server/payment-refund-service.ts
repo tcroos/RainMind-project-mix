@@ -7,6 +7,7 @@ import type { BillingOrderRecord, JsonValue, PaymentTransactionRecord } from "@/
 import { getPaymentRuntimeConfig, getPaymentRuntimeEnv, getPaymentRuntimeValue, type PaymentRuntimeConfig } from "@/lib/server/payment-config-store";
 import { loadPaymentPublicKey, verifyRsaSha256 } from "@/lib/server/payment-signature-utils";
 import { fetchSafeOutbound } from "@/lib/server/safe-outbound-fetch";
+import { qixiangApiUrl, qixiangKey, qixiangPid, qixiangPostForm, qixiangYuan } from "./qixiang-payment";
 
 export type PaymentRefundStatus = "succeeded" | "pending" | "manual";
 
@@ -32,6 +33,7 @@ export async function refundPaymentTransaction(order: BillingOrderRecord, paymen
     if (provider === "alipay") return refundAlipayPayment(order, payment, options, paymentConfig);
     if (provider === "wechat") return refundWechatPayment(order, payment, options, paymentConfig);
     if (provider === "payply") return refundPayplyPayment(order, payment, options, paymentConfig);
+    if (provider === "qixiang") return refundQixiangPayment(order, payment, options, paymentConfig);
     throw new BillingInputError("该支付渠道未接入自动退款，不能直接标记本地退款", 409);
 }
 
@@ -171,6 +173,23 @@ async function refundWechatPayment(order: BillingOrderRecord, payment: PaymentTr
         status,
         providerRefundId: normalizeOptionalText(responsePayload.refund_id, 160),
         rawPayload: sanitizeJson(responsePayload),
+    };
+}
+
+async function refundQixiangPayment(order: BillingOrderRecord, payment: PaymentTransactionRecord, options: PaymentRefundOptions, paymentConfig: PaymentRuntimeConfig): Promise<PaymentRefundResult> {
+    const payload = await qixiangPostForm(qixiangApiUrl(paymentConfig, "refund"), {
+        pid: qixiangPid(paymentConfig),
+        key: qixiangKey(paymentConfig),
+        out_trade_no: order.orderNo,
+        money: qixiangYuan(order.amountCents),
+    });
+    const code = Number(payload.code);
+    if (code !== 1 && code !== 0) throw new BillingInputError(String(payload.msg || "七相退款失败").slice(0, 300), 502);
+    return {
+        provider: "qixiang",
+        status: "succeeded",
+        providerRefundId: `${order.orderNo}:refund`,
+        rawPayload: sanitizeJson(payload),
     };
 }
 
