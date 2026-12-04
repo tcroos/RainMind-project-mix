@@ -25,6 +25,8 @@ export type CreativeAgentRun = {
     requestedModelIds?: string[];
     generationPreferences?: CreativeGenerationPreferences;
     videoQuoteDigest?: string;
+    /** 规划里含删除节点：服务端要求二次确认（写明节点名），确认前不会动画布。 */
+    deleteConfirmation?: { digest: string; message: string; nodes: Array<{ title: string; type: string; ref?: string }> };
     videoQuoteTotalPoints?: number;
     videoQuotes?: Array<{ targetId: string; taskId: string; copyIndex: number; title: string; model: string; outputSeconds: number; referenceSeconds: number; totalSeconds: number; points: number }>;
     createdAt?: number;
@@ -103,11 +105,11 @@ export function controlCreativeAgentRun(runId: string, action: "cancel" | "pause
     });
 }
 
-export function confirmCreativeAgentRun(runId: string, digest: string, expectedConversationId?: string) {
+export function confirmCreativeAgentRun(runId: string, digest: string | undefined, expectedConversationId?: string, deleteDigest?: string) {
     return request<{ run: CreativeAgentRun }>(`/api/agent/runs/${encodeURIComponent(runId)}/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ quoteDigest: digest, ...(expectedConversationId ? { conversationId: expectedConversationId } : {}) }),
+        body: JSON.stringify({ ...(digest ? { quoteDigest: digest } : {}), ...(deleteDigest ? { deleteDigest } : {}), ...(expectedConversationId ? { conversationId: expectedConversationId } : {}) }),
     }).then((data) => data.run);
 }
 
@@ -268,7 +270,11 @@ export function watchCreativeAgentRun(runId: string, handlers: CreativeRunHandle
     listen("project.handoff", ({ data }) => {
         if (isCreativeProjectHandoff(data?.projectHandoff || data)) handlers.onProjectHandoff?.((data?.projectHandoff || data) as CreativeProjectHandoff);
     });
-    listen("run.review.retry", () => handlers.onProgress("正在优化生成结果"));
+    // 服务端复盘事件：run.review.needs_revision / passed / unavailable（不存在 run.review.retry）。
+    listen("run.review.needs_revision", () => {
+        void refreshUserPointsIfSystem("system");
+        handlers.onProgress("检查发现可以改进的地方，正在整理结果和建议");
+    });
     listen("run.review.passed", () => {
         void refreshUserPointsIfSystem("system");
         handlers.onProgress("检查完成，正在整理结果");

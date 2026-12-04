@@ -37,6 +37,7 @@ import type { CanvasAgentOp, CanvasAgentSnapshot } from "../utils/canvas-agent-o
 import { canvasAgentReferenceAliases, collectCanvasAgentMentionAssets, remapCanvasAgentReferences } from "./canvas-agent-mention";
 import { CanvasAgentGenerationSettings } from "./canvas-agent-generation-settings";
 import { CreativeRunQuoteConfirmation } from "@/components/agent/creative-run-quote-confirmation";
+import { CreativeRunDeleteConfirmation } from "@/components/agent/creative-run-delete-confirmation";
 
 const PANEL_MOTION_SECONDS = CANVAS_AGENT_PANEL_MOTION_MS / 1000;
 /**
@@ -581,6 +582,22 @@ export function CanvasAssistantPanel({
         }
     };
 
+    /* 删除节点二次确认：带上服务端下发的 deleteDigest（绑定节点 ID + 名称）；同一计划还有视频报价时一并带上报价 digest */
+    const confirmRunDelete = async () => {
+        const session = activeSession;
+        const runState = activeRunState;
+        const run = runState?.run;
+        if (!session || !runState?.runId || run?.status !== "awaiting_confirmation" || !run.deleteConfirmation || runState.quoteAction) return;
+        updateSessionRun(session.id, run.id, { quoteAction: "confirm", quoteActionError: undefined });
+        try {
+            const confirmedRun = await confirmCreativeAgentRun(run.id, run.videoQuoteDigest, session.conversationId, run.deleteConfirmation.digest);
+            updateSessionRun(session.id, run.id, { run: confirmedRun, quoteAction: undefined, quoteActionError: undefined, stage: { key: "executing", text: "已确认删除，正在更新画布" } });
+        } catch (error) {
+            const latestRun = await getCreativeAgentRun(run.id).catch(() => undefined);
+            updateSessionRun(session.id, run.id, { ...(latestRun ? { run: latestRun } : {}), quoteAction: undefined, quoteActionError: error instanceof Error ? error.message : "删除确认失败，请刷新后重试。" });
+        }
+    };
+
     const cancelRunQuote = async () => {
         const session = activeSession;
         const runState = activeRunState;
@@ -720,7 +737,18 @@ export function CanvasAssistantPanel({
                             ))}
                             {isRunning ? (
                                 <>
-                                    {activeRunState?.run?.status === "awaiting_confirmation" ? (
+                                    {activeRunState?.run?.status === "awaiting_confirmation" && activeRunState.run.deleteConfirmation ? (
+                                        <CreativeRunDeleteConfirmation
+                                            nodes={activeRunState.run.deleteConfirmation.nodes}
+                                            message={activeRunState.run.deleteConfirmation.message}
+                                            quotePoints={activeRunState.run.videoQuoteDigest ? activeRunState.run.videoQuoteTotalPoints : undefined}
+                                            confirming={activeRunState.quoteAction === "confirm"}
+                                            cancelling={activeRunState.quoteAction === "cancel"}
+                                            error={activeRunState.quoteActionError}
+                                            onConfirm={() => void confirmRunDelete()}
+                                            onCancel={() => void cancelRunQuote()}
+                                        />
+                                    ) : activeRunState?.run?.status === "awaiting_confirmation" ? (
                                         <CreativeRunQuoteConfirmation
                                             quotes={activeRunState.run.videoQuotes || []}
                                             totalPoints={activeRunState.run.videoQuoteTotalPoints || 0}

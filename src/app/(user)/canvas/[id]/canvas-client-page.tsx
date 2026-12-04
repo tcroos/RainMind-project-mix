@@ -7,6 +7,7 @@ import { Button, Modal } from "antd";
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { takeCanvasAgentSeed } from "@/lib/canvas-agent-seed";
+import { canvasAgentImageToolOps, type CanvasAgentOp } from "../utils/canvas-agent-ops";
 import { CanvasConfigComposer } from "../components/canvas-config-composer";
 import { CanvasConfigNodePanel } from "../components/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "../components/canvas-context-menu";
@@ -300,6 +301,30 @@ function VozebProCanvasPage() {
         closeAgent,
     } = controller;
 
+    /* Agent 工具 v2：run_image_tool 交给画布现有的图像工具处理函数（需要参数的打开对应弹窗，由用户确认后执行），其余 ops 走纯数据变更 */
+    const applyAgentOpsWithImageTools = useCallback(
+        (ops?: CanvasAgentOp[]) => {
+            const toolOps = canvasAgentImageToolOps(ops);
+            const result = applyAgentOps(toolOps.length ? (ops || []).filter((op) => op?.type !== "run_image_tool") : ops);
+            if (toolOps.length)
+                queueMicrotask(() =>
+                    toolOps.forEach((op) => {
+                        const node = nodesRef.current.find((item) => item.id === op.nodeId);
+                        if (!node) return message.warning("要处理的图片节点已不在画布上");
+                        const fail = (label: string) => (error: unknown) => message.error(error instanceof Error ? error.message : `${label}失败`);
+                        if (op.tool === "mask_edit") setMaskEditNodeId(node.id);
+                        else if (op.tool === "upscale") setUpscaleNodeId(node.id);
+                        else if (op.tool === "multi_angle") setAngleNodeId(node.id);
+                        else if (op.tool === "remove_background") void removeBackgroundImageNode(node).catch(fail("消除背景"));
+                        else if (op.tool === "split_layers") void splitImageLayers(node).catch(fail("智能分层"));
+                        else if (op.tool === "reverse_prompt") createImageReversePromptNodes(node);
+                    }),
+                );
+            return result;
+        },
+        [applyAgentOps, createImageReversePromptNodes, message, nodesRef, removeBackgroundImageNode, setAngleNodeId, setMaskEditNodeId, setUpscaleNodeId, splitImageLayers],
+    );
+
     /* 用户点中节点即视为已经找到目标，小地图自动收起，不用再手动关 */
     const previousSelectedNodeIdsRef = useRef<Set<string> | null>(null);
     useEffect(() => {
@@ -334,6 +359,21 @@ function VozebProCanvasPage() {
         if (!projectLoaded) return;
         const seed = takeCanvasAgentSeed(projectId);
         if (!seed) return;
+        if (seed.images?.length) {
+            // 首页带来的参考图：先落成图片节点（左侧一列）并全部选中，再自动发送，Agent 这一轮就以它们为参考
+            const ids = seed.images.map((_, index) => `seed-image-${projectId}-${index}`);
+            applyAgentOps([
+                ...seed.images.map((image, index) => ({
+                    type: "add_node" as const,
+                    id: ids[index],
+                    nodeType: CanvasNodeType.Image,
+                    title: image.title || `参考图 ${index + 1}`,
+                    position: { x: 0, y: index * 380 },
+                    metadata: { content: image.url, serverUrl: image.url, ...(image.storageKey ? { storageKey: image.storageKey } : {}), ...(image.mimeType ? { mimeType: image.mimeType } : {}), ...(image.width && image.height ? { naturalWidth: image.width, naturalHeight: image.height } : {}), status: "success" as const },
+                })),
+                { type: "select_nodes" as const, ids },
+            ]);
+        }
         setAgentSeed(seed);
         openAgent();
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在画布加载完成时读取一次
@@ -1212,7 +1252,7 @@ function VozebProCanvasPage() {
                     activeSessionId={activeChatId}
                     onSelectNodeIds={setSelectedNodeIds}
                     onSessionsChange={handleAssistantSessionsChange}
-                    onApplyOps={applyAgentOps}
+                    onApplyOps={applyAgentOpsWithImageTools}
                     onLocateNode={locateCanvasNode}
                     onPasteImage={pasteAssistantImage}
                     closing={assistantClosing}

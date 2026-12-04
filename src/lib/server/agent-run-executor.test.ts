@@ -34,7 +34,11 @@ vi.mock("@/lib/server/creative-runtime-store", () => ({
 }));
 vi.mock("@/lib/server/generation-task-store", () => ({ linkStoredGenerationTask: mocks.linkStoredGenerationTask }));
 vi.mock("@/lib/server/generation-task-scheduler", () => ({ scheduleGenerationTask: mocks.scheduleGenerationTask }));
-vi.mock("@/lib/server/creative-review-service", () => ({ reviewCreativeOutputs: mocks.reviewCreativeOutputs }));
+vi.mock("@/lib/server/creative-review-service", () => ({
+    reviewCreativeOutputs: mocks.reviewCreativeOutputs,
+    // 规划看图复用该函数：https / data:image 原样返回，其余视为不可读（与真实实现对外行为一致，不发网络请求）。
+    normalizeReviewImage: vi.fn(async (value: string) => (/^(https:\/\/|data:image\/)/i.test(value.trim()) ? value.trim() : "")),
+}));
 vi.mock("@/lib/server/agent-run-store", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/lib/server/agent-run-store")>();
     return {
@@ -48,6 +52,7 @@ vi.mock("@/lib/server/agent-run-store", async (importOriginal) => {
 import { executeAgentRun } from "./agent-run-executor";
 import { processAgentRunReview, taskResultOps } from "./agent-run-execution";
 import { resetTextPlanningRuntime } from "./text-planning-runtime";
+import { normalizeReviewImage } from "./creative-review-service";
 
 describe("executeAgentRun backend settings", () => {
     beforeEach(() => {
@@ -219,7 +224,11 @@ describe("executeAgentRun backend settings", () => {
         expect(mocks.fetchInternalApi.mock.calls.some(([url]) => String(url).endsWith("/responses") || String(url).endsWith("/chat/completions"))).toBe(false);
         expect(mocks.fetchInternalApi.mock.calls.some(([url, init]) => init?.method === "POST" && String(url).endsWith("/api/image-tasks"))).toBe(true);
         expect(mocks.run?.tasks[0]).toMatchObject({ optimizedPrompt: "生成商品主图" });
-        expect(mocks.run?.tasks[0]?.prompt).toContain("同一商品使用红色包装");
+        // 直选模式不把内部上下文拼进生成提示词：子任务收到的就是用户原话。
+        expect(mocks.run?.tasks[0]?.prompt).toBe("生成商品主图");
+        const createBody = JSON.parse(String(mocks.fetchInternalApi.mock.calls.find(([url, init]) => init?.method === "POST" && String(url).endsWith("/api/image-tasks"))?.[1]?.body));
+        expect(JSON.stringify(createBody)).not.toContain("同一商品使用红色包装");
+        expect(JSON.stringify(createBody)).not.toContain("内部执行上下文");
         expect(mocks.run?.status).toBe("completed");
     });
 
@@ -520,7 +529,7 @@ describe("executeAgentRun backend settings", () => {
         nextSettings.systemChannels.push({ id: "video-channel", name: "视频", enabled: true, baseUrl: "https://api.example.com/v1", apiKey: "video-secret", models: ["vendor/video-model"] });
         nextSettings.logicalModels.push({ id: "video-model", name: "视频", capability: "video", enabled: true, bindings: [{ id: "video-binding", channelId: "video-channel", upstreamModel: "vendor/video-model", enabled: true, priority: 1 }] });
         mocks.getAuthSettings.mockResolvedValue(nextSettings as never);
-        const plan = { ...canvasPlan("image-default"), deliverables: [...canvasPlan("image-default").deliverables, { id: "clip", title: "宣传视频", type: "video", model: "video-model", prompt: "生成宣传视频", count: 1, ratio: "16:9", seconds: 5, dependencies: [] }] };
+        const plan = { ...canvasPlan("image-default"), deliverables: [...canvasPlan("image-default").deliverables, { id: "clip", title: "宣传视频", sourcePromptId: "current", promptStrategy: "optimize", type: "video", model: "video-model", prompt: "生成宣传视频", count: 1, ratio: "16:9", seconds: 5, dependencies: [] }] };
         mocks.fetchInternalApi.mockImplementation(async (url: string, init?: RequestInit) => {
             if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
             if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] });
@@ -676,14 +685,35 @@ describe("executeAgentRun backend settings", () => {
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
 
         expect(mocks.listRecentCreativeMediaAssets).not.toHaveBeenCalled();
-        const planningBody = JSON.parse(String(mocks.fetchInternalApi.mock.calls[0][1]?.body)) as { messages: Array<{ content: string }> };
-        expect(JSON.parse(planningBody.messages[1].content)).toMatchObject({
+        const planningBody = JSON.parse(String(mocks.fetchInternalApi.mock.calls[0][1]?.body)) as { messages: Array<{ content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> }> };
+        // 对话入口的明确附件同样随规划请求「看图」：文本部分仍是同一份结构化请求，图片按附件顺序追加，不改变附件归属。
+        const userContent = planningBody.messages[1].content as Array<{ type: string; text?: string; image_url?: { url: string } }>;
+        expect(userContent.filter((part) => part.type === "image_url").map((part) => part.image_url?.url)).toEqual(["https://cdn.example.com/first.png", "https://cdn.example.com/second.png"]);
+        expect(JSON.parse(String(userContent[0].text))).toMatchObject({ visualInputs: [{ index: 1, title: "第一张附件" }, { index: 2, title: "第二张附件" }] });
+        expect(JSON.parse(String(userContent[0].text))).toMatchObject({
             referenceContext: { source: "current-turn-explicit" },
             referencedAssets: [
                 { id: "asset-first", alias: "@图片1", title: "第一张附件" },
                 { id: "asset-second", alias: "@图片2", title: "第二张附件" },
             ],
         });
+    });
+
+    it("falls back to text-only planning when reading attachment images throws", async () => {
+        mocks.run = runFixture({ surface: "chat", projectId: undefined, prompt: "@图片1 改成夜景", referencedAssetIds: ["asset-first"] });
+        mocks.getCreativeAssetsByIds.mockResolvedValue([creativeImageAsset("asset-first", "第一张附件", "https://cdn.example.com/first.png")]);
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        vi.mocked(normalizeReviewImage).mockImplementationOnce(() => {
+            throw new Error("image read exploded");
+        });
+        mocks.fetchInternalApi.mockResolvedValue(Response.json({ output: [{ type: "function_call", name: "create_agent_plan", arguments: JSON.stringify({ ...canvasPlan("image-default"), intent: "conversation", decisions: [], deliverables: [] }) }] }));
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.events.some((event) => event.type === "run.failed")).toBe(false);
+        const planningBody = JSON.parse(String(mocks.fetchInternalApi.mock.calls[0][1]?.body)) as { messages: Array<{ content: unknown }> };
+        expect(typeof planningBody.messages[1].content).toBe("string");
+        expect(JSON.parse(String(planningBody.messages[1].content))).toMatchObject({ referenceContext: { source: "current-turn-explicit" } });
     });
 
     it("does not attach an old candidate when the text model plans a new subject", async () => {
@@ -1139,6 +1169,56 @@ describe("executeAgentRun backend settings", () => {
             failure: expect.any(String),
             candidateFailures: [{ channelId: "planner-channel", upstreamModel: "vendor/planner", error: expect.any(String) }],
         });
+    });
+
+    it("repairs a plan once with the concrete issues when sourcePromptId is missing, refunding the rejected call", async () => {
+        mocks.run = planningRun();
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        const bad = { ...canvasPlan("image-default"), deliverables: [{ ...canvasPlan("image-default").deliverables[0], sourcePromptId: undefined }] };
+        const good = canvasPlan("image-default");
+        const plannerBodies: string[] = [];
+        mocks.fetchInternalApi.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) {
+                plannerBodies.push(String(init?.body || ""));
+                const plan = plannerBodies.length === 1 ? bad : good;
+                return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] }, { headers: { "x-vozeb-pro-points-cost": "1", "x-vozeb-pro-points-record-id": `points-plan-${plannerBodies.length}` } });
+            }
+            if (init?.method === "POST" && url.endsWith("/api/image-tasks")) return Response.json({ task: { id: "image-child", status: "success", result: { images: [{ url: "/api/generation-log-assets/a.png" }] } } });
+            if (url.includes("/api/image-tasks/")) return Response.json({ task: { id: "image-child", status: "success", result: { images: [{ url: "/api/generation-log-assets/a.png" }] } } });
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(plannerBodies).toHaveLength(2);
+        expect(plannerBodies[1]).toContain("没有通过服务端校验");
+        expect(plannerBodies[1]).toContain("sourcePromptId");
+        expect(mocks.events.some((event) => event.type === "run.planning.repairing")).toBe(true);
+        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 1, "text", 1, undefined, "points-plan-1", undefined, { detachedFromTask: true });
+        expect(mocks.refundUserPoints).not.toHaveBeenCalledWith("user", "planner", 1, "text", 1, undefined, "points-plan-2", undefined, { detachedFromTask: true });
+        expect(mocks.run?.tasks[0]).toMatchObject({ sourcePromptId: "current", sourcePrompt: mocks.run?.prompt, prompt: "生成发布会横版主视觉" });
+        expect(mocks.run?.tasks[0]?.prompt).not.toContain("统一创作约束");
+    });
+
+    it("holds every canvas op behind a server-side delete confirmation that names the nodes", async () => {
+        mocks.run = { ...planningRun("删掉旧草稿"), snapshot: { nodes: [{ id: "draft-1", type: "text", title: "旧草稿", metadata: { content: "草稿" } }], connections: [], selectedNodeIds: [] } };
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        const plan = { ...canvasPlan("image-default"), deliverables: [], canvasActions: [{ action: "delete_nodes", nodeIds: ["n1"], confirmNodeTitles: ["旧草稿"] }] };
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] });
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.run?.status).toBe("awaiting_confirmation");
+        expect(mocks.events.some((event) => event.type === "canvas.ops")).toBe(false);
+        const required = mocks.events.find((event) => event.type === "run.delete_confirmation_required");
+        expect(required?.data).toMatchObject({ nodes: [{ title: "旧草稿", type: "text", ref: "n1" }], message: expect.stringContaining("「旧草稿」") });
+        expect(mocks.run?.deleteConfirmation?.nodes).toEqual([{ id: "draft-1", ref: "n1", title: "旧草稿", type: "text" }]);
+        expect(mocks.run?.pendingCanvasPlan?.ops).toEqual([{ type: "delete_node", ids: ["draft-1"] }]);
     });
 
     it("reports the invalid plan and the refund, not a refund/lease error, when the planner returns an invalid plan", async () => {

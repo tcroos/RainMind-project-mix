@@ -17,6 +17,8 @@ export type CanvasTaskReferenceNode = {
     width?: number;
     height?: number;
     size?: string;
+    /** 客户端随快照发来的画布角标别名（图片3…），与输入框 @图片N 一致。 */
+    label?: string;
 };
 
 export type CanvasSelectedReferenceNode = CanvasTaskReferenceNode & {
@@ -45,6 +47,7 @@ export function canvasSnapshotNodes(snapshot: unknown) {
             width: positiveNumber(metadata.naturalWidth) || positiveNumber(node.width),
             height: positiveNumber(metadata.naturalHeight) || positiveNumber(node.height),
             size: typeof metadata.size === "string" ? metadata.size : undefined,
+            ...(typeof node.label === "string" && /^(?:图片|视频|音频)[1-9]\d{0,4}$/u.test(node.label) ? { label: node.label } : {}),
         });
     }
     return map;
@@ -60,13 +63,61 @@ export function selectedCanvasReferenceNodes(snapshot: unknown): CanvasSelectedR
     const aliases = typedReferenceAliases(candidates, selectedNodeIds);
     return selectedNodeIds.flatMap((nodeId) => {
         const node = nodes.get(nodeId);
-        const alias = aliases.get(nodeId);
+        // 优先用画布全局角标别名（与用户输入的 @图片N 一致）；旧客户端没有时按选中顺序编号。
+        const alias = node?.label || aliases.get(nodeId);
         return node?.url && alias && isMediaReferenceType(node.type) ? [{ ...node, nodeId, alias, type: node.type, url: node.url }] : [];
     });
 }
 
 export function canvasReferenceContext(references: readonly CanvasSelectedReferenceNode[]) {
-    return references.map((reference) => `引用别名：@${reference.alias}；画布节点 ID：${reference.nodeId}；类型：${reference.type}；标题：${reference.title}`).join("\n");
+    // 只给媒体模型别名与标题：节点 ID、素材地址属于内部信息，不进入生成提示词。
+    // @别名按画布全局角标编号，而发给模型的参考图按本任务顺序编号（参考图片1、2…），这里写清对应关系。
+    return references.map((reference, index) => `@${reference.alias} 即第 ${index + 1} 个参考素材「${reference.title}」`).join("\n");
+}
+
+const INTERNAL_PROMPT_MARKERS = [
+    "\n\n统一创作约束：",
+    "\n\n执行以下已选 Skill 约束：",
+    "\n\n严格输出要求：",
+    "\n\n基于画布已有节点进行局部修改：",
+    "\n\n使用本轮画布引用：",
+    "\n\n使用已引用创作资产：",
+    "\n\n请保持与以下已完成产物一致，并将依赖媒体作为真实生成参考：",
+    "\n\n以下为内部执行上下文",
+];
+/** 图片任务给上游加的中英两段参考图前言（image-reference-prompt.ts），编辑时去掉，只留用户描述。 */
+const REFERENCE_PREFACE = /^Reference images:[\s\S]*?\n\n参考图片编号：[^\n]*\n\n/u;
+
+/**
+ * 节点里保存的旧提示词往往是上一轮的完整执行提示词（含统一约束块、内部上下文、参考图前言）。编辑时只保留用户可见的
+ * 主体描述，并去掉内部素材路径，避免多轮连改时提示词层层叠加、内部路径泄露给上游。
+ */
+export function cleanCanvasNodePrompt(value: string | undefined) {
+    let text = (value || "").trim().replace(REFERENCE_PREFACE, "");
+    if (!text) return "";
+    const boundary = INTERNAL_PROMPT_MARKERS.reduce((earliest, marker) => {
+        const index = text.indexOf(marker);
+        return index > 0 && (earliest < 0 || index < earliest) ? index : earliest;
+    }, -1);
+    if (boundary > 0) text = text.slice(0, boundary);
+    return text
+        .replace(/[；;]?\s*素材：\S+/gu, "")
+        .replace(/(?:https?:\/\/[^\s，。；]+|\/api\/[^\s，。；]+)/gu, "")
+        .trim();
+}
+
+/** 编辑已有画布节点时给媒体模型的上下文：文本节点给清洗后的当前内容，媒体节点只给标题（媒体本身作为参考输入）。 */
+export function canvasTargetEditContext(target: CanvasTaskReferenceNode, taskPrompt = "") {
+    const content = cleanCanvasNodePrompt(target.content);
+    if (target.type === "text" && content && !taskPrompt.includes(content)) return `基于画布已有节点进行局部修改：「${target.title}」当前内容：${content}`;
+    return `基于画布已有节点进行局部修改：「${target.title}」${target.type && target.type !== "text" ? "（原图已作为参考输入）" : ""}`;
+}
+
+/** 已引用创作资产给媒体模型的描述：别名、标题、文本内容；不含资产 ID 与内部媒体地址。 */
+export function mediaPromptAssetContext(asset: { title?: string; type?: string; textContent?: string }, alias?: string) {
+    const content = cleanCanvasNodePrompt(asset.textContent);
+    const parts = [alias ? `@${alias}` : "", asset.title ? `「${asset.title}」` : "", content ? `文本：${content}` : ""].filter(Boolean);
+    return parts.join("");
 }
 
 export function canvasReferenceSupportsTask(referenceType: AgentRunReference["type"], taskType: AgentRunTask["type"]) {
@@ -157,7 +208,7 @@ export function normalizeCanvasPlanForSelection(plan: AgentPlan, snapshot: unkno
     if (selectedTextEntry && requestsSelectedTextEdit(requestPrompt)) {
         const [targetNodeId, target] = selectedTextEntry;
         const plannedText = plan.deliverables.find((item) => item.type === "text");
-        const original = target.content?.trim() || "";
+        const original = cleanCanvasNodePrompt(target.content);
         const prompt = ["请按用户要求改写当前提示词，只返回修改后的完整提示词，不要解释、标题或 Markdown。", `用户要求：${requestPrompt}`, original ? `当前提示词：${original}` : ""].filter(Boolean).join("\n\n");
         return {
             ...plan,
@@ -174,6 +225,8 @@ export function normalizeCanvasPlanForSelection(plan: AgentPlan, snapshot: unkno
                     type: "text",
                     model: plannedText?.model,
                     prompt,
+                    sourcePromptId: "current",
+                    promptStrategy: "optimize",
                     count: 1,
                     dependencies: [],
                     assetIds: [],
@@ -201,7 +254,10 @@ export function normalizeCanvasPlanForSelection(plan: AgentPlan, snapshot: unkno
                 title: `编辑${target.title || "图片"}`,
                 type: "image",
                 model: plannedImage?.model,
+                // 修改指令本身即编辑提示词（novanova rule 22）：原样使用，不扩写。
                 prompt: requestPrompt,
+                sourcePromptId: "current",
+                promptStrategy: "keep",
                 count: plannedImage?.count || 1,
                 ratio: plannedImage?.ratio,
                 quality: plannedImage?.quality,
@@ -237,7 +293,7 @@ export function prepareFailedAgentTaskRetry(run: AgentRun, task: AgentRunTask, s
           ? ([{ nodeId: targetNodeId, url: target.url, type: target.type }] satisfies AgentRunReference[])
           : task.references;
     const primaryReference = references?.[0];
-    const context = [target ? `基于画布已有节点进行局部修改：${target.summary}` : "", selectedReferences.length ? `使用本轮画布引用：\n${canvasReferenceContext(selectedReferences)}` : ""].filter(Boolean).join("\n\n");
+    const context = [target ? canvasTargetEditContext(target, task.prompt) : "", selectedReferences.length ? `使用本轮画布引用：\n${canvasReferenceContext(selectedReferences)}` : ""].filter(Boolean).join("\n\n");
     return {
         ...task,
         targetNodeId: target ? targetNodeId : task.targetNodeId,

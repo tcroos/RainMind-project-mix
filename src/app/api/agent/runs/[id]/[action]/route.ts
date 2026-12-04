@@ -21,12 +21,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const user = await getCurrentUser(request);
     if (!user) return NextResponse.json({ code: 401, data: null, msg: "请先登录" }, { status: 401 });
     const { id, action } = await params;
-    const parsed = await readJsonBodyResult<{ conversationId?: unknown; quoteDigest?: unknown }>(request);
+    const parsed = await readJsonBodyResult<{ conversationId?: unknown; quoteDigest?: unknown; deleteDigest?: unknown }>(request);
     if (!parsed.ok) return NextResponse.json({ code: parsed.status, data: null, msg: parsed.message }, { status: parsed.status });
     const body = parsed.data;
     const expectedConversationId = typeof body?.conversationId === "string" ? body.conversationId.trim() : "";
     if (body?.conversationId !== undefined && !expectedConversationId) return NextResponse.json({ code: 400, data: null, msg: "对话标识无效" }, { status: 400 });
     const quoteDigest = typeof body?.quoteDigest === "string" ? body.quoteDigest.trim() : "";
+    const deleteDigest = typeof body?.deleteDigest === "string" ? body.deleteDigest.trim() : "";
     const status = actions[action];
     if (!status && action !== "retry" && action !== "cancel" && action !== "confirm") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
     const run = await getAgentRun(id);
@@ -38,6 +39,17 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (action === "retry" && (run.status !== "failed" || run.tasks.length)) return NextResponse.json({ code: 409, data: null, msg: "只有规划阶段失败的任务可以整体重试" }, { status: 409 });
     if (action === "pause" && !["planning", "running"].includes(run.status)) return NextResponse.json({ code: 409, data: null, msg: "当前任务无法暂停" }, { status: 409 });
     if (action === "resume" && (run.status !== "paused" || run.cancellation)) return NextResponse.json({ code: 409, data: null, msg: run.cancellation ? "任务正在取消，无法恢复" : "只有暂停中的任务可以恢复" }, { status: 409 });
+    if (action === "confirm" && run.deleteConfirmation) {
+        // 删除节点二次确认：digest 绑定 runId + 节点 ID + 节点名，防止确认的不是用户看到的那批节点。
+        if (run.status !== "awaiting_confirmation" || !deleteDigest || deleteDigest !== run.deleteConfirmation.digest) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "待删除的节点已变化，请检查后重新确认" }, { status: 409 });
+        if (run.videoQuoteDigest) {
+            if (!quoteDigest || quoteDigest !== run.videoQuoteDigest) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "报价列表已变化，请检查最新报价后确认" }, { status: 409 });
+            const cleared = await updateAgentRunById(run.id, { deleteConfirmation: undefined }, { type: "run.delete.confirmed" }, ["awaiting_confirmation"], undefined, run.videoQuoteDigest);
+            if (!cleared) return NextResponse.json({ code: 409, data: null, msg: "Agent 状态已变化，请刷新后重试" }, { status: 409 });
+            return confirmAgentVideoQuotes(request, cleared, quoteDigest, ownerCredential);
+        }
+        return confirmAgentCanvasDelete(request, run, ownerCredential);
+    }
     if (action === "confirm") {
         if (run.status !== "awaiting_confirmation" || !run.videoQuoteDigest || !quoteDigest || quoteDigest !== run.videoQuoteDigest) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "报价列表已变化，请检查最新报价后确认" }, { status: 409 });
         return confirmAgentVideoQuotes(request, run, quoteDigest, ownerCredential);
@@ -156,6 +168,38 @@ async function cancelAgentRun(request: Request, run: AgentRun, ownerCredential: 
     if (!cancelled) return NextResponse.json({ code: 409, data: null, msg: "Agent 状态已变化，请刷新后重试" }, { status: 409 });
     await scheduleGenerationTask("agent", cancelled.id, { executionPhase: "completed", nextPollAt: undefined, lastUpstreamStatus: "cancel" });
     return NextResponse.json({ code: 0, data: { run: publicAgentRun(cancelled) }, msg: "OK" });
+}
+
+async function confirmAgentCanvasDelete(request: Request, run: AgentRun, ownerCredential: string) {
+    const ops = run.pendingCanvasPlan?.ops || [];
+    const hasTasks = run.tasks.some((task) => task.status !== "completed");
+    const settings = await getAuthSettings();
+    const limit = settings.generationConcurrency.agent;
+    const event = { type: "canvas.ops", data: { ops, reply: run.pendingCanvasPlan?.reply, deleteConfirmed: true } };
+    const mutate = async () => ({
+        updated: hasTasks
+            ? await updateAgentRunById(run.id, { status: "planning", executionId: undefined, deleteConfirmation: undefined, pendingCanvasPlan: undefined }, event, ["awaiting_confirmation"])
+            : await updateAgentRunById(
+                  run.id,
+                  { status: "completed", executionId: undefined, deleteConfirmation: undefined, pendingCanvasPlan: undefined, reviewed: true, timings: { ...(run.timings || { requestAcceptedAt: run.createdAt }), runCompletedAt: Date.now() } },
+                  event,
+                  ["awaiting_confirmation"],
+              ),
+    });
+    const result = hasTasks ? await withGenerationConcurrencyLimit(run.userId, "agent", 10 * 60 * 1000, limit, mutate, run.id) : await mutate();
+    if (result === null) return NextResponse.json({ code: 429, data: null, msg: `当前最多同时运行 ${limit} 个 Agent 任务` }, { status: 429 });
+    let updated = result.updated;
+    if (!updated) return NextResponse.json({ code: 409, data: null, msg: "Agent 状态已变化，请刷新后重试" }, { status: 409 });
+    if (!hasTasks) {
+        // 纯画布操作：ops 已下发，补一条完成事件让面板收尾。
+        updated = (await updateAgentRunById(run.id, {}, { type: "run.completed", data: { completed: 0, reply: "已删除所选节点。" } }, ["completed"])) || updated;
+        await scheduleGenerationTask("agent", updated.id, { executionPhase: "completed", nextPollAt: undefined, lastUpstreamStatus: "delete_confirmed" });
+        return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "已确认删除" });
+    }
+    const origin = resolveInternalOrigin(new URL(request.url).origin);
+    await scheduleGenerationTask("agent", updated.id, { executionPhase: "created", nextPollAt: Date.now(), lastUpstreamStatus: "delete_confirmed" });
+    after(() => runGenerationTaskRecoveryBatch({ origin, cookie: ownerCredential, limit: 1, taskIds: [updated.id] }));
+    return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "已确认删除并继续执行" });
 }
 
 async function confirmAgentVideoQuotes(request: Request, run: AgentRun, confirmedDigest: string, ownerCredential: string) {

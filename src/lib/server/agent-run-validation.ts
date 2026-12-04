@@ -1,6 +1,7 @@
 import type { CreativeFoundation } from "@/lib/creative-agent-contract";
 import type { CreativeGenerationMode, CreativeProjectHandoffPlan } from "@/lib/creative-runtime-contract";
 import { agentTaskResultItems } from "@/lib/server/agent-run-result-items";
+import type { AgentCanvasAction } from "./agent-canvas-tools";
 
 export type AgentPlan = {
     intent?: "conversation" | "generation";
@@ -19,6 +20,14 @@ export type AgentPlan = {
         type: "text" | "image" | "video" | "audio";
         model?: string;
         prompt: string;
+        /** 引用 promptSources 中的用户原话（current / history-N），服务端回填原文。 */
+        sourcePromptId?: string;
+        /** keep=原样使用原话；optimize=使用 prompt。 */
+        promptStrategy?: "keep" | "optimize";
+        /** 配音台词原文：TTS 只读这段。 */
+        script?: string;
+        /** 配音声音风格（不朗读）。 */
+        voiceStyle?: string;
         count?: number;
         ratio?: string;
         quality?: string;
@@ -31,6 +40,8 @@ export type AgentPlan = {
         dependencies?: string[];
         assetIds?: string[];
     }>;
+    /** 工具 v2：画布结构操作（批量 apply_ops）。 */
+    canvasActions?: AgentCanvasAction[];
 };
 
 export function validateAgentPlan(value: unknown): asserts value is AgentPlan {
@@ -41,7 +52,8 @@ export function validateAgentPlan(value: unknown): asserts value is AgentPlan {
         if (!plan.reply?.trim() || plan.deliverables.length || plan.projectHandoff) throw new Error("模型返回的对话结果无效");
         return;
     }
-    if (!plan.deliverables.length && !plan.projectHandoff) throw new Error("模型返回的创作计划无效");
+    if (plan.canvasActions !== undefined && !Array.isArray(plan.canvasActions)) throw new Error("模型返回的画布操作无效");
+    if (!plan.deliverables.length && !plan.projectHandoff && !plan.canvasActions?.length) throw new Error("模型返回的创作计划无效");
     if (
         plan.projectHandoff &&
         (!["canvas", "drama"].includes(plan.projectHandoff.surface) ||
@@ -54,7 +66,7 @@ export function validateAgentPlan(value: unknown): asserts value is AgentPlan {
         plan.deliverables.some(
             (item) =>
                 !item?.title?.trim() ||
-                !item?.prompt?.trim() ||
+                (typeof item?.prompt !== "string" || (!item.prompt.trim() && item.promptStrategy !== "keep")) ||
                 !["text", "image", "video", "audio"].includes(item.type) ||
                 (item.count !== undefined && (!Number.isSafeInteger(Number(item.count)) || Number(item.count) <= 0)) ||
                 (item.seconds !== undefined && (!Number.isFinite(Number(item.seconds)) || Number(item.seconds) <= 0)) ||

@@ -37,6 +37,9 @@ import { SkillHoverPreview } from "./components/skill-preview";
 import { CreateFeatureRow } from "./components/create-feature-row";
 import { PROJECTS_CHANGED_EVENT } from "@/components/layout/sidebar-projects";
 import { writeCanvasAgentSeed } from "@/lib/canvas-agent-seed";
+import { uploadCreativeAsset } from "@/services/api/creative";
+import { resolveCanvasSeedImages } from "./create-canvas-seed-images";
+import { getCreateDraftAttachment } from "./use-create-draft-attachments-store";
 import { requestCreditCost } from "@/constant/credits";
 import { skillPresentation } from "@/lib/skill-presentation";
 import { createCanvasProject } from "@/services/api/canvas-projects";
@@ -375,7 +378,14 @@ export default function CreatePage() {
             setStartingCanvas(true);
             try {
                 const project = await createCanvasProject({ title: canvasTitleFromPrompt(text) });
-                writeCanvasAgentSeed(project.id, { prompt: text, skillId: selectedSkillId });
+                // 首页上传/选中的参考图一起带进画布：画布打开后落成图片节点并选中，Agent 这一轮以它们为参考（P0-2，以前直接丢了）。
+                // 刚上传的图还是本地草稿，先传到新画布的创作会话拿到服务端地址（impl3）。
+                const { images, failed } = await resolveCanvasSeedImages(agent.selectedAssets, project.creativeConversationId, {
+                    draftFile: (id) => getCreateDraftAttachment(id)?.file,
+                    upload: uploadCreativeAsset,
+                });
+                if (failed) message.warning(`${failed} 张参考图上传失败，没有带进画布`);
+                writeCanvasAgentSeed(project.id, { prompt: text, skillId: selectedSkillId, images });
                 setSelectedSkillId(undefined);
                 window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT));
                 updatePrompt("");

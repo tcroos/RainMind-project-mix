@@ -2,10 +2,19 @@ const CANVAS_SNAPSHOT_VERSION = 1 as const;
 
 export type AgentRunCanvasSnapshotNode = {
     id: string;
+    /** 稳定短 ID（n1、n2…），按画布可见节点顺序编号，规划模型只用它指代节点。 */
+    ref?: string;
+    /** 画布角标同名的资源别名（图片1、视频2…），与输入框 @图片N 一致。 */
+    label?: string;
     type: string;
     title: string;
+    x?: number;
+    y?: number;
     width?: number;
     height?: number;
+    groupId?: string;
+    /** 有选区时的非焦点节点：只保留轮廓，便于规划模型按短 ID 指代，不带文本内容。 */
+    outline?: boolean;
     metadata: {
         size?: string;
         content?: string;
@@ -57,6 +66,7 @@ export function normalizeAgentRunCanvasSnapshot(snapshot: unknown, authoritative
     const selectedNodeTypes = new Set<string>();
     const seenNodeIds = new Set<string>();
     let nodeCount = 0;
+    let visibleIndex = 0;
     for (const value of array(source.nodes)) {
         const node = record(value);
         const id = text(node.id);
@@ -65,8 +75,16 @@ export function normalizeAgentRunCanvasSnapshot(snapshot: unknown, authoritative
         seenNodeIds.add(id);
         nodeCount += 1;
         if (selected.has(id) && type) selectedNodeTypes.add(type);
-        if (!keepAll && !retainedNodeIds.has(id) && type !== "config") continue;
-        nodes.push(normalizeNode(node, id, type));
+        if (!INTERNAL_NODE_TYPES.has(type)) visibleIndex += 1;
+        const normalized = normalizeNode(node, id, type, INTERNAL_NODE_TYPES.has(type) ? undefined : `n${visibleIndex}`);
+        // 有选区时，选中节点 + 一跳关联 + 配置节点保留全文；其余可见节点只留轮廓（短 ID / 角标 / 类型 / 标题 / 坐标 / 分组 / 是否有媒体），不带文本内容。
+        // 媒体地址保留在服务端快照里只用于判断「有图」与执行图像工具，规划模型只看到 hasMedia。
+        // 以前直接丢掉，导致选中任一节点（包括 Agent 刚生成后自动选中的结果）后，用户说「反推第二张图」时短 ID 解析不到（impl3 端到端发现）。
+        if (!keepAll && !retainedNodeIds.has(id) && type !== "config") {
+            if (!INTERNAL_NODE_TYPES.has(type)) nodes.push({ ...normalized, metadata: normalized.metadata.url ? { url: normalized.metadata.url } : {}, outline: true });
+            continue;
+        }
+        nodes.push(normalized);
     }
 
     return {
@@ -118,14 +136,27 @@ function isAgentRunCanvasSnapshot(value: unknown): value is AgentRunCanvasSnapsh
     );
 }
 
-function normalizeNode(node: Record<string, unknown>, id: string, type: string): AgentRunCanvasSnapshotNode {
+const INTERNAL_NODE_TYPES = new Set(["task", "brief", "brand-kit"]);
+const SHORT_REF = /^n[1-9]\d{0,5}$/u;
+const RESOURCE_LABEL = /^(?:图片|视频|音频|文本)[1-9]\d{0,4}$/u;
+
+function normalizeNode(node: Record<string, unknown>, id: string, type: string, fallbackRef?: string): AgentRunCanvasSnapshotNode {
     const metadata = record(node.metadata);
+    const position = record(node.position);
+    const clientRef = text(node.ref);
+    const label = text(node.label);
     return {
         id,
+        // 客户端按完整画布编号（选区裁剪前），优先采用；旧客户端没有时按快照顺序兜底。
+        ...(SHORT_REF.test(clientRef) ? { ref: clientRef } : fallbackRef ? { ref: fallbackRef } : {}),
+        ...(RESOURCE_LABEL.test(label) ? { label } : {}),
         type,
         title: text(node.title),
+        ...(finiteNumber(node.x ?? position.x) !== undefined ? { x: Math.round(finiteNumber(node.x ?? position.x)!) } : {}),
+        ...(finiteNumber(node.y ?? position.y) !== undefined ? { y: Math.round(finiteNumber(node.y ?? position.y)!) } : {}),
         width: positiveNumber(node.width),
         height: positiveNumber(node.height),
+        ...(optionalText(node.groupId) ? { groupId: optionalText(node.groupId) } : {}),
         metadata: {
             size: optionalText(metadata.size),
             content: safeNodeContent(metadata.content) || safeNodeContent(metadata.prompt),
@@ -164,6 +195,12 @@ function safeMediaUrl(value: unknown) {
 function safeNodeContent(value: unknown) {
     const content = optionalText(value);
     return content && !content.startsWith("data:") && !content.startsWith("blob:") ? content : undefined;
+}
+
+function finiteNumber(value: unknown) {
+    if (value === null || value === undefined || value === "") return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
 }
 
 function positiveNumber(value: unknown) {

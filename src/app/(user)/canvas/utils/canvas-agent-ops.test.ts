@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyCanvasAgentOps, findFreeNodePosition, type CanvasAgentSnapshot } from "./canvas-agent-ops";
+import { applyCanvasAgentOps, canvasAgentImageToolOps, findFreeNodePosition, type CanvasAgentSnapshot } from "./canvas-agent-ops";
 import { CanvasNodeType } from "../types";
 
 const snapshot: CanvasAgentSnapshot = { projectId: "p", title: "画布", nodes: [], connections: [], selectedNodeIds: [], viewport: { x: 0, y: 0, k: 1 } };
@@ -107,5 +107,29 @@ describe("Agent 产物排版", () => {
         expect(deleted.nodes.map((node) => node.id)).toEqual(["two"]);
         expect(deleted.connections).toEqual([]);
         expect(deleted.selectedNodeIds).toEqual([]);
+    });
+});
+
+describe("Agent 工具 v2 ops", () => {
+    const node = (id: string, x: number) => ({ id, type: CanvasNodeType.Image, title: id, position: { x, y: 0 }, width: 300, height: 300, metadata: { content: `/api/reference-assets/${id}.webp` } });
+
+    it("group_nodes 用与手动打组相同的 metadata.groupId / groupName，少于两个存在的节点不打组", () => {
+        const base = { ...snapshot, nodes: [node("a", 0), node("b", 400), node("c", 800)] };
+        const grouped = applyCanvasAgentOps(base, [{ type: "group_nodes", ids: ["a", "b", "missing"], groupId: "group-agent", groupName: "  主视觉  " }]);
+        expect(grouped.nodes.filter((item) => item.metadata?.groupId === "group-agent").map((item) => item.id)).toEqual(["a", "b"]);
+        expect(grouped.nodes[0].metadata?.groupName).toBe("主视觉");
+        expect(grouped.nodes[2].metadata?.groupId).toBeUndefined();
+        expect(applyCanvasAgentOps(base, [{ type: "group_nodes", ids: ["a", "missing"] }]).nodes.some((item) => item.metadata?.groupId)).toBe(false);
+    });
+
+    it("move_nodes 的位置补丁与 run_image_tool 分流：纯数据层忽略图像工具，由画布页执行", () => {
+        const base = { ...snapshot, nodes: [node("a", 0)] };
+        const ops = [
+            { type: "update_node" as const, id: "a", patch: { position: { x: 900, y: 500 } } },
+            { type: "run_image_tool" as const, nodeId: "a", tool: "remove_background" as const },
+        ];
+        const next = applyCanvasAgentOps(base, ops);
+        expect(next.nodes[0].position).toEqual({ x: 900, y: 500 });
+        expect(canvasAgentImageToolOps(ops)).toEqual([{ type: "run_image_tool", nodeId: "a", tool: "remove_background" }]);
     });
 });

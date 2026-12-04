@@ -15,7 +15,10 @@ export type TextPlanningCandidate = {
     channel: SystemModelChannel;
     capabilityProfile?: { timeoutMs?: number };
 };
-export type TextPlanningTool = { name: string; description: string; parameters: Record<string, unknown> };
+/** strict=true 时按 OpenAI Structured Outputs 严格模式下发（Chat/Responses 原生工具）；Gemini 不支持该字段，下发前去掉。 */
+/** images：随该条消息一起发给规划模型的图片（data: / https: 地址），用于「规划看图」；custom 协议不支持时丢弃。 */
+export type PlanningMessage = { role: string; content: string; images?: string[] };
+export type TextPlanningTool = { name: string; description: string; parameters: Record<string, unknown>; strict?: boolean };
 export type TextPlanningCall = { arguments: string; headers: Headers; protocol: TextPlanningProtocol; elapsedMs: number; transport?: "stream" | "complete"; fallbackReason?: string };
 type TextPlanningRequestErrorReason = "http" | "transport" | "invalid-structure";
 export type StructuredTextFailureCode = "invalid-response-json" | "missing-structured-result" | "invalid-structured-result";
@@ -35,7 +38,7 @@ export type StructuredTextRequest = {
     origin: string;
     cookie: string;
     candidate: TextPlanningCandidate;
-    messages: Array<{ role: string; content: string }>;
+    messages: PlanningMessage[];
     tool: TextPlanningTool;
     headers?: HeadersInit;
     fallbackHeaders?: HeadersInit;
@@ -126,7 +129,7 @@ export function resetTextPlanningRuntime() {
     states.clear();
 }
 
-function planningProtocolRequests(input: StructuredTextRequest, messages: Array<{ role: string; content: string }>) {
+function planningProtocolRequests(input: StructuredTextRequest, messages: PlanningMessage[]) {
     const promptRequest = planningProtocolRequest(input.candidate, messages, "json", undefined, input.stream === true);
     if (input.allowRepair === false) {
         return input.preferNativeTools && promptRequest.protocol !== "custom" ? [planningProtocolRequest(input.candidate, messages, "tool", input.tool), promptRequest] : [promptRequest];
@@ -136,7 +139,7 @@ function planningProtocolRequests(input: StructuredTextRequest, messages: Array<
     return [planningProtocolRequest(input.candidate, messages, "tool", input.tool), promptRequest, recoveryRequest];
 }
 
-function planningProtocolRequest(candidate: TextPlanningCandidate, messages: Array<{ role: string; content: string }>, variant: ProtocolRequest["variant"], tool?: TextPlanningTool, requestedStream = false): ProtocolRequest {
+function planningProtocolRequest(candidate: TextPlanningCandidate, messages: PlanningMessage[], variant: ProtocolRequest["variant"], tool?: TextPlanningTool, requestedStream = false): ProtocolRequest {
     const resolved = resolveTextProtocol({
         model: candidate.upstreamModel,
         apiFormat: candidate.channel.apiFormat,
@@ -158,7 +161,7 @@ function planningProtocolRequest(candidate: TextPlanningCandidate, messages: Arr
 
 function chatRequest(
     model: string,
-    messages: Array<{ role: string; content: string }>,
+    messages: PlanningMessage[],
     path = "/chat/completions",
     tool?: TextPlanningTool,
     variant: ProtocolRequest["variant"] = "json",
@@ -171,7 +174,7 @@ function chatRequest(
         path,
         body: {
             model,
-            messages,
+            messages: messages.map(chatMessage),
             ...(tool ? { tools: [{ type: "function", function: tool }], tool_choice: { type: "function", function: { name: tool.name } } } : variant === "json" || variant === "repair" ? { response_format: { type: "json_object" } } : {}),
             ...(stream ? { stream: true } : {}),
         },
@@ -179,14 +182,14 @@ function chatRequest(
     };
 }
 
-function responsesRequest(model: string, messages: Array<{ role: string; content: string }>, path = "/responses", tool?: TextPlanningTool, variant: ProtocolRequest["variant"] = "json", stream = false): ProtocolRequest {
+function responsesRequest(model: string, messages: PlanningMessage[], path = "/responses", tool?: TextPlanningTool, variant: ProtocolRequest["variant"] = "json", stream = false): ProtocolRequest {
     return {
         protocol: "responses",
         variant,
         path,
         body: {
             model,
-            input: messages,
+            input: messages.map(responsesMessage),
             ...(tool ? { tools: [{ type: "function", ...tool }], tool_choice: { type: "function", name: tool.name } } : variant === "json" || variant === "repair" ? { text: { format: { type: "json_object" } } } : {}),
             ...(stream ? { stream: true } : {}),
         },
@@ -196,7 +199,7 @@ function responsesRequest(model: string, messages: Array<{ role: string; content
 
 function geminiRequest(
     model: string,
-    messages: Array<{ role: string; content: string }>,
+    messages: PlanningMessage[],
     configuredPath: string,
     tool?: TextPlanningTool,
     variant: ProtocolRequest["variant"] = "json",
@@ -213,10 +216,10 @@ function geminiRequest(
         variant,
         path,
         body: {
-            contents: messages.filter((message) => message.role !== "system").map((message) => ({ role: message.role === "assistant" ? "model" : "user", parts: [{ text: message.content }] })),
+            contents: messages.filter((message) => message.role !== "system").map((message) => ({ role: message.role === "assistant" ? "model" : "user", parts: [{ text: message.content }, ...geminiImageParts(message.images)] })),
             ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
             ...(tool
-                ? { tools: [{ functionDeclarations: [tool] }], toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [tool.name] } } }
+                ? { tools: [{ functionDeclarations: [geminiFunctionDeclaration(tool)] }], toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [tool.name] } } }
                 : variant === "json" || variant === "repair"
                   ? { generationConfig: { responseMimeType: "application/json" } }
                   : {}),
@@ -231,14 +234,14 @@ function customRequest(
     configuredPath: string,
     requestTemplate: string,
     resultField: string,
-    messages: Array<{ role: string; content: string }>,
+    messages: PlanningMessage[],
     variant: ProtocolRequest["variant"],
     stream = false,
     streamFormat: ProtocolRequest["streamFormat"] = "sse",
 ): ProtocolRequest {
     const prompt = messages.map((message) => `${message.role}: ${message.content}`).join("\n\n");
     const promptJson = messages.find((message) => message.role === "user")?.content || "";
-    const values = { model, messages, prompt, input: prompt, text: prompt, prompt_json: parsePromptJsonValue(promptJson), stream };
+    const values = { model, messages: messages.map(({ images: _images, ...message }) => message), prompt, input: prompt, text: prompt, prompt_json: parsePromptJsonValue(promptJson), stream };
     return { protocol: "custom", variant, path: configuredPath, body: buildProviderRequest(requestTemplate, values, values), resultField, ...(stream ? { stream: true, streamFormat } : {}) };
 }
 
@@ -632,4 +635,27 @@ function shouldFallbackFromStream(error: unknown) {
 
 function isTimeoutError(error: unknown) {
     return error instanceof Error && (error.name === "TimeoutError" || /timeout|timed out/i.test(error.message));
+}
+
+function geminiFunctionDeclaration(tool: TextPlanningTool) {
+    const { strict: _strict, ...declaration } = tool;
+    return declaration;
+}
+
+function chatMessage({ images, ...message }: PlanningMessage) {
+    if (!images?.length) return message;
+    return { ...message, content: [{ type: "text", text: message.content }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))] };
+}
+
+function responsesMessage({ images, ...message }: PlanningMessage) {
+    if (!images?.length) return message;
+    return { ...message, content: [{ type: "input_text", text: message.content }, ...images.map((url) => ({ type: "input_image", image_url: url }))] };
+}
+
+/** Gemini 只接受内联数据：data: 地址转 inlineData，其他地址跳过。 */
+function geminiImageParts(images?: string[]) {
+    return (images || []).flatMap((url) => {
+        const match = /^data:([^;,]+);base64,(.+)$/u.exec(url);
+        return match ? [{ inlineData: { mimeType: match[1], data: match[2] } }] : [];
+    });
 }

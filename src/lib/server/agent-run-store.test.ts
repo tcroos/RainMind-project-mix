@@ -89,7 +89,10 @@ describe("createAgentRun Canvas snapshot", () => {
             selectedNodeIds: ["selected"],
             analysis: { nodeCount: 4, selectedNodeTypes: ["image"] },
         });
-        expect((created.run.snapshot as { nodes: Array<{ id: string; metadata: Record<string, unknown> }> }).nodes.map((node) => node.id)).toEqual(["config", "selected", "related"]);
+        expect((created.run.snapshot as { nodes: Array<{ id: string; metadata: Record<string, unknown> }> }).nodes.map((node) => node.id)).toEqual(["config", "selected", "related", "unrelated"]);
+        // 未选中且无关联的节点只留轮廓：可按短 ID 指代，但不带文本内容。
+        expect((created.run.snapshot as { nodes: Array<{ id: string; outline?: boolean; metadata: Record<string, unknown> }> }).nodes[3]).toMatchObject({ id: "unrelated", ref: "n4", outline: true, metadata: { url: "/api/reference-assets/old" } });
+        expect((created.run.snapshot as { nodes: Array<{ id: string; outline?: boolean }> }).nodes.filter((node) => node.outline).map((node) => node.id)).toEqual(["unrelated"]);
         expect((created.run.snapshot as { nodes: Array<{ id: string; metadata: Record<string, unknown> }> }).nodes[0]?.metadata.size).toBe("1824x1024");
         expect((created.run.snapshot as { nodes: Array<{ id: string; metadata: Record<string, unknown> }> }).nodes[1]?.metadata).toMatchObject({ content: "红色商品包装", url: "/api/reference-assets/current" });
         expect(JSON.stringify(created.run.snapshot)).not.toContain("binary-marker");

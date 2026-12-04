@@ -324,6 +324,42 @@ describe("Agent Run resume concurrency", () => {
         expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", expect.objectContaining({ status: "planning", pendingCanvasPlan: undefined }), { type: "canvas.ops", data: { ops, reply: "好的", quoteConfirmed: true } }, ["awaiting_confirmation"], undefined, "digest");
     });
 
+    it("requires the delete digest before deleting canvas nodes and completes a delete-only run", async () => {
+        const ops = [{ type: "delete_node", ids: ["draft-1"] }];
+        const deleteConfirmation = { digest: "delete-digest", message: "将删除 1 个节点：「旧草稿」", nodes: [{ id: "draft-1", ref: "n1", title: "旧草稿", type: "text" }] };
+        const run = { id: "run", userId: "user", surface: "canvas", status: "awaiting_confirmation", deleteConfirmation, pendingCanvasPlan: { ops, reply: "好的" }, tasks: [] };
+        mocks.getAgentRun.mockResolvedValue(run);
+        mocks.countActive.mockResolvedValue(0);
+        mocks.getAuthSettings.mockReset().mockResolvedValue({ generationConcurrency: { agent: 2 } });
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ ...run, ...patch }));
+        const confirm = (body: Record<string, unknown>) => POST(new Request("http://localhost/api/agent/runs/run/confirm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: "run", action: "confirm" }) });
+
+        const stale = await confirm({ deleteDigest: "other" });
+        expect(stale.status).toBe(409);
+        expect(await stale.json()).toMatchObject({ msg: "待删除的节点已变化，请检查后重新确认" });
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+
+        const response = await confirm({ deleteDigest: "delete-digest" });
+        expect(response.status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", expect.objectContaining({ status: "completed", deleteConfirmation: undefined, pendingCanvasPlan: undefined }), { type: "canvas.ops", data: { ops, reply: "好的", deleteConfirmed: true } }, ["awaiting_confirmation"]);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", {}, { type: "run.completed", data: { completed: 0, reply: "已删除所选节点。" } }, ["completed"]);
+    });
+
+    it("resumes generation tasks after the delete confirmation", async () => {
+        const deleteConfirmation = { digest: "delete-digest", message: "m", nodes: [{ id: "draft-1", title: "旧草稿", type: "text" }] };
+        const run = { id: "run", userId: "user", surface: "canvas", status: "awaiting_confirmation", deleteConfirmation, pendingCanvasPlan: { ops: [{ type: "delete_node", ids: ["draft-1"] }] }, tasks: [{ id: "task", type: "image", status: "ready", dependencies: [] }] };
+        mocks.getAgentRun.mockResolvedValue(run);
+        mocks.countActive.mockResolvedValue(0);
+        mocks.getAuthSettings.mockReset().mockResolvedValue({ generationConcurrency: { agent: 2 } });
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ ...run, ...patch }));
+
+        const response = await POST(new Request("http://localhost/api/agent/runs/run/confirm", { method: "POST", headers: { "Content-Type": "application/json", cookie: "session=1" }, body: JSON.stringify({ deleteDigest: "delete-digest" }) }), { params: Promise.resolve({ id: "run", action: "confirm" }) });
+
+        expect(response.status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", expect.objectContaining({ status: "planning", deleteConfirmation: undefined }), expect.objectContaining({ type: "canvas.ops" }), ["awaiting_confirmation"]);
+        expect(mocks.scheduleGenerationTask).toHaveBeenCalledWith("agent", "run", expect.objectContaining({ executionPhase: "created", lastUpstreamStatus: "delete_confirmed" }));
+    });
+
     it("keeps the plain confirmation event when no canvas plan is pending", async () => {
         const quote = { copyIndex: 1, quote: { targetId: "run:task:1:1", outputSeconds: 5, referenceSeconds: 0, totalSeconds: 5, points: 3, units: 1, fingerprint: "fingerprint", expiresAt: Date.now() + 60_000, confirmation: "signature" } };
         const run = { id: "run", userId: "user", surface: "chat", status: "awaiting_confirmation", videoQuoteDigest: "digest", tasks: [{ id: "task", type: "video", status: "ready", videoQuotes: [quote], dependencies: [] }] };

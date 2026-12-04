@@ -12,7 +12,17 @@ export type CanvasAgentOp =
     | { type: "connect_nodes"; id?: string; fromNodeId: string; toNodeId: string }
     | { type: "set_viewport"; viewport: ViewportTransform }
     | { type: "select_nodes"; ids: string[] }
-    | { type: "run_generation"; nodeId: string; mode?: "text" | "image" | "video" | "audio"; prompt?: string };
+    | { type: "run_generation"; nodeId: string; mode?: "text" | "image" | "video" | "audio"; prompt?: string }
+    /** Agent 工具 v2：把节点编成一组（与手动打组同一 metadata.groupId 机制）。 */
+    | { type: "group_nodes"; ids: string[]; groupId?: string; groupName?: string }
+    /** Agent 工具 v2：对图片节点调用画布已有图像工具；由画布页执行（applyCanvasAgentOps 只做纯数据变更，忽略它）。 */
+    | { type: "run_image_tool"; nodeId: string; tool: CanvasAgentImageTool; instruction?: string };
+
+export type CanvasAgentImageTool = "mask_edit" | "remove_background" | "upscale" | "multi_angle" | "split_layers" | "reverse_prompt";
+
+export function canvasAgentImageToolOps(ops?: CanvasAgentOp[]) {
+    return (Array.isArray(ops) ? ops : []).filter((op): op is Extract<CanvasAgentOp, { type: "run_image_tool" }> => op?.type === "run_image_tool" && typeof op.nodeId === "string" && Boolean(op.tool));
+}
 
 export type CanvasAgentSnapshot = {
     projectId: string;
@@ -105,6 +115,13 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             const exists = connections.some((conn) => conn.fromNodeId === op.fromNodeId && conn.toNodeId === op.toNodeId);
             const hasNodes = nodes.some((node) => node.id === op.fromNodeId) && nodes.some((node) => node.id === op.toNodeId);
             if (!exists && hasNodes) connections = [...connections, { id: op.id || nanoid(), fromNodeId: op.fromNodeId, toNodeId: op.toNodeId }];
+        }
+        if (op.type === "group_nodes") {
+            const ids = new Set((op.ids || []).filter((id) => nodes.some((node) => node.id === id)));
+            if (ids.size < 2) return;
+            const groupId = op.groupId || `group-${nanoid()}`;
+            const groupName = op.groupName?.replace(/\s+/g, " ").trim().slice(0, 40);
+            nodes = nodes.map((node) => (ids.has(node.id) ? { ...node, metadata: { ...node.metadata, groupId, ...(groupName ? { groupName } : { groupName: undefined }) } } : node));
         }
         if (op.type === "set_viewport" && op.viewport) viewport = op.viewport;
         if (op.type === "select_nodes") selectedNodeIds = (op.ids || []).filter((id) => nodes.some((node) => node.id === id));

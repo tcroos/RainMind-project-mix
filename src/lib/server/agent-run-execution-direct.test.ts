@@ -199,7 +199,7 @@ describe("directAgentPlan", () => {
         expect(() => normalizeTasks(plan as never, [], settings as never, undefined, "产品海报", "chat", [])).toThrow("不支持 1:1 比例");
     });
 
-    it("将逐图引用别名和稳定资产 ID 一起写入真实上游提示词", () => {
+    it("将逐图引用别名与标题写入真实上游提示词，不泄露资产 ID 与内部地址", () => {
         const plan = {
             intent: "generation",
             objective: "合成双图",
@@ -215,8 +215,10 @@ describe("directAgentPlan", () => {
 
         const [task] = normalizeTasks(plan as never, [], generationSettings() as never, undefined, plan.deliverables[0].prompt, "chat", assets as never);
 
-        expect(task.prompt).toContain("引用别名：@图片1；资产 ID：first");
-        expect(task.prompt).toContain("引用别名：@图片2；资产 ID：second");
+        expect(task.prompt).toContain("@图片1「人物」");
+        expect(task.prompt).toContain("@图片2「夜景」");
+        expect(task.prompt).not.toContain("资产 ID");
+        expect(task.prompt).not.toContain("/api/reference-assets/");
         expect(task.references?.map((reference) => reference.assetId)).toEqual(["first", "second"]);
     });
 

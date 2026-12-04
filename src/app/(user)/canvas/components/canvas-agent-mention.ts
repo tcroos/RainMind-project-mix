@@ -36,8 +36,21 @@ export function collectCanvasAgentMentionAssets(nodes: CanvasNodeData[]): Canvas
     });
 }
 
+/**
+ * @图片N 别名按画布全局角标编号（所有图片/视频节点按画布顺序编号，与节点角标一致），只返回 nodeIds 里的节点。
+ * 以前按本轮选中顺序重新编号，画布角标是「图片3」、输入框却是「@图片1」，用户和模型都会对不上。
+ */
 export function canvasAgentReferenceAliases(assets: readonly CanvasAgentMentionAsset[], nodeIds: readonly string[]) {
-    return typedReferenceAliases(assets, nodeIds);
+    const global = typedReferenceAliases(
+        assets,
+        assets.map((asset) => asset.id),
+    );
+    const aliases = new Map<string, string>();
+    for (const nodeId of nodeIds) {
+        const alias = global.get(nodeId);
+        if (alias && !aliases.has(nodeId)) aliases.set(nodeId, alias);
+    }
+    return aliases;
 }
 
 export function canvasAgentMentionAtCursor(value: string, cursor: number): CanvasAgentMention | undefined {

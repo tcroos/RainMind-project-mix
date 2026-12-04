@@ -1,5 +1,5 @@
 import { getAuthSettings, refundUserPoints, type LogicalModelCapability } from "@/lib/auth/store";
-import { withCreativeFoundation, type CreativeReview } from "@/lib/creative-agent-contract";
+import type { CreativeReview } from "@/lib/creative-agent-contract";
 import { isCreativeAutoValue, type CreativeAsset, type CreativeGenerationPreferences, type CreativeSurface } from "@/lib/creative-runtime-contract";
 import { distributeCreativeModelCounts } from "@/lib/creative-model-capabilities";
 import { creativeAssetReferenceAliases } from "@/lib/creative-asset-references";
@@ -7,11 +7,13 @@ import { fetchInternalApi } from "@/lib/server/internal-origin";
 import { resolveLogicalModel, resolveLogicalModelCandidates } from "@/lib/server/logical-model-router";
 import { assertCapabilityConstraints } from "@/lib/server/capability-constraints";
 import { reviewCreativeOutputs } from "@/lib/server/creative-review-service";
-import { requestStructuredText, type TextPlanningCandidate } from "@/lib/server/text-planning-runtime";
+import { requestStructuredText, type PlanningMessage, type TextPlanningCandidate } from "@/lib/server/text-planning-runtime";
 import { registerAgentTaskAssets } from "@/lib/server/agent-run-assets";
 import { buildAgentProjectHandoff } from "@/lib/server/agent-run-project-handoff";
 import { getAgentRun, updateAgentRunById, updateAgentRunTaskById, type AgentRun, type AgentRunChildTask, type AgentRunReference, type AgentRunTask } from "@/lib/server/agent-run-store";
-import { assetAccessUrl, creativeAssetContext, resolveTaskReferences } from "@/lib/server/agent-run-surface-policy";
+import { assetAccessUrl, resolveTaskReferences } from "@/lib/server/agent-run-surface-policy";
+import { buildAgentPromptSources, resolvePlanPromptSourcesByTask, taskPromptBody, type AgentPromptSource } from "./agent-prompt-sources";
+import { agentPlanToolV2 } from "./agent-plan-schema";
 import { selectedCanvasNodeIds } from "@/lib/server/agent-run-canvas-snapshot";
 import { agentChildTaskTerminal, agentTaskCopies, resolveAgentTaskCount, resolveAgentVideoSeconds, validateAgentTaskResult, type AgentPlan } from "@/lib/server/agent-run-validation";
 import { agentRunCompletionReply, agentRunFailureMessage, resultSummary } from "@/lib/server/agent-run-messages";
@@ -22,7 +24,7 @@ import { linkStoredGenerationTask } from "@/lib/server/generation-task-store";
 import { maintenanceWorkerContextHeaders } from "@/lib/server/maintenance-auth";
 import { videoFrameAssetIds, type VideoReferenceRole } from "@/lib/video-reference-contract";
 import type { AgentFunctionCallResult } from "./agent-function-call";
-import { agentSurfaceImageSize, canvasReferenceContext, canvasReferenceSupportsTask, canvasSnapshotNodes, isMediaReferenceType, resolveAgentTaskRatio, resolveCanvasTaskTargetNodeId, selectedCanvasReferenceNodes } from "./agent-run-task-input";
+import { agentSurfaceImageSize, canvasReferenceContext, canvasTargetEditContext, mediaPromptAssetContext, canvasReferenceSupportsTask, canvasSnapshotNodes, isMediaReferenceType, resolveAgentTaskRatio, resolveCanvasTaskTargetNodeId, selectedCanvasReferenceNodes } from "./agent-run-task-input";
 import { hasSystemAiCharge, readSystemAiBilling, systemAiBillingHeaders } from "./system-ai-billing";
 import { acceptsMediaReference, agentTaskExecutionAttempt, agentTaskHasResumableSubmission, mergeTaskReferences, taskImageUrls, taskReferences, textConstraintInstruction } from "./agent-run-execution-helpers";
 import { agentRunVideoQuoteDigest, quoteAgentVideoTasks } from "./agent-run-video-quotes";
@@ -46,113 +48,8 @@ export async function canContinue(id: string, executionId: string) {
     return Boolean(run && run.executionId === executionId && !["paused", "cancelled", "completed"].includes(run.status));
 }
 
-export const agentPlanTool = {
-    type: "function",
-    name: "create_agent_plan",
-    description: "创建创作计划",
-    parameters: {
-        type: "object",
-        properties: {
-            intent: { type: "string", enum: ["conversation", "generation"] },
-            objective: { type: "string" },
-            audience: { type: "string" },
-            reply: { type: "string" },
-            skillIds: { type: "array", items: { type: "string" } },
-            decisions: {
-                type: "array",
-                items: {
-                    type: "object",
-                    properties: { label: { type: "string" }, value: { type: "string" }, reason: { type: "string" } },
-                    required: ["label", "value", "reason"],
-                    additionalProperties: false,
-                },
-            },
-            foundation: {
-                type: "object",
-                properties: {
-                    complexity: { type: "string", enum: ["simple", "complex"] },
-                    brief: {
-                        type: "object",
-                        properties: {
-                            objective: { type: "string" },
-                            audience: { type: "string" },
-                            usage: { type: "string" },
-                            coreMessage: { type: "string" },
-                            constraints: { type: "array", items: { type: "string" } },
-                            referenceStrategy: { type: "string" },
-                        },
-                        required: ["objective"],
-                        additionalProperties: false,
-                    },
-                    direction: {
-                        type: "object",
-                        properties: {
-                            summary: { type: "string" },
-                            style: { type: "string" },
-                            composition: { type: "string" },
-                            colors: { type: "array", items: { type: "string" } },
-                            lighting: { type: "string" },
-                            keywords: { type: "array", items: { type: "string" } },
-                            avoid: { type: "array", items: { type: "string" } },
-                        },
-                        required: ["summary"],
-                        additionalProperties: false,
-                    },
-                },
-                required: ["complexity", "brief", "direction"],
-                additionalProperties: false,
-            },
-            brand: {
-                type: "object",
-                properties: { summary: { type: "string" }, colors: { type: "array", items: { type: "string" } }, visualKeywords: { type: "array", items: { type: "string" } } },
-                additionalProperties: false,
-            },
-            projectHandoff: {
-                type: "object",
-                properties: {
-                    surface: { type: "string", enum: ["canvas", "drama"] },
-                    title: { type: "string" },
-                    summary: { type: "string" },
-                    style: { type: "string" },
-                    ratio: { type: "string", enum: ["9:16", "16:9"] },
-                    assetIds: { type: "array", items: { type: "string" } },
-                },
-                required: ["surface", "title"],
-                additionalProperties: false,
-            },
-            deliverables: {
-                type: "array",
-                minItems: 0,
-                items: {
-                    type: "object",
-                    properties: {
-                        title: { type: "string" },
-                        id: { type: "string" },
-                        targetNodeId: { type: "string" },
-                        type: { type: "string", enum: ["text", "image", "video", "audio"] },
-                        model: { type: "string" },
-                        prompt: { type: "string" },
-                        count: { type: "integer", minimum: 1 },
-                        ratio: { type: "string" },
-                        quality: { type: "string" },
-                        seconds: { type: "number", minimum: 1 },
-                        voice: { type: "string" },
-                        format: { type: "string" },
-                        generateAudio: { type: "boolean" },
-                        watermark: { type: "boolean" },
-                        speed: { type: "number", exclusiveMinimum: 0 },
-                        dependencies: { type: "array", items: { type: "string" } },
-                        assetIds: { type: "array", items: { type: "string" } },
-                    },
-                    required: ["title", "type", "model", "prompt"],
-                    additionalProperties: false,
-                },
-            },
-        },
-        required: ["intent", "objective", "reply", "decisions", "foundation", "deliverables"],
-        additionalProperties: false,
-    },
-};
+/** create_agent_plan 工具：v2 schema（字段带描述、strict、sourcePromptId 原文引用、canvasActions 画布操作）。 */
+export const agentPlanTool = agentPlanToolV2;
 
 export function normalizeTasks(
     plan: AgentPlan,
@@ -164,12 +61,12 @@ export function normalizeTasks(
     referencedAssets: CreativeAsset[],
     requestedImageSize?: string,
     generationPreferences?: CreativeGenerationPreferences,
+    promptSources: AgentPromptSource[] = buildAgentPromptSources(requestPrompt),
 ): AgentRunTask[] {
+    // Skill 正文只进规划系统提示（agentPlannerSystemPrompt）；这里只取 Skill 的默认参数。媒体提示词不再拼 Skill 原文与「统一创作约束」块。
     const defaults = Object.assign({}, ...skills.map((skill) => skill.defaultConfig || {})) as Record<string, unknown>;
-    const skillInstructions = skills
-        .map((skill) => skill.instructions.trim())
-        .filter(Boolean)
-        .join("\n\n");
+    // 引用校验（缺失/不存在即拒绝）在规划阶段完成并驱动修复轮；这里只做回填，旧计划没有引用时退回 prompt 字段。
+    const resolvedSources = resolvePlanPromptSourcesByTask(plan, promptSources);
     const globalDefaults = settings.generationDefaults;
     const nodes = canvasSnapshotNodes(snapshot);
     const selectedNodeIds = new Set(selectedCanvasNodeIds(snapshot).filter((id) => nodes.has(id)));
@@ -182,7 +79,8 @@ export function normalizeTasks(
     const configuredImageSize = agentSurfaceImageSize(surface, snapshot);
     const configuredSizeExplicit = surface === "canvas" && Boolean(configuredImageSize);
     const tasks: AgentRunTask[] = plan.deliverables.map((item, index) => {
-        const optimizedPrompt = item.prompt.trim();
+        const source = resolvedSources[index];
+        const optimizedPrompt = taskPromptBody(item, source);
         const preferredSize = item.type === "image" ? generationPreferences?.image?.size : item.type === "video" ? generationPreferences?.video?.size : undefined;
         const preferredQuality = item.type === "image" ? generationPreferences?.image?.quality : item.type === "video" ? generationPreferences?.video?.quality : undefined;
         const smartQuality = isCreativeAutoValue(preferredQuality) || isCreativeAutoValue(item.quality);
@@ -213,8 +111,9 @@ export function normalizeTasks(
             }),
         ] satisfies AgentRunReference[];
         const primaryReference = references[0];
-        const referenceContext = selectedAssets.map((asset) => creativeAssetContext(asset, referenceAliases.get(asset.id))).join("\n");
+        const referenceContext = selectedAssets.map((asset) => mediaPromptAssetContext(asset, referenceAliases.get(asset.id))).filter(Boolean).join("\n");
         const selectedCanvasContext = canvasReferenceContext(canvasReferences);
+        const targetContext = target ? canvasTargetEditContext(target, optimizedPrompt) : "";
         return {
             id: item.id?.trim() || `task-${index}`,
             targetNodeId: target ? targetNodeId : undefined,
@@ -226,7 +125,13 @@ export function normalizeTasks(
             type: item.type,
             model: resolvePlannedModel(settings, item.type, item.model),
             optimizedPrompt,
-            prompt: `${withCreativeFoundation(optimizedPrompt, plan.foundation)}${skillInstructions ? `\n\n执行以下已选 Skill 约束：\n${skillInstructions}` : ""}${textConstraintInstruction(requestPrompt, item.type)}${target ? `\n\n基于画布已有节点进行局部修改：${target.summary}` : ""}${selectedCanvasContext ? `\n\n使用本轮画布引用：\n${selectedCanvasContext}` : ""}${referenceContext ? `\n\n使用已引用创作资产：${referenceContext}` : ""}`,
+            ...(source ? { sourcePromptId: source.sourcePromptId, sourcePrompt: source.sourcePrompt, promptStrategy: source.promptStrategy } : {}),
+            ...(item.type === "audio" && item.voiceStyle?.trim() ? { voiceStyle: item.voiceStyle.trim() } : {}),
+            // 配音只读脚本：TTS 输入只有台词原文，不追加任何上下文。
+            prompt:
+                item.type === "audio"
+                    ? optimizedPrompt
+                    : `${optimizedPrompt}${textConstraintInstruction(requestPrompt, item.type)}${targetContext ? `\n\n${targetContext}` : ""}${selectedCanvasContext ? `\n\n使用本轮画布引用：\n${selectedCanvasContext}` : ""}${referenceContext ? `\n\n使用已引用创作资产：${referenceContext}` : ""}`,
             count: resolveAgentTaskCount(
                 item.type,
                 item.type === "image" ? generationPreferences?.image?.count || item.count : item.type === "video" ? generationPreferences?.video?.count || item.count : item.count,
@@ -297,7 +202,7 @@ export function directAgentPlan(models: DirectAgentModelOption[], prompt: string
         foundation: {
             complexity: "simple",
             brief: { objective: prompt, ...(assetIds.length ? { referenceStrategy: "使用已引用素材作为生成参考" } : {}) },
-            direction: { summary: "严格执行用户当前描述和所选 Skill 约束" },
+            direction: { summary: "严格执行用户当前描述" },
         },
         deliverables: allocations.map(({ model, count }, index) => ({
             id: `direct-model-task-${index + 1}`,
@@ -305,6 +210,9 @@ export function directAgentPlan(models: DirectAgentModelOption[], prompt: string
             type: model.capability as "image" | "video" | "audio",
             model: model.id,
             prompt,
+            sourcePromptId: "current",
+            promptStrategy: "keep" as const,
+            ...(model.capability === "audio" ? { script: prompt } : {}),
             count,
             dependencies: [],
             assetIds,
@@ -419,23 +327,34 @@ export function agentPlanFallbackExample(models: ReturnType<typeof agentModelOpt
             },
         },
         brand: { summary: "克制、现代、可信", colors: ["深灰", "暖白"], visualKeywords: ["纪实", "高级", "清晰层次"] },
+        projectHandoff: null,
+        skillIds: [],
         deliverables: [
             {
                 id: "main-visual",
                 title: "发布会主视觉",
+                sourcePromptId: "current",
+                promptStrategy: "optimize",
+                targetNodeId: null,
                 type: sample?.capability || "image",
                 model: sample?.id || "",
-                prompt: "生成完整可执行的主视觉提示词",
+                prompt: "只描述本任务画面的生成提示词（主体、构图、风格、光线）",
+                script: null,
+                voiceStyle: null,
                 count: 1,
                 ratio: "16:9",
                 quality: "high",
-                seconds: 5,
-                voice: "alloy",
-                format: "mp3",
+                seconds: null,
+                voice: null,
+                format: null,
+                generateAudio: null,
+                watermark: null,
+                speed: null,
                 dependencies: [],
                 assetIds: [],
             },
         ],
+        canvasActions: [],
     });
 }
 
@@ -589,8 +508,8 @@ export async function requestFunctionCall(
     origin: string,
     cookie: string,
     candidate: TextPlanningCandidate,
-    input: Array<{ role: string; content: string }>,
-    tool: typeof agentPlanTool,
+    input: PlanningMessage[],
+    tool: { name: string; description: string; parameters: Record<string, unknown>; strict?: boolean },
     name: string,
     signal: AbortSignal,
     userId: string,
@@ -610,7 +529,7 @@ export async function requestFunctionCall(
         cookie,
         candidate,
         messages: input,
-        tool: { name: tool.name, description: tool.description, parameters: tool.parameters },
+        tool: { name: tool.name, description: tool.description, parameters: tool.parameters as Record<string, unknown>, ...(tool.strict ? { strict: true } : {}) },
         headers: requestHeaders,
         signal,
         allowNaturalLanguage,
@@ -733,7 +652,7 @@ export async function withDependencyContext(runId: string, task: AgentRunTask): 
         .map((item) => `【${item.title}】${resultSummary(item.result)}`)
         .filter((item) => item.length > 4)
         .join("\n");
-    const assetContext = dependencyAssets.map((asset) => creativeAssetContext(asset)).join("\n");
+    const assetContext = dependencyAssets.map((asset) => mediaPromptAssetContext(asset)).filter(Boolean).join("\n");
     const context = [taskContext, assetContext].filter(Boolean).join("\n");
     const primaryReference = references[0];
     return {
@@ -742,7 +661,8 @@ export async function withDependencyContext(runId: string, task: AgentRunTask): 
         referenceUrl: primaryReference?.url || task.referenceUrl,
         referenceType: primaryReference?.type || task.referenceType,
         references,
-        prompt: context ? `${task.prompt}\n\n请保持与以下已完成产物一致，并将依赖媒体作为真实生成参考：\n${context}` : task.prompt,
+        // 配音只读脚本：依赖上下文只作为参考媒体，不拼进 TTS 文本。
+        prompt: context && task.type !== "audio" ? `${task.prompt}\n\n请保持与以下已完成产物一致，并将依赖媒体作为真实生成参考：\n${context}` : task.prompt,
     };
 }
 
@@ -785,7 +705,7 @@ export async function dispatchTask(task: AgentRunTask, origin: string, cookie: s
                   ...(task.watermark !== undefined ? { videoWatermark: String(task.watermark) } : {}),
               }
             : {}),
-        ...(task.type === "audio" ? { ...(task.voice ? { voice: task.voice } : {}), ...(task.format ? { format: task.format } : {}), ...(task.speed ? { speed: String(task.speed) } : {}) } : {}),
+        ...(task.type === "audio" ? { ...(task.voice ? { voice: task.voice } : {}), ...(task.format ? { format: task.format } : {}), ...(task.speed ? { speed: String(task.speed) } : {}), ...(task.voiceStyle ? { instructions: task.voiceStyle } : {}) } : {}),
     };
     const path = task.type === "image" ? "/api/image-tasks" : task.type === "video" ? "/api/video-generation-tasks" : task.type === "audio" ? "/api/audio-tasks" : "/api/text-tasks";
     const references = taskReferences(task);

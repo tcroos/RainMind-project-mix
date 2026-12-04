@@ -21,7 +21,10 @@ describe("selectAgentSkills", () => {
             agentSkills: DEFAULT_SETTINGS.agentSkills.map((skill) => (skill.id === "character-design" ? { ...skill, enabled: false } : skill)),
         };
         expect(selectAgentSkills(settings, "chat", ["character-design"])).toEqual([]);
-        expect(selectAgentSkills(DEFAULT_SETTINGS, "canvas", ["image-motion"])).toEqual([]);
+        const videoOnly = { ...DEFAULT_SETTINGS, agentSkills: [...DEFAULT_SETTINGS.agentSkills, { ...DEFAULT_SETTINGS.agentSkills[0], id: "video-only", workspaces: ["video"] }] };
+        expect(selectAgentSkills(videoOnly as never, "canvas", ["video-only"])).toEqual([]);
+        // 图片动效 / 短剧策划已对画布开放（首页「Agent 画布」选它们不再被静默丢弃）。
+        expect(selectAgentSkills(DEFAULT_SETTINGS, "canvas", ["image-motion", "drama-planning"]).map((skill) => skill.id)).toEqual(["image-motion", "drama-planning"]);
     });
 
     it("keeps drama skills inside drama projects", () => {
@@ -48,7 +51,7 @@ describe("agentPlannerInput", () => {
         expect(prompt).not.toContain("VOZEB PRO");
     });
 
-    it("keeps selected Canvas nodes, one-hop relations and exact size while dropping unrelated nodes", () => {
+    it("keeps selected Canvas nodes, one-hop relations and exact size in full, unrelated nodes as outline only", () => {
         const snapshot = {
             projectId: "canvas-one",
             title: "商品画布",
@@ -67,8 +70,10 @@ describe("agentPlannerInput", () => {
         const compact = compactCanvasSnapshot(snapshot);
 
         expect(compact).toMatchObject({ projectId: "canvas-one", imageSize: "1:1", selectedNodeIds: ["selected"] });
-        expect(compact.nodes.map((node) => node.id)).toEqual(["config", "selected", "related"]);
+        expect(compact.nodes.map((node) => node.id)).toEqual(["config", "selected", "related", "unrelated"]);
         expect(compact.nodes[0]).toMatchObject({ metadata: { size: "400x600" } });
+        expect(compact.nodes[3]).toMatchObject({ id: "unrelated", outline: true });
+        expect(compact.nodes[3]?.metadata.content).toBeUndefined();
         expect(compact).not.toHaveProperty("viewport");
     });
 
@@ -230,7 +235,7 @@ describe("agentPlannerInput", () => {
             [],
             [{ id: "text", name: "文本", capability: "text" }],
             DEFAULT_SETTINGS,
-        ) as { canvasSnapshot: { selectedNodeIds: string[]; nodes: Array<{ metadata: { content: string } }> } };
+        ) as { canvasSnapshot: { selectedNodeRefs: string[]; nodes: Array<{ ref: string; content: string }> } };
         const projectSnapshot = Object.fromEntries(Array.from({ length: 35 }, (_, index) => [`field-${index}`, { nested: [{ content: `完整内容-${index}-${"长文本".repeat(400)}` }] }]));
         const dramaInput = agentPlannerInput(
             { surface: "drama", projectId: "drama-one", prompt: "继续项目", snapshot: projectSnapshot } as never,
@@ -242,9 +247,10 @@ describe("agentPlannerInput", () => {
             DEFAULT_SETTINGS,
         ) as { projectSnapshot: typeof projectSnapshot };
 
-        expect(canvasInput.canvasSnapshot.selectedNodeIds).toEqual(selectedNodeIds);
+        // 规划只看短 ID（n1…n25），选中节点全部保留且内容不截断。
+        expect(canvasInput.canvasSnapshot.selectedNodeRefs).toEqual(selectedNodeIds.map((_, index) => `n${index + 1}`));
         expect(canvasInput.canvasSnapshot.nodes).toHaveLength(selectedNodeIds.length);
-        expect(canvasInput.canvasSnapshot.nodes[0].metadata.content).toBe("正文".repeat(400));
+        expect(canvasInput.canvasSnapshot.nodes.find((node) => node.ref === "n1")?.content).toBe("正文".repeat(400));
         expect(dramaInput.projectSnapshot).toEqual(projectSnapshot);
     });
 

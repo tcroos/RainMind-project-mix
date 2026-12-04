@@ -80,7 +80,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
                 }
                 if (run.status === "awaiting_confirmation") {
                     setPaused(false);
-                    reportStage({ key: "plan", text: "视频任务报价已准备好，请确认后开始生成" });
+                    reportStage({ key: "plan", text: run.deleteConfirmation ? "要删除画布节点，请确认后再执行" : "视频任务报价已准备好，请确认后开始生成" });
                     return;
                 }
                 setPaused(run.status === "paused");
@@ -162,7 +162,11 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
             if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
         });
-        listen("run.review.retry", () => reportStage({ key: "reviewing", text: "发现可优化内容，正在重新生成" }));
+        // 与服务端复盘事件对齐：needs_revision 只给出建议，不会自动重新生成。
+        listen("run.review.needs_revision", () => reportStage({ key: "finalizing", text: "检查发现可以改进的地方，正在整理结果和建议" }));
+        listen("run.delete_confirmation_required", () => {
+            void reconcileRun();
+        });
         listen("run.review.passed", () => reportStage({ key: "finalizing", text: "检查完成，正在整理结果" }));
         listen("run.review.unavailable", () => reportStage({ key: "finalizing", text: "正在整理已完成结果" }));
         listen("run.completed", (event) => {

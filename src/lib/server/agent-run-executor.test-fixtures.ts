@@ -47,7 +47,7 @@ export function canvasPlan(model: string) {
             { label: "模型", value: "创意图像模型", reason: "更适合复杂场景和人物关系" },
             { label: "画幅", value: "16:9", reason: "容纳舞台与观众环境" },
         ],
-        deliverables: [{ id: "main", title: "主视觉", type: "image", model, prompt: "生成发布会横版主视觉", count: 1, ratio: "16:9", quality: "high", dependencies: [] }],
+        deliverables: [{ id: "main", title: "主视觉", sourcePromptId: "current", promptStrategy: "optimize", type: "image", model, prompt: "生成发布会横版主视觉", count: 1, ratio: "16:9", quality: "high", dependencies: [] }],
     };
 }
 

@@ -44,6 +44,12 @@ export type AgentRunTask = {
     type: "text" | "image" | "video" | "audio";
     model?: string;
     optimizedPrompt?: string;
+    /** 规划引用的用户原话键（current / history-N），服务端回填原文到 sourcePrompt。 */
+    sourcePromptId?: string;
+    sourcePrompt?: string;
+    promptStrategy?: "keep" | "optimize";
+    /** 配音声音风格说明（不朗读）。 */
+    voiceStyle?: string;
     prompt: string;
     count: number;
     ratio?: string;
@@ -95,6 +101,8 @@ export type AgentRun = {
      * `canvas.ops` event when the quote is confirmed, so the canvas gets its output placeholders before results land.
      */
     pendingCanvasPlan?: { ops: Array<Record<string, unknown>>; reply?: string };
+    /** 规划里含删除节点：服务端强制二次确认，确认前所有画布操作暂存在 pendingCanvasPlan。 */
+    deleteConfirmation?: { digest: string; nodes: Array<{ id: string; ref?: string; title: string; type: string }>; message: string };
     assetIds: string[];
     status: AgentRunStatus;
     executionId?: string;
@@ -296,6 +304,7 @@ export async function updateAgentRunById(
             | "videoQuoteDigest"
             | "timings"
             | "pendingCanvasPlan"
+            | "deleteConfirmation"
         >
     >,
     event?: { type: string; data?: unknown },

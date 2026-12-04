@@ -61,6 +61,16 @@ describe("POST /api/agent/runs", () => {
         expect(mocks.createAgentRun).not.toHaveBeenCalled();
     });
 
+    it("rejects a Skill the entry cannot run with a Chinese reason instead of silently dropping it", async () => {
+        mocks.getAuthSettings.mockResolvedValue({ generationConcurrency: { agent: 2 }, agentSkills: [{ id: "canvas-only", name: "画布专用", enabled: true, workspaces: ["canvas"], instructions: "x" }, { id: "off", name: "已停用", enabled: false, workspaces: ["image"], instructions: "x" }] });
+        const response = await POST(request({ ...validInput(), skillIds: ["canvas-only"] }));
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ data: { unavailableSkillIds: ["canvas-only"] }, msg: "所选 Skill 「画布专用」 暂不支持在当前入口中使用，请换一个 Skill 或去对应入口使用" });
+        const disabled = await POST(request({ ...validInput(), skillIds: ["off"] }));
+        expect(await disabled.json()).toMatchObject({ msg: "所选 Skill 「已停用」 已被停用，请重新选择" });
+        expect(mocks.createAgentRun).not.toHaveBeenCalled();
+    });
+
     it("creates a pre-scheduled run and queues recovery without a second task update", async () => {
         const run = { id: "new-run", userId: "user", clientRequestId: "request-one" };
         mocks.createAgentRun.mockResolvedValue({ run, conversation: { id: "conversation" }, created: true });

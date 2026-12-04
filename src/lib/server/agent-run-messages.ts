@@ -11,6 +11,8 @@ export function agentTaskCompletionMessage(task: AgentRunTask, surface: AgentRun
 export function agentRunCompletionReply(run: AgentRun) {
     const completed = run.tasks.filter((task) => task.status === "completed");
     if (!completed.length && run.projectHandoff) return "项目资料已整理完成。";
+    // 只有画布结构操作（新建/移动/编组/删除…）、没有生成任务时，不说「已完成 0 个创作任务」。
+    if (!run.tasks.length && run.surface === "canvas") return "画布操作已完成。";
     if (wantsTextOnly(run.prompt) && completed.length === 1 && completed[0].type === "text") {
         return enforceRequestedLength(conciseTextResult(resultSummary(completed[0].result)), run.prompt) || `「${completed[0].title}」已完成。`;
     }

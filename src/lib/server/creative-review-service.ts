@@ -109,7 +109,8 @@ async function reviewImages(tasks: CreativeReviewTaskInput[], origin: string, co
     return images.filter((item): item is { taskId: string; url: string } => Boolean(item.url));
 }
 
-async function normalizeReviewImage(value: string, origin: string, cookie: string) {
+/** 把站内图片地址转成 data: 地址（上游访问不到站内路径）；复盘与「规划看图」共用。 */
+export async function normalizeReviewImage(value: string, origin: string, cookie: string) {
     const url = value.trim();
     if (/^data:image\//i.test(url)) return url.length <= 12_000_000 ? url : "";
     if (/^https:\/\//i.test(url)) return url;

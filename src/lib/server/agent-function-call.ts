@@ -2,6 +2,7 @@ import { normalizeCreativeFoundation, normalizeCreativeReview, type CreativeRevi
 import type { CreativeGenerationMode } from "@/lib/creative-runtime-contract";
 import type { TextPlanningProtocol } from "./text-planning-runtime";
 import { validateAgentPlan, validateAgentPlanGenerationMode, type AgentPlan } from "./agent-run-validation";
+import { stripNullFields } from "./agent-plan-schema";
 
 export type AgentFunctionCallResult = { arguments: string; protocol?: TextPlanningProtocol; elapsedMs?: number; pointsCost?: number; pointsRemaining?: number; pointsRecordId?: string; transport?: "stream" | "complete"; fallbackReason?: string };
 
@@ -78,7 +79,8 @@ function parsePlanArguments(value: string, conversationFallback?: { objective: s
     try {
         const parsed = JSON.parse(value) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("模型返回的创作计划无效");
-        return parsed as Record<string, unknown>;
+        // v2 strict schema 用 null 表示「未填写」；归一成缺省字段，下游保持可选语义（count:null 不能被当成 0）。
+        return stripNullFields(parsed as Record<string, unknown>);
     } catch (error) {
         const reply = value.trim();
         if (conversationFallback && reply && !reply.startsWith("{") && !reply.startsWith("[")) return { intent: "conversation", objective: conversationFallback.objective, reply };

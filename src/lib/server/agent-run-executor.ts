@@ -3,20 +3,26 @@ import { nanoid } from "nanoid";
 import { resolveLogicalModelCandidates } from "@/lib/server/logical-model-router";
 import { systemAiIdempotencyKey } from "@/lib/server/system-ai-billing";
 import { getAgentRun, updateAgentRunById, type AgentRun } from "@/lib/server/agent-run-store";
-import { agentPlannerSystemPrompt, agentPlanReply, buildAgentPlannerInput, conversationFallbackReply, plannerAgentSkills, prioritizeAgentPlannerModels, selectAgentSkills, taskPlanSummary } from "@/lib/server/agent-run-surface-policy";
+import { agentPlannerSystemPrompt, agentPlanReply, assetAccessUrl, buildAgentPlannerInput, conversationFallbackReply, plannerAgentSkills, prioritizeAgentPlannerModels, selectAgentSkills, taskPlanSummary } from "@/lib/server/agent-run-surface-policy";
 import { getCreativeAssetsByIds, getCreativeConversationContext, listRecentCreativeMediaAssets } from "@/lib/server/creative-runtime-store";
 import { toSafeGenerationErrorMessage } from "@/lib/server/generation-errors";
 import { AgentPlanInvalidError, parseAgentPlanCall, type AgentFunctionCallResult } from "./agent-function-call";
+import { agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
+import { AgentPlanValidationError } from "./agent-plan-schema";
+import { buildAgentPromptSources } from "./agent-prompt-sources";
+import { deleteConfirmationText, type AgentCanvasActionPlan } from "./agent-canvas-tools";
+import type { AgentPlan } from "./agent-run-validation";
+import { normalizeReviewImage } from "./creative-review-service";
+import type { CreativeAsset } from "@/lib/creative-runtime-contract";
 import { agentModelOptions, agentPlanFallbackExample, agentPlanTool, canContinue, directAgentPlan, directGenerationPreferences, executeTasks, normalizeTasks, planToOps, refundFunctionCall, requestFunctionCall } from "./agent-run-execution";
 import { isExplicitProjectHandoffRequest, normalizeAgentProjectHandoff } from "./agent-run-project-handoff";
-import { normalizeCanvasPlanForSelection } from "./agent-run-task-input";
+import { normalizeCanvasPlanForSelection, selectedCanvasReferenceNodes } from "./agent-run-task-input";
 import { GenerationSubmissionUncertainError } from "@/lib/server/generation-submission-error";
 import { rankTextPlanningCandidates } from "@/lib/server/text-planning-runtime";
 import { filterAgentPlannerModels } from "@/lib/server/agent-run-planning-profile";
 import { buildAgentRunPlannerAudit } from "@/lib/server/agent-run-audit";
 import { agentRequestDigest, buildAgentRequest, serializeAgentRequest } from "@/lib/server/agent-prompt-json";
 import { orderCreativeAssetsByIds } from "@/lib/creative-asset-references";
-import { withDirectAgentExecutionContext } from "./agent-run-direct-context";
 import { quoteAgentVideoTasks } from "./agent-run-video-quotes";
 import { scheduleGenerationTask } from "@/lib/server/generation-task-scheduler";
 import { ModelUnavailableError } from "@/lib/model-availability";
@@ -75,12 +81,9 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             const selectedModels = claimed.requestedModelIds.map((id) => directModelOptions.find((item) => item.id === id && item.capability !== "text")).filter((item): item is ReturnType<typeof agentModelOptions>[number] => Boolean(item));
             if (selectedModels.length !== claimed.requestedModelIds.length) throw new Error("部分所选模型当前不可用，请重新选择");
             const plan = directAgentPlan(selectedModels, claimed.prompt, claimed.referencedAssetIds, claimed.generationPreferences);
-            const tasks = withDirectAgentExecutionContext(
-                normalizeTasks(plan, skills, settings, claimed.snapshot, claimed.prompt, claimed.surface, explicitAssets, claimed.requestedImageSize, directGenerationPreferences(claimed.generationPreferences)),
-                claimed.surface,
-                claimed.snapshot,
-                conversationContext,
-            );
+            // 直选模型 = 用户绕过规划、指定模型直接生成：生成模型只收到用户原话（+ 明确引用素材），
+            // 不再把会话摘要 / 画布快照 / 短剧快照的内部 JSON 拼进提示词（会污染画面、挤占视频模型提示词长度、与原话 keep 语义冲突）。
+            const tasks = normalizeTasks(plan, skills, settings, claimed.snapshot, claimed.prompt, claimed.surface, explicitAssets, claimed.requestedImageSize, directGenerationPreferences(claimed.generationPreferences));
             const quotePlan = await quoteAgentVideoTasks({ run: claimed, tasks, origin, cookie, settings, deferDependencyTasks: true });
             if (!(await canContinue(run.id, executionId))) {
                 await refundAcceptedPlan();
@@ -116,18 +119,27 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         if (!model || !candidates.length) throw new ModelUnavailableError("text", "后台尚未配置可用的默认文本模型（defaultModels.textModel 为空或没有可用渠道）");
         const fallbackExample = agentPlanFallbackExample(availableModels);
         const plannerContext = buildAgentPlannerInput(claimed, conversationContext, referencedAssets, referenceSource, skillOptions, availableModels, settings);
+        // 规划看图：本轮选中的画布图片 / 明确附件图片按顺序随消息发给规划模型（最多 4 张），visualInputs 写清顺序对应关系。
+        // 看图只是增强：取图任何异常都退回纯文本规划，不能让整轮失败（第三轮回归：取图异常曾直接 run.failed）。
+        const planningImages = await plannerVisualInputs(claimed, referencedAssets, referenceSource, origin, cookie).catch((error: unknown) => {
+            console.warn("Agent planner visual inputs unavailable, planning text-only", error instanceof Error ? error.message : error);
+            return [] as Awaited<ReturnType<typeof plannerVisualInputs>>;
+        });
+        if (planningImages.length) plannerContext.input.visualInputs = planningImages.map(({ label, title }, index) => ({ index: index + 1, label, title }));
         if (!(await updateAgentRunById(run.id, { plannerContext: plannerContext.summary }, { type: "skills.selected", data: { skills: skills.map((skill) => ({ id: skill.id, name: skill.name })) } }, ["running"], executionId))) return;
         const plannerRequest = buildAgentRequest(claimed, plannerContext.input);
         const planningInput = [
             {
                 role: "system",
-                content: agentPlannerSystemPrompt(claimed.surface, fallbackExample, settings.site.title),
+                content: agentPlannerSystemPrompt(claimed.surface, fallbackExample, settings.site.title, skills),
             },
             {
                 role: "user",
                 content: serializeAgentRequest(plannerRequest),
+                ...(planningImages.length ? { images: planningImages.map((image) => image.url) } : {}),
             },
         ];
+        const textOnlyPlanningInput = planningInput.map(({ images: _images, ...message }: { role: string; content: string; images?: string[] }) => message);
         if (
             !(await updateAgentRunById(
                 run.id,
@@ -144,28 +156,40 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             ))
         )
             return;
+        const promptSources = buildAgentPromptSources(claimed.prompt, conversationContext);
+        const semanticContext = { sources: promptSources, surface: claimed.surface, snapshot: claimed.snapshot, runId: run.id };
         let plan: Awaited<ReturnType<typeof parseAgentPlanCall>> | undefined;
+        let canvasPlan: AgentCanvasActionPlan = { ops: [], readSummaries: [], imageTools: [] };
         let latestPlanningError: unknown;
         for (const candidate of rankTextPlanningCandidates(candidates.map((candidate) => ({ ...candidate, channelId: candidate.channel.id })))) {
             try {
-                const planCall = await requestFunctionCall(
+                const requestPlan = (input: typeof planningInput, keyScope: string) => requestFunctionCall(
                     origin,
                     cookie,
                     candidate,
-                    planningInput,
+                    input,
                     agentPlanTool,
                     "create_agent_plan",
                     controller.signal,
                     run.userId,
                     model,
                     false,
-                    systemAiIdempotencyKey("agent-plan", run.userId, run.id, candidate.channel.id, candidate.upstreamModel),
+                    systemAiIdempotencyKey(keyScope, run.userId, run.id, candidate.channel.id, candidate.upstreamModel),
                     true,
                     () =>
                         updateAgentRunById(run.id, { timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), plannerFirstByteAt: Date.now() } }, { type: "run.planning.model_connected" }, ["running"], executionId).then(
                             () => undefined,
                         ),
                 );
+                let planCall: Awaited<ReturnType<typeof requestPlan>>;
+                try {
+                    planCall = await requestPlan(planningInput, "agent-plan");
+                } catch (error) {
+                    // 渠道不支持图片输入时退回纯文本规划，不因为「看图」让整轮失败。
+                    if (!planningImages.length || controller.signal.aborted || error instanceof GenerationSubmissionUncertainError) throw error;
+                    console.warn("Agent planner rejected image input, retrying text-only", error instanceof Error ? error.message : error);
+                    planCall = await requestPlan(textOnlyPlanningInput, "agent-plan-text-only");
+                }
                 await updateAgentRunById(
                     run.id,
                     {
@@ -176,11 +200,46 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     ["running"],
                     executionId,
                 );
-                plan = await parseAgentPlanCall(planCall, () => refundFunctionCall(claimed.userId, model, planCall), undefined, {
+                const parseOptions = {
                     allowProjectHandoff: claimed.surface === "chat" && isExplicitProjectHandoffRequest(claimed.prompt),
                     requiredGenerationMode: claimed.generationPreferences?.mode,
-                });
-                if (plan) acceptedPlan = { userId: claimed.userId, model, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, call: planCall };
+                };
+                let acceptedCall = planCall;
+                let parsed = await parseAgentPlanCall(planCall, () => refundFunctionCall(claimed.userId, model, planCall), undefined, parseOptions);
+                let checked = checkAgentPlanV2(parsed, planCall.arguments, semanticContext);
+                if (checked.issues.length) {
+                    // 修复一轮：把具体错误（路径 + 原因）回给模型。第一次调用的规划费用先退回；修复调用另取计费幂等键。
+                    await refundFunctionCall(claimed.userId, model, planCall).catch((refundError: unknown) => console.error("Agent plan repair refund failed", refundError instanceof Error ? refundError.message : refundError));
+                    await updateAgentRunById(run.id, {}, { type: "run.planning.repairing", data: { issues: checked.issues } }, ["running"], executionId);
+                    const repairCall = await requestFunctionCall(
+                        origin,
+                        cookie,
+                        candidate,
+                        [...textOnlyPlanningInput, ...agentPlanRepairMessages(planCall.arguments, checked.issues)],
+                        agentPlanTool,
+                        "create_agent_plan",
+                        controller.signal,
+                        run.userId,
+                        model,
+                        false,
+                        systemAiIdempotencyKey("agent-plan-repair", run.userId, run.id, candidate.channel.id, candidate.upstreamModel),
+                    );
+                    parsed = await parseAgentPlanCall(repairCall, () => refundFunctionCall(claimed.userId, model, repairCall), undefined, parseOptions);
+                    checked = checkAgentPlanV2(parsed, repairCall.arguments, semanticContext);
+                    if (checked.issues.length) {
+                        let refunded = true;
+                        try {
+                            await refundFunctionCall(claimed.userId, model, repairCall);
+                        } catch {
+                            refunded = false;
+                        }
+                        throw new AgentPlanInvalidError(new AgentPlanValidationError(checked.issues), refunded);
+                    }
+                    acceptedCall = repairCall;
+                }
+                plan = checked.plan;
+                canvasPlan = checked.canvasPlan;
+                acceptedPlan = { userId: claimed.userId, model, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, call: acceptedCall };
                 break;
             } catch (error) {
                 if (controller.signal.aborted) throw error;
@@ -228,19 +287,40 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             planningPersisted = true;
             return;
         }
-        const tasks = normalizeTasks(plan, skills, settings, claimed.snapshot, claimed.prompt, claimed.surface, referencedAssets, claimed.requestedImageSize, claimed.generationPreferences);
+        const tasks = normalizeTasks(plan, skills, settings, claimed.snapshot, claimed.prompt, claimed.surface, referencedAssets, claimed.requestedImageSize, claimed.generationPreferences, promptSources);
         const quotePlan = await quoteAgentVideoTasks({ run: claimed, tasks, origin, cookie, settings, deferDependencyTasks: true });
         if (!(await canContinue(run.id, executionId))) {
             await refundAcceptedPlan();
             return;
         }
         const projectHandoff = normalizeAgentProjectHandoff(plan, claimed.surface, referencedAssets, claimed.prompt);
-        const reply = agentPlanReply({ ...plan, projectHandoff }, quotePlan.tasks, claimed.surface);
-        const event = claimed.surface === "canvas" ? { type: "canvas.ops", data: { ops: planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot), reply } } : { type: "run.planned", data: { reply, tasks: quotePlan.tasks.map(taskPlanSummary), projectHandoff } };
+        const reply = canvasActionReply(agentPlanReply({ ...plan, projectHandoff }, quotePlan.tasks, claimed.surface), plan, canvasPlan);
+        const event =
+            claimed.surface === "canvas"
+                ? { type: "canvas.ops", data: { ops: [...(quotePlan.tasks.length ? planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot) : []), ...canvasPlan.ops], reply } }
+                : { type: "run.planned", data: { reply, tasks: quotePlan.tasks.map(taskPlanSummary), projectHandoff } };
+        // 删除节点必须二次确认：确认前所有画布操作（含生成占位）都暂存，run 停在 awaiting_confirmation。
+        const deleteConfirmation = canvasPlan.deleteConfirmation ? { ...canvasPlan.deleteConfirmation, message: deleteConfirmationText(canvasPlan.deleteConfirmation) } : undefined;
+        const awaitingConfirmation = Boolean(quotePlan.videoQuoteDigest || deleteConfirmation);
         const planned = await updateAgentRunById(
             run.id,
-            { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, pendingCanvasPlan: pendingCanvasPlan(quotePlan.videoQuoteDigest, event), foundation: plan.foundation, projectHandoff, reviewed: tasks.length ? claimed.reviewed : true, plannerAudit, timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
-            quotePlan.videoQuoteDigest ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest } } : event,
+            {
+                status: awaitingConfirmation ? "awaiting_confirmation" : "running",
+                tasks: quotePlan.tasks,
+                videoQuoteDigest: quotePlan.videoQuoteDigest,
+                deleteConfirmation,
+                pendingCanvasPlan: pendingCanvasPlan(awaitingConfirmation ? quotePlan.videoQuoteDigest || deleteConfirmation?.digest : undefined, event),
+                foundation: plan.foundation,
+                projectHandoff,
+                reviewed: tasks.length ? claimed.reviewed : true,
+                plannerAudit,
+                timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() },
+            },
+            deleteConfirmation
+                ? { type: "run.delete_confirmation_required", data: { deleteDigest: deleteConfirmation.digest, nodes: deleteConfirmation.nodes.map(({ title, type, ref }) => ({ title, type, ref })), message: deleteConfirmation.message, quoteDigest: quotePlan.videoQuoteDigest, reply } }
+                : quotePlan.videoQuoteDigest
+                  ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest } }
+                  : event,
             ["running"],
             executionId,
         );
@@ -249,7 +329,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             return;
         }
         planningPersisted = true;
-        if (quotePlan.videoQuoteDigest) {
+        if (awaitingConfirmation) {
             const awaiting = await updateAgentRunById(run.id, { executionId: undefined }, undefined, ["awaiting_confirmation"], executionId);
             if (!awaiting) return;
             await scheduleGenerationTask("agent", run.id, { executionPhase: "completed", nextPollAt: undefined, lastUpstreamStatus: "awaiting_confirmation" });
@@ -296,4 +376,22 @@ function pendingCanvasPlan(videoQuoteDigest: string | undefined, event: { type: 
     if (!videoQuoteDigest || event.type !== "canvas.ops") return undefined;
     const data = event.data as { ops?: Array<Record<string, unknown>>; reply?: string };
     return data.ops?.length ? { ops: data.ops, ...(data.reply ? { reply: data.reply } : {}) } : undefined;
+}
+
+/** 画布结构操作的回复补充：read_nodes 的读取结果、将执行的操作摘要。 */
+function canvasActionReply(base: string, plan: AgentPlan, canvasPlan: AgentCanvasActionPlan) {
+    if (!plan.canvasActions?.length) return base;
+    const lead = plan.deliverables.length ? base : plan.reply?.trim() || "已按你的要求整理画布。";
+    return [lead, ...canvasPlan.readSummaries].filter(Boolean).join("\n");
+}
+
+const MAX_PLANNING_IMAGES = 4;
+
+async function plannerVisualInputs(run: AgentRun, referencedAssets: CreativeAsset[], referenceSource: string, origin: string, cookie: string) {
+    const candidates = [
+        ...(run.surface === "canvas" ? selectedCanvasReferenceNodes(run.snapshot).filter((node) => node.type === "image").map((node) => ({ label: `@${node.alias}`, title: node.title, url: node.url })) : []),
+        ...(referenceSource === "current-turn-explicit" ? referencedAssets.filter((asset) => asset.type === "image").flatMap((asset) => (assetAccessUrl(asset) ? [{ label: asset.title, title: asset.title, url: assetAccessUrl(asset)! }] : [])) : []),
+    ].slice(0, MAX_PLANNING_IMAGES);
+    const images = await Promise.all(candidates.map(async (candidate) => ({ ...candidate, url: await Promise.resolve().then(() => normalizeReviewImage(candidate.url, origin, cookie)).catch(() => "") })));
+    return images.filter((image) => image.url);
 }

@@ -24,6 +24,7 @@ import { AgentChatComposer, AgentChatMessage, AgentPanelTabs, AgentWorkingMessag
 import { CANVAS_AGENT_PANEL_MOTION_MS } from "./canvas-agent-panel-motion";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantMessage, type CanvasAssistantReference, type CanvasAssistantSession, type CanvasNodeData } from "../types";
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
+import { createCanvasResourceReferenceIndex } from "../utils/canvas-resource-references";
 
 const PANEL_MOTION_SECONDS = CANVAS_AGENT_PANEL_MOTION_MS / 1000;
 export function AgentTextModelPicker({ config, value, onChange }: { config: AiConfig; value: string; onChange: (model: string) => void }) {
@@ -279,22 +280,51 @@ export function compactSnapshot(snapshot: CanvasAgentSnapshot) {
             selected.add(connection.toNodeId);
         });
     }
+    /* 短 ID 与角标别名在裁剪前按完整画布编号：同一节点无论这轮选没选中，编号都不变，和画布角标、@图片N 一致 */
+    const refs = canvasAgentNodeRefs(snapshot.nodes);
+    const labels = new Map(createCanvasResourceReferenceIndex(snapshot.nodes, snapshot.connections).all().map((reference) => [reference.nodeId, reference.label]));
     return {
         title: snapshot.title,
         imageSize: snapshot.imageSize,
         selectedNodeIds: snapshot.selectedNodeIds,
-        nodes: snapshot.nodes
-            .filter((node) => !selected.size || selected.has(node.id) || node.type === CanvasNodeType.Config)
-            .map((node) => ({
-                id: node.id,
-                type: node.type,
-                title: node.title,
-                width: node.width,
-                height: node.height,
-                metadata: compactMetadata(node.type, node.metadata || {}),
-            })),
+        nodes: snapshot.nodes.flatMap((node) => {
+            const focused = !selected.size || selected.has(node.id) || node.type === CanvasNodeType.Config;
+            /* 有选区时，选区外的用户可见节点只发轮廓（短 ID / 角标 / 类型 / 标题 / 位置 / 分组 / 媒体地址，不带文本内容）：
+               用户点名「第二张图」做画布操作时短 ID 能解析；内部任务节点照旧不发（impl3 端到端发现选区裁剪导致 n2 不在画布上） */
+            if (!focused && INTERNAL_AGENT_NODE_TYPES.has(node.type)) return [];
+            const metadata = compactMetadata(node.type, node.metadata || {});
+            return [
+                {
+                    id: node.id,
+                    ...(refs.has(node.id) ? { ref: refs.get(node.id) } : {}),
+                    ...(labels.has(node.id) ? { label: labels.get(node.id) } : {}),
+                    type: node.type,
+                    title: node.title,
+                    x: Math.round(node.position.x),
+                    y: Math.round(node.position.y),
+                    width: node.width,
+                    height: node.height,
+                    ...(node.metadata?.groupId ? { groupId: node.metadata.groupId } : {}),
+                    metadata: focused ? metadata : { url: metadata.url },
+                },
+            ];
+        }),
         connections,
     };
+}
+
+const INTERNAL_AGENT_NODE_TYPES = new Set<string>([CanvasNodeType.Task, CanvasNodeType.Brief, CanvasNodeType.BrandKit]);
+
+/** 画布节点短 ID（n1、n2…）：按画布节点顺序给用户可见节点编号，与服务端 agent-run-canvas-snapshot 的兜底编号规则一致。 */
+export function canvasAgentNodeRefs(nodes: readonly CanvasNodeData[]) {
+    const refs = new Map<string, string>();
+    let index = 0;
+    for (const node of nodes) {
+        if (INTERNAL_AGENT_NODE_TYPES.has(node.type)) continue;
+        index += 1;
+        refs.set(node.id, `n${index}`);
+    }
+    return refs;
 }
 
 export function canvasRunSelectedNodeIds(snapshot: CanvasAgentSnapshot, submittedReferenceIds: Set<string>) {

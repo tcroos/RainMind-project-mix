@@ -190,14 +190,34 @@ describe("Canvas Agent current-turn references", () => {
         });
 
         expect(snapshot.nodes).toEqual([
-            { id: "text", type: CanvasNodeType.Text, title: "文案", width: 320, height: 180, metadata: { content: "完整文本内容", size: undefined, naturalWidth: undefined, naturalHeight: undefined, url: undefined } },
-            { id: "config", type: CanvasNodeType.Config, title: "生成配置", width: 340, height: 220, metadata: { content: "生成电影感海报", size: "1824x1024", naturalWidth: undefined, naturalHeight: undefined, url: undefined } },
+            // 短 ID / 角标别名 / 坐标随快照发给服务端（规划模型只看短 ID，按坐标摆放新节点）
+            { id: "text", ref: "n1", label: "文本1", type: CanvasNodeType.Text, title: "文案", x: 120, y: 240, width: 320, height: 180, metadata: { content: "完整文本内容", size: undefined, naturalWidth: undefined, naturalHeight: undefined, url: undefined } },
+            { id: "config", ref: "n2", type: CanvasNodeType.Config, title: "生成配置", x: 480, y: 240, width: 340, height: 220, metadata: { content: "生成电影感海报", size: "1824x1024", naturalWidth: undefined, naturalHeight: undefined, url: undefined } },
         ]);
         expect(snapshot).not.toHaveProperty("viewport");
         expect(snapshot.nodes[0]).not.toHaveProperty("position");
         expect(snapshot.nodes[0].metadata).not.toHaveProperty("status");
         expect(snapshot.nodes[0].metadata).not.toHaveProperty("model");
         expect(snapshot.nodes[1].metadata).not.toHaveProperty("generationMode");
+    });
+
+    it("numbers short IDs and badge labels on the whole canvas and sends unselected nodes as outlines", () => {
+        const image = (id: string, x: number) => ({ id, type: CanvasNodeType.Image, title: id, position: { x, y: 0 }, width: 300, height: 300, metadata: { content: `/api/reference-assets/${id}.webp` } });
+        const snapshot = compactSnapshot({
+            projectId: "canvas-one",
+            title: "画布",
+            nodes: [image("a", 0), { id: "task", type: CanvasNodeType.Task, title: "内部", position: { x: 0, y: 0 }, width: 1, height: 1, metadata: {} }, image("b", 400), { ...image("c", 800), metadata: { content: "/api/reference-assets/c.webp", groupId: "g1" } }],
+            connections: [],
+            selectedNodeIds: ["c"],
+            viewport: { x: 0, y: 0, k: 1 },
+        });
+        // 选区外的可见节点只发轮廓（不带文本内容），内部任务节点不发；选中节点完整
+        expect(snapshot.nodes).toEqual([
+            expect.objectContaining({ id: "a", ref: "n1", label: "图片1", metadata: { url: "/api/reference-assets/a.webp" } }),
+            expect.objectContaining({ id: "b", ref: "n2", label: "图片2", metadata: { url: "/api/reference-assets/b.webp" } }),
+            expect.objectContaining({ id: "c", ref: "n3", label: "图片3", x: 800, y: 0, groupId: "g1" }),
+        ]);
+        expect(snapshot.nodes.map((node) => node.id)).not.toContain("task");
     });
 
     it("keeps the current custom image dimensions in the backend Run snapshot", () => {
