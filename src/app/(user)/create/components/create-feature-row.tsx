@@ -60,7 +60,7 @@ function StartCard() {
         <Link
             href={NEW_BLANK_CANVAS_HREF}
             data-testid="create-feature-start"
-            className="group relative flex aspect-video w-[62vw] shrink-0 snap-start items-center justify-center overflow-hidden rounded-[14px] !bg-[linear-gradient(135deg,#26262a,#1a1a1d)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.09)] transition-shadow duration-300 hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.18),0_12px_30px_-14px_rgba(0,0,0,0.45)] sm:w-auto"
+            className="group relative flex aspect-video w-[62vw] shrink-0 snap-start items-center justify-center overflow-hidden rounded-[14px] !bg-[linear-gradient(to_bottom,#161618_0%,#232327_38%,#2b2b30_100%)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.09),inset_0_14px_22px_-16px_rgba(0,0,0,0.75)] transition-[filter,box-shadow] duration-300 hover:brightness-[1.12] hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.18),inset_0_14px_22px_-16px_rgba(0,0,0,0.55),0_12px_30px_-14px_rgba(0,0,0,0.45)] sm:w-auto"
         >
             <span
                 aria-hidden
