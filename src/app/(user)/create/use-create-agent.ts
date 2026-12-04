@@ -475,7 +475,8 @@ export function useCreateAgent() {
                         role: "assistant",
                         status: "running",
                         content: agentRequirementAcknowledgement(content, "chat", assetIds.length > 0),
-                        metadata: {},
+                        /* 立即带上本轮参数，让生成中的骨架一出现就是正确的数量/比例，不再先闪 1 个方块 */
+                        metadata: preferences ? { generationPreferences: preferences } : {},
                         createdAt: now,
                         updatedAt: now,
                     },

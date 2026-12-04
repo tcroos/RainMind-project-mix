@@ -3,7 +3,7 @@
 import { Film, ImageIcon, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import type { CreativeMessage } from "@/lib/creative-runtime-contract";
+import type { CreativeGenerationPreferences, CreativeMessage } from "@/lib/creative-runtime-contract";
 import type { CreativeAgentRun } from "@/services/api/creative";
 
 import { creativeRunMode } from "./creative-run-presentation";
@@ -60,9 +60,9 @@ export function CreativeGenerationWaiting({ run, message }: { run?: CreativeAgen
 }
 
 /** 纯生图/生视频的等待卡片：缓慢流动的光效卡片 + 「生成中，请稍候」（参照设计稿） */
-export function CreativeGenerationRunning({ run }: { run?: CreativeAgentRun }) {
-    const mode = creativeRunMode(run);
-    const skeleton = creativeWaitingSkeleton(run, mode);
+export function CreativeGenerationRunning({ run, fallbackPreferences }: { run?: CreativeAgentRun; fallbackPreferences?: CreativeGenerationPreferences }) {
+    const mode = creativeRunMode(run) || fallbackPreferences?.mode;
+    const skeleton = creativeWaitingSkeleton(run, mode, fallbackPreferences);
     return (
         <div data-testid="creative-generation-waiting" className="mb-3 w-full min-w-0">
             {(() => {
@@ -145,10 +145,11 @@ export function formatCreativeWaitingTime(elapsedSeconds: number) {
 
 
 /** 骨架占位：只在图片 / 视频生成时显示；比例取任务或偏好里的 size（如 16:9），取不到按 1:1 / 16:9 */
-export function creativeWaitingSkeleton(run: CreativeAgentRun | undefined, mode: ReturnType<typeof creativeRunMode>) {
+export function creativeWaitingSkeleton(run: CreativeAgentRun | undefined, mode: ReturnType<typeof creativeRunMode>, fallbackPreferences?: CreativeGenerationPreferences) {
     if (mode !== "image" && mode !== "video") return { count: 0, ratio: 1, expected: "" };
     const task = run?.tasks.find((item) => item.type === mode);
-    const preference = mode === "image" ? run?.generationPreferences?.image : run?.generationPreferences?.video;
+    const preferences = run?.generationPreferences || fallbackPreferences;
+    const preference = mode === "image" ? preferences?.image : preferences?.video;
     const size = task?.ratio || preference?.size || "";
     const match = /^(\d+(?:\.\d+)?)\s*[:x×]\s*(\d+(?:\.\d+)?)$/i.exec(size);
     const ratio = match ? Number(match[1]) / Number(match[2]) : mode === "video" ? 16 / 9 : 1;

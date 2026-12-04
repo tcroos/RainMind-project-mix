@@ -15,7 +15,7 @@ import { SiteLogo } from "@/components/layout/site-logo";
 import { FEEDBACK_FORM_URL } from "@/constant/site-links";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useCreativeAgentModels } from "@/hooks/use-creative-agent-options";
-import { isCreativeProjectHandoff, type CreativeAsset, type CreativeMessage, type CreativeProjectHandoff } from "@/lib/creative-runtime-contract";
+import { isCreativeProjectHandoff, type CreativeAsset, type CreativeGenerationPreferences, type CreativeMessage, type CreativeProjectHandoff } from "@/lib/creative-runtime-contract";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { cn } from "@/lib/utils";
@@ -283,6 +283,9 @@ function CreativeMediaRound({
     const isFailedMediaRound = assistantMessage.status === "failed" && (!run || run.status === "failed") && !mediaOutputs.length && !textOutputs.length;
     const showAssistantText = presentation !== "gen" && Boolean(displayContent.trim()) && !(assistantMessage.status === "completed" && (mediaOutputs.length || textOutputs.length));
     const mode = creativeRunMode(run);
+    /* 刚提交、run 还没建出来时，用消息里携带的本轮参数先画对数量/比例 */
+    const pendingPreferences = assistantMessage.metadata.generationPreferences;
+    const fallbackPreferences = pendingPreferences && typeof pendingPreferences === "object" ? (pendingPreferences as CreativeGenerationPreferences) : undefined;
     const taskTitle = run?.tasks.find((task) => task.type === mode)?.title.trim();
     const resultTitle = taskTitle?.startsWith("生成") ? `已为你${taskTitle}` : mode === "video" ? "已为你生成视频" : mode === "audio" ? "已为你生成音频" : "已为你生成图片";
     const renderRoundActions = (activeAsset: CreativeAsset) => {
@@ -344,7 +347,7 @@ function CreativeMediaRound({
                             {isFailedMediaRound ? (
                                 <CreativeGenerationFailure message={failedTasks.length === 1 ? failedTasks[0]?.error || displayContent : displayContent} onRetry={() => onRetryMessage(assistantMessage, run)} />
                             ) : assistantMessage.status === "running" ? (
-                                presentation === "gen" ? <CreativeGenerationRunning run={run} /> : <CreativeGenerationWaiting run={run} message={assistantMessage} />
+                                presentation === "gen" ? <CreativeGenerationRunning run={run} fallbackPreferences={fallbackPreferences} /> : <CreativeGenerationWaiting run={run} message={assistantMessage} />
                             ) : showAssistantText ? (
                                 <div
                                     className={cn(
