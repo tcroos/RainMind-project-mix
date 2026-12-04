@@ -3,7 +3,7 @@
 import { Film, ImageIcon, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import type { CreativeMessage } from "@/lib/creative-runtime-contract";
+import type { CreativeGenerationPreferences, CreativeMessage } from "@/lib/creative-runtime-contract";
 import type { CreativeAgentRun } from "@/services/api/creative";
 
 import { creativeRunMode } from "./creative-run-presentation";
@@ -59,8 +59,41 @@ export function CreativeGenerationWaiting({ run, message }: { run?: CreativeAgen
     );
 }
 
-export function creativeGenerationWaitingCopy({ mode, runStatus, progressText, elapsedSeconds }: { mode?: "text" | "image" | "video" | "audio"; runStatus?: CreativeAgentRun["status"]; progressText: string; elapsedSeconds: number }) {
-    const progress = progressText.trim();
+/** 纯生图/生视频的等待卡片：缓慢流动的光效卡片 + 「生成中，请稍候」（参照设计稿） */
+export function CreativeGenerationRunning({ run, fallbackPreferences }: { run?: CreativeAgentRun; fallbackPreferences?: CreativeGenerationPreferences }) {
+    const mode = creativeRunMode(run) || fallbackPreferences?.mode;
+    const skeleton = creativeWaitingSkeleton(run, mode, fallbackPreferences);
+    return (
+        <div data-testid="creative-generation-waiting" className="mb-3 w-full min-w-0">
+            {(() => {
+                const count = Math.max(1, Math.min(4, skeleton.count));
+                const label = <span className="absolute left-2.5 top-2 z-10 text-[12px] font-medium text-white/85">生成中，请稍候</span>;
+                if (count === 1) {
+                    return (
+                        <div className="flex">
+                            <div className="creative-gen-card relative overflow-hidden" style={{ aspectRatio: skeleton.ratio, width: skeleton.ratio >= 1 ? "min(440px,100%)" : "min(320px,100%)" }}>
+                                <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
+                                {label}
+                            </div>
+                        </div>
+                    );
+                }
+                return (
+                    <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${count}, minmax(0,1fr))` }}>
+                        {Array.from({ length: count }, (_, index) => (
+                            <div key={index} className="creative-gen-card relative overflow-hidden" style={{ aspectRatio: skeleton.ratio }}>
+                                <div aria-hidden className="creative-gen-flow absolute -inset-1/3" />
+                                {index === 0 ? label : null}
+                            </div>
+                        ))}
+                    </div>
+                );
+            })()}
+        </div>
+    );
+}
+
+export function creativeGenerationWaitingCopy({ mode, runStatus, progressText, elapsedSeconds }: { mode?: "text" | "image" | "video" | "audio"; runStatus?: CreativeAgentRun["status"]; progressText: string; elapsedSeconds: number }) {    const progress = progressText.trim();
     if (runStatus === "paused" || /任务已暂停/.test(progress)) return "主人，任务已经替你暂停，进度好好保存着，想继续时叫我就好。";
     if (/连接暂时中断|无法确认实时状态/.test(progress)) return "主人，连接刚刚有些不稳，不过任务仍在后台继续，我正在替你确认。";
     if (/连接已恢复|恢复连接/.test(progress)) return "主人，连接恢复啦，我会继续守着这次创作。";
@@ -112,10 +145,11 @@ export function formatCreativeWaitingTime(elapsedSeconds: number) {
 
 
 /** 骨架占位：只在图片 / 视频生成时显示；比例取任务或偏好里的 size（如 16:9），取不到按 1:1 / 16:9 */
-export function creativeWaitingSkeleton(run: CreativeAgentRun | undefined, mode: ReturnType<typeof creativeRunMode>) {
+export function creativeWaitingSkeleton(run: CreativeAgentRun | undefined, mode: ReturnType<typeof creativeRunMode>, fallbackPreferences?: CreativeGenerationPreferences) {
     if (mode !== "image" && mode !== "video") return { count: 0, ratio: 1, expected: "" };
     const task = run?.tasks.find((item) => item.type === mode);
-    const preference = mode === "image" ? run?.generationPreferences?.image : run?.generationPreferences?.video;
+    const preferences = run?.generationPreferences || fallbackPreferences;
+    const preference = mode === "image" ? preferences?.image : preferences?.video;
     const size = task?.ratio || preference?.size || "";
     const match = /^(\d+(?:\.\d+)?)\s*[:x×]\s*(\d+(?:\.\d+)?)$/i.exec(size);
     const ratio = match ? Number(match[1]) / Number(match[2]) : mode === "video" ? 16 / 9 : 1;

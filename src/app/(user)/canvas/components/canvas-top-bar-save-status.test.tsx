@@ -73,7 +73,8 @@ describe("Canvas top bar save status", () => {
             expect(render(state)).toContain(slot);
         }
         expect(SAVE_STATUS_SLOT_CLASS).toMatch(/\bw-8\b/);
-        expect(SAVE_STATUS_SLOT_CLASS).toMatch(/sm:w-\[140px\]/);
+        expect(SAVE_STATUS_SLOT_CLASS).toMatch(/sm:w-auto/);
+        expect(SAVE_STATUS_SLOT_CLASS).toMatch(/sm:min-w-\[64px\]/);
         expect(SAVE_STATUS_SLOT_CLASS).toContain("shrink-0");
     });
 

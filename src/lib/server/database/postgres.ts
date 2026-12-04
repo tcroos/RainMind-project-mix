@@ -282,7 +282,8 @@ function getPostgresPool() {
         globalForPostgres.__vozebProPostgresPool = new Pool({
             connectionString,
             max: normalizePoolMax(process.env.VOZEB_PRO_DATABASE_POOL_MAX),
-            connectionTimeoutMillis: 5_000,
+            // 本地 F 盘 + Windows TCP 握手偶发 3~5 秒，5 秒太紧会误判安装未完成并重定向到 /install
+            connectionTimeoutMillis: 15_000,
             idleTimeoutMillis: 30_000,
             ssl: postgresSslConfig(),
         });

@@ -1,7 +1,7 @@
 "use client";
 
 import { App, Button, Dropdown, Popover, Tooltip } from "antd";
-import { Check, Clapperboard, Clock3, Copy, Download, ExternalLink, FileAudio2, Film, Info, Link2, MoreHorizontal, PanelsTopLeft, RotateCw, TriangleAlert } from "lucide-react";
+import { Check, Clapperboard, Clock3, Copy, Download, ExternalLink, FileAudio2, Film, Info, Link2, MessageSquareWarning, MoreHorizontal, PanelsTopLeft, Pencil, RotateCw, Trash2, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -12,9 +12,10 @@ import { formatAgentArtifactText, formatAgentMessageText, friendlyAgentError } f
 import { AgentMediaPreview } from "@/components/agent/agent-media-preview";
 import { CreativeRunQuoteConfirmation } from "@/components/agent/creative-run-quote-confirmation";
 import { SiteLogo } from "@/components/layout/site-logo";
+import { FEEDBACK_FORM_URL } from "@/constant/site-links";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useCreativeAgentModels } from "@/hooks/use-creative-agent-options";
-import { isCreativeProjectHandoff, type CreativeAsset, type CreativeMessage, type CreativeProjectHandoff } from "@/lib/creative-runtime-contract";
+import { isCreativeProjectHandoff, type CreativeAsset, type CreativeGenerationPreferences, type CreativeMessage, type CreativeProjectHandoff } from "@/lib/creative-runtime-contract";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { cn } from "@/lib/utils";
@@ -25,11 +26,17 @@ import { useUserStore } from "@/stores/use-user-store";
 import { creativeAssetLayout } from "./creative-asset-layout";
 import { creativeConversationEntries, isMediaCreativeRound, type CreativeConversationEntry } from "./creative-conversation-rounds";
 import { OPEN_MODEL_PICKER_EVENT } from "./creative-generation-controls";
-import { CreativeGenerationWaiting } from "./creative-generation-waiting";
+import { CreativeGenerationRunning, CreativeGenerationWaiting } from "./creative-generation-waiting";
 import { CreativeMediaResult } from "./creative-media-result";
 import { formatCreativeMessageTime } from "./creative-result-presentation";
 import { creativeRunDuration, creativeRunMode, creativeRunPresentation } from "./creative-run-presentation";
 import { CreativeVideoResult } from "./creative-video-result";
+
+export const CREATIVE_USE_PROMPT_EVENT = "creative:use-prompt";
+/** 本批次结果操作：重新编辑（回填提示词与参数）、重新生成、删除本批次 */
+export const CREATIVE_REEDIT_EVENT = "creative:reedit";
+export const CREATIVE_REGENERATE_EVENT = "creative:regenerate";
+export const CREATIVE_DELETE_ROUND_EVENT = "creative:delete-round";
 
 export function CreativeMessages({
     messages,
@@ -52,6 +59,7 @@ export function CreativeMessages({
     olderLoading,
     onLoadOlder,
     followLatest = true,
+    presentation = "agent",
 }: {
     messages: CreativeMessage[];
     assets: CreativeAsset[];
@@ -73,6 +81,8 @@ export function CreativeMessages({
     olderLoading?: boolean;
     onLoadOlder?: () => void;
     followLatest?: boolean;
+    /** agent = 对话气泡式；gen = 纯生图/生视频的「提示词 + 结果卡片」式 */
+    presentation?: "agent" | "gen";
 }) {
     const endRef = useRef<HTMLDivElement>(null);
     const models = useCreativeAgentModels();
@@ -103,12 +113,13 @@ export function CreativeMessages({
         for (const entry of entries) {
             if (entry.type !== "round") continue;
             const outputAssets = assetsForAssistant(entry.assistant, assetsByMessage);
-            if (!isMediaCreativeRound(entry.run, outputAssets)) continue;
+            /* 生成模式：本轮一定按媒体卡片渲染，避免先闪一帧 agent 气泡再跳到卡片 */
+            if (presentation !== "gen" && !isMediaCreativeRound(entry.run, outputAssets)) continue;
             byUserMessage.set(entry.user.id, entry);
             assistantMessageIds.add(entry.assistant.id);
         }
         return { byUserMessage, assistantMessageIds };
-    }, [assetsByMessage, entries]);
+    }, [assetsByMessage, entries, presentation]);
 
     useEffect(() => {
         if (followLatest) endRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
@@ -138,6 +149,7 @@ export function CreativeMessages({
                             referencedAssets={referencedAssets}
                             outputAssets={outputAssets}
                             run={mediaRound.run}
+                            presentation={presentation}
                             modelNames={modelNames}
                             projectLinks={projectLinks}
                             projectErrors={projectErrors}
@@ -225,6 +237,7 @@ function CreativeMediaRound({
     referencedAssets,
     outputAssets,
     run,
+    presentation,
     modelNames,
     projectLinks,
     projectErrors,
@@ -244,6 +257,7 @@ function CreativeMediaRound({
     referencedAssets: CreativeAsset[];
     outputAssets: CreativeAsset[];
     run?: CreativeAgentRun;
+    presentation: "agent" | "gen";
     modelNames: ReadonlyMap<string, string>;
     projectLinks: Record<string, MaterializedCreativeProject>;
     projectErrors: Record<string, string>;
@@ -267,31 +281,60 @@ function CreativeMediaRound({
     const textOutputs = outputAssets.filter((asset) => asset.type === "text" && asset.status === "ready" && asset.textContent?.trim());
     /* 失败（包括还没建出 run 就失败的，比如未配置模型）统一走失败卡片，不再出现「已为你生成…」标题 + 红字 */
     const isFailedMediaRound = assistantMessage.status === "failed" && (!run || run.status === "failed") && !mediaOutputs.length && !textOutputs.length;
-    const showAssistantText = Boolean(displayContent.trim()) && !(assistantMessage.status === "completed" && (mediaOutputs.length || textOutputs.length));
+    const showAssistantText = presentation !== "gen" && Boolean(displayContent.trim()) && !(assistantMessage.status === "completed" && (mediaOutputs.length || textOutputs.length));
     const mode = creativeRunMode(run);
+    /* 刚提交、run 还没建出来时，用消息里携带的本轮参数先画对数量/比例 */
+    const pendingPreferences = assistantMessage.metadata.generationPreferences;
+    const fallbackPreferences = pendingPreferences && typeof pendingPreferences === "object" ? (pendingPreferences as CreativeGenerationPreferences) : undefined;
     const taskTitle = run?.tasks.find((task) => task.type === mode)?.title.trim();
     const resultTitle = taskTitle?.startsWith("生成") ? `已为你${taskTitle}` : mode === "video" ? "已为你生成视频" : mode === "audio" ? "已为你生成音频" : "已为你生成图片";
-    const renderRoundActions = (activeAsset: CreativeAsset) =>
-        activeAsset.status === "ready" ? <CreativeRoundActions outputAssets={outputAssets} activeAsset={activeAsset} run={run} selectedAssetIds={selectedAssetIds} onToggleAsset={onToggleAsset} /> : null;
+    const renderRoundActions = (activeAsset: CreativeAsset) => {
+        if (presentation === "gen") return <CreativeGenRoundActions run={run} userMessage={userMessage} assistantMessage={assistantMessage} />;
+        return activeAsset.status === "ready" ? <CreativeRoundActions outputAssets={outputAssets} activeAsset={activeAsset} run={run} selectedAssetIds={selectedAssetIds} onToggleAsset={onToggleAsset} /> : null;
+    };
 
     return (
         <section data-testid="creative-media-round" className="pb-8 sm:pb-11">
-            <div className="w-full min-w-0 space-y-5 sm:space-y-6">
-                <div data-testid="creative-round-request" className="ml-auto min-w-0 max-w-[640px] text-right">
-                    <div className="flex items-start justify-end gap-3">
-                        <div className="min-w-0 max-w-[520px]">
-                            {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
-                            <p className="whitespace-pre-wrap break-words rounded-[18px] border border-[#ececf0] bg-white px-[18px] py-3 text-left leading-6 text-[#111827] shadow-[0_2px_10px_rgba(17,17,19,0.05)] dark:border-[#33383f] dark:bg-[#262a30] dark:text-[#f3f5f7] dark:shadow-[0_2px_12px_rgba(0,0,0,0.35)]">
-                                {userMessage.content}
-                            </p>
-                            <CreativeUserMessageMeta message={userMessage} />
+            <div className={cn("w-full min-w-0", presentation === "gen" ? "space-y-3" : "space-y-5 sm:space-y-6")}>
+                {presentation === "gen" ? (
+                    <div data-testid="creative-round-request" className="min-w-0">
+                        {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
+                        <div className="group/prompt relative flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                            <p className="line-clamp-2 min-w-0 whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--ink-1)]">{userMessage.content}</p>
+                            <CreativeRunSummary run={run} modelNames={modelNames} inline />
+                            {/* 悬停提示词：向下展开完整提示词、浮在卡片之上，附「使用提示词」 */}
+                            <div className="pointer-events-none absolute inset-x-0 top-0 z-30 rounded-xl border border-[var(--hairline)] bg-[var(--surface-panel)] p-3 opacity-0 shadow-[0_16px_40px_-16px_rgba(17,17,19,0.35)] transition-opacity duration-150 group-hover/prompt:pointer-events-auto group-hover/prompt:opacity-100">
+                                <p className="whitespace-pre-wrap break-words text-[14px] leading-6 text-[var(--ink-1)]">{userMessage.content}</p>
+                                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                    <CreativeRunSummary run={run} modelNames={modelNames} inline />
+                                    <button
+                                        type="button"
+                                        onClick={() => window.dispatchEvent(new CustomEvent(CREATIVE_USE_PROMPT_EVENT, { detail: { text: userMessage.content } }))}
+                                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-inset)] px-3 text-[12px] font-medium text-[var(--ink-1)] transition hover:opacity-80"
+                                    >
+                                        使用提示词
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
-                </div>
+                ) : (
+                    <div data-testid="creative-round-request" className="ml-auto min-w-0 max-w-[640px] text-right">
+                        <div className="flex items-start justify-end gap-3">
+                            <div className="min-w-0 max-w-[520px]">
+                                {referencedAssets.length ? <CreativeRoundReferenceStrip assets={referencedAssets} /> : null}
+                                <p className="whitespace-pre-wrap break-words rounded-[18px] border border-[#ececf0] bg-white px-[18px] py-3 text-left leading-6 text-[#111827] shadow-[0_2px_10px_rgba(17,17,19,0.05)] dark:border-[#33383f] dark:bg-[#262a30] dark:text-[#f3f5f7] dark:shadow-[0_2px_12px_rgba(0,0,0,0.35)]">
+                                    {userMessage.content}
+                                </p>
+                                <CreativeUserMessageMeta message={userMessage} />
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 <div className="flex min-w-0 items-start">
                     <div className="min-w-0 flex-1">
-                        {!isFailedMediaRound && assistantMessage.status !== "running" ? (
+                        {presentation !== "gen" && !isFailedMediaRound && assistantMessage.status !== "running" ? (
                             <>
                                 <div className="mb-2 flex w-fit max-w-full flex-wrap items-baseline gap-x-3 gap-y-0.5">
                                     <h2 className="truncate text-[17px] font-semibold leading-7 text-[#1f2937] dark:text-[#f3f5f7]">{resultTitle}</h2>
@@ -300,11 +343,11 @@ function CreativeMediaRound({
                                 <CreativeRunSummary run={run} modelNames={modelNames} />
                             </>
                         ) : null}
-                        <div data-testid="creative-result-group" className="mt-3 flex w-fit max-w-full flex-col items-start">
+                        <div data-testid="creative-result-group" className={cn("flex max-w-full flex-col", presentation === "gen" ? "mt-0 w-full items-stretch" : "mt-3 w-fit items-start")}>
                             {isFailedMediaRound ? (
                                 <CreativeGenerationFailure message={failedTasks.length === 1 ? failedTasks[0]?.error || displayContent : displayContent} onRetry={() => onRetryMessage(assistantMessage, run)} />
                             ) : assistantMessage.status === "running" ? (
-                                <CreativeGenerationWaiting run={run} message={assistantMessage} />
+                                presentation === "gen" ? <CreativeGenerationRunning run={run} fallbackPreferences={fallbackPreferences} /> : <CreativeGenerationWaiting run={run} message={assistantMessage} />
                             ) : showAssistantText ? (
                                 <div
                                     className={cn(
@@ -339,12 +382,12 @@ function CreativeMediaRound({
                                     />
                                     {otherMediaOutputs.length ? (
                                         <div className="mt-3">
-                                            <CreativeMediaResult assets={otherMediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} />
+                                            <CreativeMediaResult assets={otherMediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} size={presentation === "gen" ? "large" : undefined} />
                                         </div>
                                     ) : null}
                                 </>
                             ) : mediaOutputs.length ? (
-                                <CreativeMediaResult assets={mediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} renderActions={renderRoundActions} />
+                                <CreativeMediaResult assets={mediaOutputs} fallbackRatio={run?.tasks.find((task) => task.type === "image")?.ratio || run?.generationPreferences?.image?.size} renderActions={renderRoundActions} size={presentation === "gen" ? "large" : undefined} />
                             ) : assistantMessage.status === "completed" && textOutputs.length ? (
                                 <CreativeRoundActions outputAssets={outputAssets} run={run} selectedAssetIds={selectedAssetIds} onToggleAsset={onToggleAsset} />
                             ) : null}
@@ -412,11 +455,45 @@ function CreativeUserMessageMeta({ message }: { message: CreativeMessage }) {
     );
 }
 
-function CreativeRunSummary({ run, modelNames }: { run?: CreativeAgentRun; modelNames: ReadonlyMap<string, string> }) {
+function CreativeRunSummary({ run, modelNames, inline = false }: { run?: CreativeAgentRun; modelNames: ReadonlyMap<string, string>; inline?: boolean }) {
     const items = creativeRunPresentation(run, modelNames);
     if (!items.length) return null;
     const summaryItems = items.filter((item) => item.key !== "mode" && item.key !== "status");
     const duration = creativeRunDuration(run);
+    const detail = (
+        <div className="w-[min(280px,calc(100vw-56px))] py-1">
+            <p className="mb-2 text-sm font-semibold text-[#20242a] dark:text-[#f3f5f7]">本轮创作详情</p>
+            <dl className="space-y-2">
+                {items.map((item) => (
+                    <div key={item.key} className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 text-xs leading-5">
+                        <dt className="text-[#8b949f] dark:text-[#7f8996]">{item.label}</dt>
+                        <dd className="min-w-0 break-words text-[#3c4652] dark:text-[#d5dae0]">{item.value}</dd>
+                    </div>
+                ))}
+                {duration ? (
+                    <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 text-xs leading-5">
+                        <dt className="text-[#8b949f] dark:text-[#7f8996]">生成耗时</dt>
+                        <dd className="text-[#3c4652] dark:text-[#d5dae0]">{duration}</dd>
+                    </div>
+                ) : null}
+            </dl>
+        </div>
+    );
+    if (inline) {
+        return (
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5 align-baseline text-[12px] font-normal text-[var(--ink-3)]" aria-label="本轮创作参数">
+                {summaryItems.map((item, index) => (
+                    <span key={item.key} className="inline-flex items-baseline gap-1.5">
+                        {index > 0 ? <span aria-hidden className="opacity-50">|</span> : null}
+                        <span>{item.value}</span>
+                    </span>
+                ))}
+                <Popover trigger="click" placement="bottomLeft" arrow={false} content={detail}>
+                    <button type="button" className="inline-flex items-center text-[12px] text-[var(--ink-3)] transition-colors hover:text-[var(--ink-1)]">详细信息</button>
+                </Popover>
+            </span>
+        );
+    }
     return (
         <div className="w-fit max-w-full text-[#667085] dark:text-[#a0a9b4]" aria-label="本轮创作参数">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -429,30 +506,7 @@ function CreativeRunSummary({ run, modelNames }: { run?: CreativeAgentRun; model
                         {item.value}
                     </span>
                 ))}
-                <Popover
-                    trigger="click"
-                    placement="bottomLeft"
-                    arrow={false}
-                    content={
-                        <div className="w-[min(280px,calc(100vw-56px))] py-1">
-                            <p className="mb-2 text-sm font-semibold text-[#20242a] dark:text-[#f3f5f7]">本轮创作详情</p>
-                            <dl className="space-y-2">
-                                {items.map((item) => (
-                                    <div key={item.key} className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 text-xs leading-5">
-                                        <dt className="text-[#8b949f] dark:text-[#7f8996]">{item.label}</dt>
-                                        <dd className="min-w-0 break-words text-[#3c4652] dark:text-[#d5dae0]">{item.value}</dd>
-                                    </div>
-                                ))}
-                                {duration ? (
-                                    <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 text-xs leading-5">
-                                        <dt className="text-[#8b949f] dark:text-[#7f8996]">生成耗时</dt>
-                                        <dd className="text-[#3c4652] dark:text-[#d5dae0]">{duration}</dd>
-                                    </div>
-                                ) : null}
-                            </dl>
-                        </div>
-                    }
-                >
+                <Popover trigger="click" placement="bottomLeft" arrow={false} content={detail}>
                     <button
                         type="button"
                         className="inline-flex size-6 items-center justify-center rounded-md text-[#98a2b3] transition-colors duration-150 hover:bg-[#f4f5f7] hover:text-[#344054] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#615cff]/30 dark:text-[#7f8996] dark:hover:bg-[#252a31] dark:hover:text-white"
@@ -484,6 +538,64 @@ function CreativeRunTiming({ run, time }: { run?: CreativeAgentRun; time: number
 export function creativeReferenceAction(activeAsset: CreativeAsset | undefined, selectedAssetIds: readonly string[]) {
     if (!activeAsset || activeAsset.status !== "ready" || activeAsset.type === "text") return undefined;
     return { assetId: activeAsset.id, referenced: selectedAssetIds.includes(activeAsset.id) };
+}
+
+function CreativeGenRoundActions({ run, userMessage, assistantMessage }: { run?: CreativeAgentRun; userMessage: CreativeMessage; assistantMessage: CreativeMessage }) {
+    const text = userMessage.content;
+    const mode = creativeRunMode(run);
+    const preferences = run?.generationPreferences;
+    const modelIds = run?.requestedModelIds;
+    const referencedAssetIds = Array.isArray(userMessage.metadata.assetIds) ? userMessage.metadata.assetIds.filter((id): id is string => typeof id === "string") : [];
+    const messageIds = [userMessage.id, assistantMessage.id];
+    const actionClass =
+        "inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--surface-inset)] px-3.5 text-[13px] font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-soft)] hover:text-[var(--ink-1)] disabled:cursor-not-allowed disabled:opacity-50";
+    const menuItems = [
+        ...(run ? [{ key: "delete", label: "删除本批次", icon: <Trash2 className="size-4" /> }] : []),
+        { key: "feedback", label: "反馈生成问题", icon: <MessageSquareWarning className="size-4" /> },
+    ];
+    return (
+        <div data-testid="creative-gen-round-actions" className="mt-2 flex w-max items-center gap-2" aria-label="本批次操作">
+            <button
+                type="button"
+                className={actionClass}
+                disabled={!text.trim()}
+                onClick={() => {
+                    if (!text.trim()) return;
+                    window.dispatchEvent(new CustomEvent(CREATIVE_REEDIT_EVENT, { detail: { text, mode, preferences, modelIds } }));
+                    window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".creative-composer textarea")?.focus());
+                }}
+            >
+                <Pencil className="size-3.5" /> 重新编辑
+            </button>
+            <button
+                type="button"
+                className={actionClass}
+                disabled={!text.trim()}
+                onClick={() => {
+                    if (!text.trim()) return;
+                    window.dispatchEvent(new CustomEvent(CREATIVE_REGENERATE_EVENT, { detail: { text, preferences, modelIds, assetIds: referencedAssetIds } }));
+                }}
+            >
+                <RotateCw className="size-3.5" /> 重新生成
+            </button>
+            <Dropdown
+                trigger={["click"]}
+                menu={{
+                    items: menuItems,
+                    onClick: ({ key }) => {
+                        if (key === "delete" && run) {
+                            window.dispatchEvent(new CustomEvent(CREATIVE_DELETE_ROUND_EVENT, { detail: { runId: run.id, conversationId: userMessage.conversationId, messageIds } }));
+                        }
+                        if (key === "feedback") window.open(FEEDBACK_FORM_URL, "_blank", "noopener,noreferrer");
+                    },
+                }}
+            >
+                <button type="button" className={cn(actionClass, "w-9 justify-center px-0")} aria-label="更多本批次操作">
+                    <MoreHorizontal className="size-4" />
+                </button>
+            </Dropdown>
+        </div>
+    );
 }
 
 function CreativeRoundActions({ outputAssets, activeAsset, run, selectedAssetIds, onToggleAsset }: { outputAssets: CreativeAsset[]; activeAsset?: CreativeAsset; run?: CreativeAgentRun; selectedAssetIds: string[]; onToggleAsset: (id: string) => void }) {

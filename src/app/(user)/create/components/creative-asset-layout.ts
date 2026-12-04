@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 
 import type { CreativeAsset } from "@/lib/creative-runtime-contract";
 
-export type CreativeAssetLayoutVariant = "compact" | "image-result" | "video-result";
+export type CreativeAssetLayoutVariant = "compact" | "image-result" | "video-result" | "image-result-large" | "video-result-large";
 
 export type CreativeAssetLayout = {
     width: number;
@@ -30,7 +30,9 @@ export function creativeAssetLayout(asset: Pick<CreativeAsset, "width" | "height
 
     const bounds = resultBounds(variant, aspectRatio);
     const size = sourceWidth && sourceHeight ? fitSourceSize(sourceWidth, sourceHeight, bounds) : fitRatio(aspectRatio, bounds);
-    const width = variant === "compact" ? `${size.width}px` : `min(${size.width}px, ${formatCssNumber(aspectRatio * CREATIVE_RESULT_VIEWPORT_MAX_HEIGHT)}dvh)`;
+    const largeResult = variant === "image-result-large" || variant === "video-result-large";
+    const viewportCap = largeResult ? 62 : CREATIVE_RESULT_VIEWPORT_MAX_HEIGHT;
+    const width = variant === "compact" ? `${size.width}px` : `min(${size.width}px, ${formatCssNumber(aspectRatio * viewportCap)}dvh)`;
     return {
         ...size,
         aspectRatio,
@@ -54,6 +56,17 @@ export function parseCreativeAspectRatio(value: unknown) {
 
 function resultBounds(variant: CreativeAssetLayoutVariant, ratio: number) {
     if (variant === "compact") return COMPACT_BOUNDS;
+    if (variant === "image-result-large") {
+        if (ratio < 0.68) return { maxWidth: 460, maxHeight: 720 };
+        if (ratio < 0.9) return { maxWidth: 560, maxHeight: 720 };
+        if (ratio <= 1.12) return { maxWidth: 680, maxHeight: 680 };
+        return { maxWidth: 920, maxHeight: 640 };
+    }
+    if (variant === "video-result-large") {
+        if (ratio < 0.68) return { maxWidth: 460, maxHeight: 720 };
+        if (ratio <= 1.12) return { maxWidth: 680, maxHeight: 680 };
+        return { maxWidth: 960, maxHeight: 600 };
+    }
     if (variant === "video-result") {
         if (ratio < 0.68) return { maxWidth: 300, maxHeight: 533 };
         if (ratio <= 1.12) return { maxWidth: 420, maxHeight: 420 };
@@ -96,7 +109,7 @@ function formatCssNumber(value: number) {
 }
 
 function fallbackRatio(variant: CreativeAssetLayoutVariant) {
-    if (variant === "image-result") return 1;
-    if (variant === "video-result") return 16 / 9;
+    if (variant === "image-result" || variant === "image-result-large") return 1;
+    if (variant === "video-result" || variant === "video-result-large") return 16 / 9;
     return undefined;
 }

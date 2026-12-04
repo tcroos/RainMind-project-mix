@@ -78,14 +78,14 @@ describe("generationPreferenceSummary", () => {
     });
 
     it("does not expose custom pixel inputs", async () => {
-        const source = await readFile(resolve(process.cwd(), "src/components/creative-generation-preferences.tsx"), "utf8");
+        const source = await readFile(resolve(process.cwd(), "src/components/create-generation-preferences.tsx"), "utf8");
 
         expect(source).not.toContain("CustomMediaSizeEditor");
         expect(source).not.toContain("DimensionInput");
     });
 
     it("keeps declared size presets without exposing duplicate resolution presets", async () => {
-        const source = await readFile(resolve(process.cwd(), "src/components/creative-generation-preferences.tsx"), "utf8");
+        const source = await readFile(resolve(process.cwd(), "src/components/create-generation-preferences.tsx"), "utf8");
 
         expect(source).not.toContain("高分辨率");
         expect(source).not.toContain('label: "2K 16:9"');
@@ -95,7 +95,7 @@ describe("generationPreferenceSummary", () => {
     });
 
     it("keeps media type above one compact parameter panel without section headings", async () => {
-        const source = await readFile(resolve(process.cwd(), "src/components/creative-generation-preferences.tsx"), "utf8");
+        const source = await readFile(resolve(process.cwd(), "src/components/create-generation-preferences.tsx"), "utf8");
 
         expect(source.indexOf("availableCapabilities.map")).toBeLessThan(source.indexOf("<PreferencePanel"));
         expect(source).not.toContain(">画面与尺寸</div>");
@@ -103,7 +103,9 @@ describe("generationPreferenceSummary", () => {
         expect(source).not.toContain('label="尺寸模式"');
         expect(source).not.toContain("预计尺寸");
         expect(source).not.toContain("previewImageDimensions");
-        expect(source).toContain("icon: ratioPreviewIcon(option)");
+        expect(source).toContain("<RatioCardRow");
+        expect(source).toContain("画面比例");
+        expect(source).not.toContain("ratioPreviewIcon");
         expect(source).toContain('label="数量" ariaLabel="选择图片生成数量"');
         expect(source).toContain("onChange={(nextCount) => onChange({ count: nextCount })}");
     });

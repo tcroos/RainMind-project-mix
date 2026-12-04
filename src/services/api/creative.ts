@@ -154,6 +154,12 @@ export function deleteCreativeConversations(conversationIds: string[]) {
     });
 }
 
+export function deleteCreativeRound(conversationId: string, runId: string) {
+    return request<{ deleted: boolean }>(`/api/creative/conversations/${encodeURIComponent(conversationId)}/rounds/${encodeURIComponent(runId)}`, {
+        method: "DELETE",
+    });
+}
+
 type CreativeRunHandlers = {
     onProgress: (text: string) => void;
     onTerminal: (status: "completed" | "failed" | "cancelled", text?: string) => void;

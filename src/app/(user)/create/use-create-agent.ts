@@ -6,13 +6,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isCreativeProjectHandoff, type CreativeAsset, type CreativeConversation, type CreativeGenerationPreferences, type CreativeMessage, type CreativeProjectHandoff } from "@/lib/creative-runtime-contract";
 import {
     deleteCreativeConversations,
+    deleteCreativeRound,
     controlCreativeAgentRun,
     confirmCreativeAgentRun,
     createCreativeAgentRun,
     createCreativeConversation,
     getCreativeConversation,
     getCreativeAgentRun,
-    listCreativeAgentRuns,
     listCreativeAssets,
     listCreativeConversationPage,
     listCreativeMessages,
@@ -24,9 +24,9 @@ import {
     type CreativeAgentRun,
 } from "@/services/api/creative";
 import { getMaterializedCreativeProject, materializeCreativeProjectHandoff, type MaterializedCreativeProject } from "@/services/creative-project-handoff";
+import { CONVERSATIONS_CHANGED_EVENT } from "@/components/layout/sidebar-conversations";
 import { agentRequirementAcknowledgement } from "@/lib/agent-requirement-acknowledgement";
 
-import { createConversationIdFromSearch, latestResumableAgentRun } from "./create-conversation-navigation";
 import { getCreateDraftAttachment, useCreateDraftAttachmentsStore } from "./use-create-draft-attachments-store";
 
 type PendingCreateSubmission = {
@@ -125,6 +125,7 @@ export function useCreateAgent() {
             const page = await listCreativeConversationPage({ source: "agent" });
             setConversations(page.conversations);
             setHistoryHasMore(page.hasMore);
+            if (typeof window !== "undefined") window.dispatchEvent(new Event(CONVERSATIONS_CHANGED_EVENT));
         } finally {
             setHistoryLoading(false);
         }
@@ -232,23 +233,11 @@ export function useCreateAgent() {
     );
 
     useEffect(() => {
-        let active = true;
-        const requestedConversationId = createConversationIdFromSearch(window.location.search);
-        const conversationsRequest = refreshConversations().catch(() => undefined);
-        if (!requestedConversationId) {
-            void Promise.all([conversationsRequest, listCreativeAgentRuns("chat", { activeOnly: true, limit: 1 })])
-                .then(([, runs]) => {
-                    if (!active || activeConversationRef.current) return;
-                    const resumable = latestResumableAgentRun(runs);
-                    if (resumable) return openConversation(resumable.conversationId);
-                })
-                .catch(() => undefined);
-        }
-        return () => {
-            active = false;
-            stopWatching();
-        };
-    }, [openConversation, refreshConversations, stopWatching]);
+        /* 只加载历史列表，不再自动跳进「有运行中任务」的旧会话：
+         * 生成页应停在首页或当前会话，新生成落到新会话 / 当前会话，而不是被拖回旧对话。 */
+        void refreshConversations().catch(() => undefined);
+        return () => stopWatching();
+    }, [refreshConversations, stopWatching]);
 
     const updateAssistant = useCallback((id: string, content?: string, status: CreativeMessage["status"] = "running") => {
         setMessages((current) => current.map((item) => (item.id === id ? { ...item, content: content?.trim() || item.content, status, updatedAt: Date.now() } : item)));
@@ -486,7 +475,8 @@ export function useCreateAgent() {
                         role: "assistant",
                         status: "running",
                         content: agentRequirementAcknowledgement(content, "chat", assetIds.length > 0),
-                        metadata: {},
+                        /* 立即带上本轮参数，让生成中的骨架一出现就是正确的数量/比例，不再先闪 1 个方块 */
+                        metadata: preferences ? { generationPreferences: preferences } : {},
                         createdAt: now,
                         updatedAt: now,
                     },
@@ -671,6 +661,32 @@ export function useCreateAgent() {
         [newConversation, refreshConversations],
     );
 
+    /** 删除某一轮生成：先调后端清库，再本地移除该 run 的消息 / 资产 / 详情。 */
+    const removeRound = useCallback(
+        async (runId: string, messageIds: string[] = []) => {
+            const conversationId = activeConversationRef.current || "";
+            const generation = conversationGenerationRef.current;
+            if (!runId) return;
+            if (conversationId) await deleteCreativeRound(conversationId, runId).catch(() => undefined);
+            if (!isCurrentConversation(conversationId, generation)) return;
+            const ids = new Set([runId, ...messageIds]);
+            setMessages((current) => current.filter((message) => message.runId !== runId && !ids.has(message.id)));
+            setAssets((current) => current.filter((asset) => asset.sourceRunId !== runId && !(asset.messageId && ids.has(asset.messageId))));
+            setRunDetails((current) => {
+                if (!(runId in current)) return current;
+                const next = { ...current };
+                delete next[runId];
+                return next;
+            });
+            if (activeRunId === runId) {
+                stopWatching();
+                setActiveRunId(undefined);
+                setActiveRunStatus(undefined);
+            }
+        },
+        [activeRunId, isCurrentConversation, stopWatching],
+    );
+
     return {
         conversations,
         messages,
@@ -704,6 +720,7 @@ export function useCreateAgent() {
         newConversation,
         renameConversation,
         deleteConversations,
+        removeRound,
         projectLinks,
         projectErrors,
         materializingProjectId,

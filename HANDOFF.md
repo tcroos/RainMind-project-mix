@@ -64,6 +64,7 @@ pnpm dev        # 端口 3001，Turbopack
 - **提示词**：删分类筛选与分类字段，补编辑入口（PATCH），卡片去冗余信息。
 - **短剧 / 广场 / 画布**：去线条硬框、统一品牌橙；画布支持框选打组/解组、缩放手柄降敏、组名跟随缩放。
 - **视频计费**：`src/constant/credits.tsx` 中 `generationParameterMultiplier` 对 `videoBilling.mode === "fixed"` 直接返回 1，固定按次收费不再受全局清晰度/秒数倍率影响；实际每次收多少分由 admin「模型基础扣费」决定。
+- **协作者改动（12/01 合并进 main，PR #1 / #2）**：重做 `/create` 首屏与侧栏、公告栏；钱包概览/会员卡/结账页改造 + 积分不足弹窗；作品详情预览、瀑布流栅格、举报入口；新增 `/skills` Skill 广场并接入导航；创作对话失败卡片/等待骨架/结果悬停操作；侧栏支持拖拽调宽；共享层新增 `model-availability`（模型不可用用户语言）、`model-empty-state`、`canvas-layers`（画布 z-index 层级表）；画布 P0 修复（新节点不重叠、复制粘贴清理、剪贴板图片优先、Shift+1 缩放到全部、生成面板避让、底栏避让缩放控件与呼吸球、Agent 面板/右键菜单层级、工具条不出界）；antd reset.css 改 `layer(base)` 引入。
 
 ## 5. 还没做完 / 需要你决定的
 

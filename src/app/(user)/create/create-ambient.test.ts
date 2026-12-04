@@ -4,6 +4,15 @@ import { describe, expect, it } from "vitest";
 
 const ambientCss = () => readFile(resolve(process.cwd(), "src/app/styles/global-create-ambient.css"), "utf8");
 
+/** 取出某个选择器对应的单条规则块（到第一个 } 为止），避免把同文件里其它合法规则也算进去。 */
+function extractRule(css: string, selector: string) {
+    const start = css.indexOf(selector);
+    if (start < 0) return "";
+    const open = css.indexOf("{", start);
+    const close = open < 0 ? -1 : css.indexOf("}", open);
+    return open < 0 || close < 0 ? "" : css.slice(start, close + 1);
+}
+
 describe("create page background", () => {
     it("paints the backdrop from the shell so it reaches the top edge", async () => {
         const shell = await readFile(resolve(process.cwd(), "src/components/layout/app-workspace-shell.tsx"), "utf8");
@@ -32,9 +41,13 @@ describe("create page background", () => {
         // 只允许纯色底。任何 background-image（光池 / 竖向渐变 / 暗角 / 胶片颗粒）
         // 都会让静态截图出现「顶部有一团光」——深色态尤其明显，顶部被抬亮后
         // 和底部近黑之间拉出一条明暗过渡带。层次交给控件自己的描边与落影。
-        expect(css).not.toContain("background-image");
-        expect(css).not.toContain("radial-gradient");
-        expect(css).not.toContain("feTurbulence");
+        // 只把 .create-ambient 这一层当「背景」来校验：必须是纯色底、不能有渐变/噪点。
+        // 同文件里的 .creative-gen-flow 是「生成中」卡片的流光（合法），不属于背景层，不能整文件禁止 radial-gradient。
+        const ambientRule = extractRule(css, ".create-ambient {");
+        expect(ambientRule.length).toBeGreaterThan(0);
+        expect(ambientRule).not.toContain("background-image");
+        expect(ambientRule).not.toContain("gradient");
+        expect(ambientRule).not.toContain("feTurbulence");
         expect(css).not.toContain(".dark .create-ambient");
         expect(css).not.toContain("create-ambient-breathe");
         expect(css).not.toContain("::before");

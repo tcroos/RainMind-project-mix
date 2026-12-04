@@ -569,10 +569,13 @@ export function CanvasSurface({
             if (!grid) return;
             /* 点阵层是独立合成层：平移只改 transform（合成器直接搬），不再逐帧改 background-position 触发整屏重绘。
              * 图案/尺寸/透明度只在缩放档变化时才写（值相同不写，避免无谓的样式失效）。 */
-            const gridSize = canvasGridSize(backgroundMode, next.k);
-            const image = canvasGridImage(backgroundMode, theme, next.k);
+            /* 缩放时把网格档位量化（0.05 一档）：否则 backgroundSize/Image/opacity 会随 scale 每帧变化，
+             * 触发整屏点阵逐帧重绘，缩放就会卡。平移时 k 不变、档位不变，只有 transform 变（走合成器，不重绘）。 */
+            const gridScale = next.k >= 0.5 ? Math.round(next.k * 20) / 20 : next.k;
+            const gridSize = canvasGridSize(backgroundMode, gridScale);
+            const image = canvasGridImage(backgroundMode, theme, gridScale);
             const size = `${gridSize}px ${gridSize}px`;
-            const opacity = String(canvasGridOpacity(next.k));
+            const opacity = String(canvasGridOpacity(gridScale));
             if (grid.style.backgroundImage !== image) grid.style.backgroundImage = image;
             if (grid.style.backgroundSize !== size) grid.style.backgroundSize = size;
             if (grid.style.opacity !== opacity) grid.style.opacity = opacity;

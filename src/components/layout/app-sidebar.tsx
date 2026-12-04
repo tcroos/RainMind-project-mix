@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
 import { AccountRailBar } from "@/components/layout/user-status-actions";
+import { SidebarRecentConversations } from "@/components/layout/sidebar-conversations";
 import { SidebarNewProject, SidebarRecentProjects } from "@/components/layout/sidebar-projects";
 import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, clampSidebarWidth, sidebarModeForWidth, type SidebarMode } from "@/components/layout/sidebar-width";
 import { SiteLogo } from "@/components/layout/site-logo";
@@ -82,15 +83,15 @@ export function AppSidebar({
         >
             {expanded ? (
                 <div className="flex h-14 shrink-0 items-center justify-between gap-2 pl-[17px] pr-3">
-                    <Link href="/create" className="flex min-w-0 items-center" aria-label={siteTitle}>
-                        <span className="ml-2.5 min-w-0 truncate text-[15px] font-semibold">{siteTitle}</span>
+                    <Link href="/create" className="sidebar-brand flex min-w-0 items-center" aria-label={siteTitle}>
+                        <span className="ml-2.5 min-w-0 truncate pr-1.5 text-[15px] font-semibold">{siteTitle}</span>
                     </Link>
                     <SidebarToggle expanded onToggle={onToggleExpanded} className="size-8" />
                 </div>
             ) : (
                 /* 收起 / 紧凑态不额外占一行：折叠图标平时透明，指针落到品牌图标上才换出来。 */
                 <div className="group relative flex h-14 shrink-0 items-center justify-center px-2">
-                    <Link href="/create" className="flex items-center justify-center transition-opacity group-hover:opacity-0" aria-label={siteTitle}>
+                    <Link href="/create" className="sidebar-brand flex items-center justify-center transition-opacity group-hover:opacity-0" aria-label={siteTitle}>
                         <SiteLogo logoUrl={site.logoUrl} className="size-8 shrink-0" />
                     </Link>
                     <SidebarToggle
@@ -106,7 +107,17 @@ export function AppSidebar({
                 <SidebarNewProject expanded={expanded} />
             </div>
 
-            <WorkspaceNavList variant="rail" activeToolSlug={activeToolSlug} expanded={expanded} railMode={mode} footer={<SidebarRecentProjects expanded={expanded} />} />
+            <WorkspaceNavList variant="rail"
+                activeToolSlug={activeToolSlug}
+                expanded={expanded}
+                railMode={mode}
+                footer={
+                    <div className="space-y-5">
+                        <SidebarRecentConversations expanded={expanded} />
+                        <SidebarRecentProjects expanded={expanded} />
+                    </div>
+                }
+            />
 
             <div className={cn("shrink-0 px-2", expanded ? "pb-3 pt-2" : "pb-2", mode === "compact" && "flex justify-center")}>
                 <AccountRailBar expanded={expanded} />

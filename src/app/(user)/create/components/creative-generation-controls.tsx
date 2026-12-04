@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Popover } from "antd";
-import { Circle, CircleDot, Orbit } from "lucide-react";
+import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal, Layers, Orbit } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
@@ -13,41 +13,45 @@ import { cn } from "@/lib/utils";
 
 import { creativeComposerPopoverOverflow, type CreativeComposerPopoverPlacement } from "@/components/creative-composer-popover";
 import { creativeComposerToolButtonClass } from "@/components/creative-composer-styles";
-import { CreativeGenerationPreferences as GenerationPreferencesControl, mediaCapabilityLabel, type MediaCapability } from "@/components/creative-generation-preferences";
+import { CreativeGenerationPreferences as GenerationPreferencesControl, generationCountSelectionOptions, generationDurationRange, mediaCapabilityLabel, RatioPreviewGlyph, videoReferenceModeOptions, type MediaCapability } from "@/components/create-generation-preferences";
 import { creativeSelectedModelProfile, type CreativeModelCapabilityOption } from "@/lib/creative-model-capabilities";
 
 export const OPEN_MODEL_PICKER_EVENT = "creative:open-model-picker";
+
+/* 参考方式图标：按模式给语义化图标（智能参考=组合，首帧=画框，首尾帧=双画框） */
+function referenceModeIcon(value: string) {
+    if (value === "first_frame") return Frame;
+    if (value === "first_last") return GalleryHorizontal;
+    return Combine;
+}
 
 export type CreativeModelOption = CreativeModelCapabilityOption;
 
 export function CreativeGenerationControls({
     models,
     selectedModels,
-    smartPlanning,
     creationMode,
     generationPreferences,
     capabilityProfileOverride,
     placement,
     onSelectModel,
-    onClearModels,
-    onToggleSmartPlanning,
     onCapabilityChange,
     onChangeGenerationPreference,
 }: {
     models: CreativeModelOption[];
     selectedModels: CreativeModelOption[];
-    smartPlanning: boolean;
     creationMode: "agent" | CreativeGenerationMode;
     generationPreferences: CreativeGenerationPreferences;
     capabilityProfileOverride?: CreativeModelCapabilityOption["capabilityProfile"];
     placement: CreativeComposerPopoverPlacement;
     onSelectModel: (model: CreativeModelOption) => void;
-    onClearModels: () => void;
-    onToggleSmartPlanning: () => void;
     onCapabilityChange: (capability: MediaCapability) => void;
     onChangeGenerationPreference: (capability: MediaCapability, patch: Record<string, string | number | boolean>) => void;
 }) {
     const [modelPickerOpen, setModelPickerOpen] = useState(false);
+    const [countPickerOpen, setCountPickerOpen] = useState(false);
+    const [referencePickerOpen, setReferencePickerOpen] = useState(false);
+    const [durationPickerOpen, setDurationPickerOpen] = useState(false);
     const isAdmin = useUserStore((state) => state.user?.role === "admin");
     /* 失败卡片上的「换个模型」会广播这个事件，直接把模型选择器打开 */
     useEffect(() => {
@@ -70,7 +74,24 @@ export function CreativeGenerationControls({
     const activeCapability = creationMode === "agent" ? (modelCapabilities.includes(preferredCapability) ? preferredCapability : selectedModels[0]?.capability || modelCapabilities[0] || "image") : creationMode;
     const preferenceCapabilities = creationMode === "agent" ? (modelCapabilities.length ? modelCapabilities : [activeCapability]) : [creationMode];
     const capabilityProfile = capabilityProfileOverride || creativeSelectedModelProfile(selectedModels, activeCapability);
-    const modelSummary = selectedModels[0]?.name || (smartPlanning ? "智能模型" : "选择模型");
+    /* 数量从参数面板拆出来：单独一个「N 张」下拉，选项 1~4（不含任何限免角标） */
+    const selectedCount = activeCapability === "video" ? generationPreferences.video?.count || 1 : generationPreferences.image?.count || 1;
+    const countOptions = generationCountSelectionOptions(capabilityProfile?.maxBatchSize, selectedCount);
+    /* 图片 / 视频统一：触发按钮显示「比例图标 + 尺寸 · 清晰度」 */
+    const isVideoMode = creationMode === "video";
+    const activeSizeValue = isVideoMode ? generationPreferences.video?.size || "auto" : generationPreferences.image?.size || "auto";
+    const activeSizeLabel = activeSizeValue.includes(":") ? activeSizeValue : activeSizeValue === "auto" ? "智能" : activeSizeValue;
+    const activeResolutionLabel = isVideoMode ? generationPreferences.video?.quality || "1080P" : generationPreferences.image?.resolution || "2K";
+    const activeTriggerLabel = `${activeSizeLabel} · ${activeResolutionLabel}`;
+    const activeCountIndex = Math.max(0, countOptions.findIndex((option) => option.value === selectedCount));
+    /* 视频模式：参考方式、时长各自独立成一个工具条按钮 */
+    const referenceModeValue = generationPreferences.video?.referenceMode || "reference";
+    const referenceModeLabel = videoReferenceModeOptions.find((option) => option.value === referenceModeValue)?.label || "智能参考";
+    const ReferenceModeGlyph = referenceModeIcon(referenceModeValue);
+    const durationRange = generationDurationRange(capabilityProfile);
+    const currentDuration = durationRange.normalize(generationPreferences.video?.seconds || 5);
+    const durationIndex = durationRange.values?.length ? Math.max(0, durationRange.values.indexOf(currentDuration)) : currentDuration;
+    const modelSummary = selectedModels[0]?.name || "选择模型";
     const availableImageTiers = useMemo(() => imageTiers.filter((tier) => tier.enabled), [imageTiers]);
     const tierOptions = useMemo(() => availableImageTiers.map((tier) => ({ id: tier.id, label: tier.label })), [availableImageTiers]);
     const activeImageTierId = tierOptions.some((tier) => tier.id === selectedImageTier) ? selectedImageTier : tierOptions[0]?.id;
@@ -96,29 +117,7 @@ export function CreativeGenerationControls({
                         <div className="flex items-center justify-between gap-3 px-1 pb-3">
                             <div className="min-w-0">
                                 <p className="text-[15px] font-semibold text-[var(--ink-1)]">选择模型</p>
-                                <p className="mt-0.5 truncate text-[12px] text-[var(--ink-3)]">{selectedModels[0] ? `当前模型：${selectedModels[0].name}` : smartPlanning ? "默认由智能规划自动匹配" : "请选择一个模型"}</p>
                             </div>
-                            <button
-                                type="button"
-                                role="switch"
-                                aria-checked={smartPlanning}
-                                aria-label={smartPlanning ? "关闭自动智能规划" : "开启自动智能规划"}
-                                className={cn(
-                                    "flex shrink-0 items-center gap-2 rounded-lg px-1.5 py-1 text-xs font-medium transition-colors",
-                                    smartPlanning ? "bg-[#edf4f9] text-[#315f7d] dark:bg-[#6f9fbd]/12 dark:text-[#8eb8d1]" : "text-[#7f8995] hover:bg-[#f2f4f6] dark:text-[#8b95a1] dark:hover:bg-[#292f37]",
-                                )}
-                                onClick={onToggleSmartPlanning}
-                            >
-                                <span>{smartPlanning ? "智能" : "手动"}</span>
-                                <span
-                                    className={cn(
-                                        "relative h-5 w-9 rounded-full border transition-colors",
-                                        smartPlanning ? "border-[#4f7f9d] bg-[#4f7f9d] dark:border-[#78a8c5] dark:bg-[#78a8c5]" : "border-[#cbd2da] bg-[#dfe3e8] dark:border-[#505966] dark:bg-[#3a414a]",
-                                    )}
-                                >
-                                    <span className={cn("absolute left-0.5 top-0.5 size-4 rounded-full bg-white shadow-sm transition-transform dark:bg-[#20242a]", smartPlanning && "translate-x-4")} />
-                                </span>
-                            </button>
                         </div>
                         {modelCapabilities.length > 1 ? (
                             <div className={cn("mb-2 grid gap-1 rounded-xl bg-[#eef1f4] p-1 dark:bg-[#252a31]", modelCapabilities.length === 2 ? "grid-cols-2" : "grid-cols-3")}>
@@ -213,28 +212,64 @@ export function CreativeGenerationControls({
                                     );
                                 })}
                         </div>
-                        {!smartPlanning && selectedModels.length ? (
-                            <button
-                                type="button"
-                                className="mt-2 w-full rounded-lg px-2 py-2 text-xs font-medium text-[#6d7784] transition hover:bg-[#f3f5f7] hover:text-[#20242a] dark:text-[#98a2ae] dark:hover:bg-[#252a31] dark:hover:text-white"
-                                onClick={onClearModels}
-                            >
-                                清除选择并恢复智能规划
-                            </button>
-                        ) : null}
                     </div>
                 }
             >
-                <Button type="text" className={creativeComposerToolButtonClass(modelPickerOpen)} icon={<Orbit className="size-4" />} aria-label={`生成模型：${modelSummary}`} aria-haspopup="menu" aria-expanded={modelPickerOpen}>
+                <Button type="text" className={creativeComposerToolButtonClass(modelPickerOpen)} icon={<Box className="size-4" />} aria-label={`生成模型：${modelSummary}`} aria-haspopup="menu" aria-expanded={modelPickerOpen}>
                     <span className="max-w-[126px] truncate text-[13px] font-medium sm:max-w-[172px]">{modelSummary}</span>
                 </Button>
             </Popover>
+            {isVideoMode ? (
+                <Popover
+                    rootClassName="creative-popover"
+                    trigger="click"
+                    placement={placement}
+                    autoAdjustOverflow={creativeComposerPopoverOverflow(placement)}
+                    arrow={false}
+                    open={referencePickerOpen}
+                    onOpenChange={setReferencePickerOpen}
+                    content={
+                        <div className="w-[224px] p-1">
+                            {videoReferenceModeOptions.map((option) => {
+                                const active = option.value === referenceModeValue;
+                                const OptionIcon = referenceModeIcon(option.value);
+                                return (
+                                    <button
+                                        key={option.value}
+                                        type="button"
+                                        className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-[13px] font-medium text-[var(--ink-1)] transition hover:bg-[var(--surface-soft)]"
+                                        onClick={() => {
+                                            onChangeGenerationPreference("video", { referenceMode: option.value });
+                                            setReferencePickerOpen(false);
+                                        }}
+                                    >
+                                        <span className="inline-flex items-center gap-2">
+                                            <OptionIcon className="size-4 text-[var(--ink-2)]" />
+                                            {option.label}
+                                        </span>
+                                        {active ? <Check className="size-4 text-[var(--brand-600)]" /> : null}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    }
+                >
+                    <Button type="text" className={creativeComposerToolButtonClass(referencePickerOpen)} icon={<ReferenceModeGlyph className="size-4" />} aria-haspopup="menu" aria-expanded={referencePickerOpen}>
+                        <span className="text-[13px] font-medium">{referenceModeLabel}</span>
+                    </Button>
+                </Popover>
+            ) : null}
             <GenerationPreferencesControl
                 capability={activeCapability}
                 capabilities={preferenceCapabilities}
                 preferences={generationPreferences}
                 capabilityProfile={capabilityProfile}
-                triggerLabel={creationMode === "agent" ? "生成参数" : undefined}
+                triggerLabel={creationMode === "agent" ? "生成参数" : activeTriggerLabel}
+                triggerIcon={creationMode === "agent" ? undefined : <RatioPreviewGlyph value={activeSizeValue} />}
+                showCount={creationMode === "agent"}
+                hideVideoReference={isVideoMode}
+                hideVideoDuration={isVideoMode}
+                panelClassName={creationMode === "agent" ? undefined : "!w-[440px]"}
                 placement={placement}
                 onCapabilityChange={(capability) => {
                     setPreferredCapability(capability);
@@ -242,6 +277,110 @@ export function CreativeGenerationControls({
                 }}
                 onChange={(patch) => onChangeGenerationPreference(activeCapability, patch as Record<string, string | number | boolean>)}
             />
+            {creationMode !== "agent" ? (
+                <Popover
+                    rootClassName="creative-popover"
+                    trigger="click"
+                    placement={placement}
+                    autoAdjustOverflow={creativeComposerPopoverOverflow(placement)}
+                    arrow={false}
+                    open={countPickerOpen}
+                    onOpenChange={setCountPickerOpen}
+                    content={
+                        <div className="w-[300px] p-1">
+                            <p className="px-2 pb-2 text-sm font-semibold text-[var(--ink-1)]">选择生成数量</p>
+                            <div
+                                className="relative grid rounded-full bg-[var(--surface-soft)] p-0"
+                                style={{ gridTemplateColumns: `repeat(${countOptions.length}, minmax(0, 1fr))` }}
+                            >
+                                <span
+                                    aria-hidden
+                                    className="pointer-events-none absolute inset-y-[2px] rounded-full bg-white shadow-sm transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)] dark:bg-white/20"
+                                    style={{ left: `calc(${(activeCountIndex / countOptions.length) * 100}% + 2px)`, width: `calc(${100 / countOptions.length}% - 4px)` }}
+                                />
+                                {countOptions.map((option) => {
+                                    const active = option.value === selectedCount;
+                                    return (
+                                        <button
+                                            key={option.value}
+                                            type="button"
+                                            aria-pressed={active}
+                                            className={cn(
+                                                "relative z-10 h-10 rounded-full text-[13px] font-medium transition-colors",
+                                                active ? "text-[var(--ink-1)]" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]",
+                                            )}
+                                            onClick={() => onChangeGenerationPreference(activeCapability, { count: option.value })}
+                                        >
+                                            {option.value}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    }
+                >
+                    <Button type="text" className={creativeComposerToolButtonClass(countPickerOpen)} icon={<Layers className="size-4" />} aria-haspopup="menu" aria-expanded={countPickerOpen}>
+                        <span className="text-[13px] font-medium">{selectedCount} {activeCapability === "video" ? "个" : "张"}</span>
+                    </Button>
+                </Popover>
+            ) : null}
+            {isVideoMode ? (
+                <Popover
+                    rootClassName="creative-popover"
+                    trigger="click"
+                    placement={placement}
+                    autoAdjustOverflow={creativeComposerPopoverOverflow(placement)}
+                    arrow={false}
+                    open={durationPickerOpen}
+                    onOpenChange={setDurationPickerOpen}
+                    content={
+                        <div className="w-[320px] px-1 py-2">
+                            <p className="px-1 pb-3 text-sm font-semibold text-[var(--ink-1)]">选择视频生成时长</p>
+                            <div className="flex items-center gap-3 px-1">
+                                <div className="min-w-0 flex-1">
+                                    <input
+                                        type="range"
+                                        aria-label="拖动视频时长"
+                                        min={durationRange.values?.length ? 0 : durationRange.min}
+                                        max={durationRange.values?.length ? durationRange.values.length - 1 : durationRange.max}
+                                        step={1}
+                                        value={durationIndex}
+                                        className="w-full min-w-0 accent-[var(--brand-600)]"
+                                        onChange={(event) => {
+                                            const index = Number(event.target.value);
+                                            const seconds = durationRange.values?.length ? durationRange.values[index] : durationRange.normalize(index);
+                                            onChangeGenerationPreference("video", { seconds });
+                                        }}
+                                    />
+                                    <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ink-3)]">
+                                        <span>{durationRange.values?.length ? durationRange.values[0] : durationRange.min}s</span>
+                                        <span>{durationRange.values?.length ? durationRange.values[durationRange.values.length - 1] : durationRange.max}s</span>
+                                    </div>
+                                </div>
+                                <div className="inline-flex h-10 items-center gap-1 rounded-xl bg-[var(--surface-inset)] px-3">
+                                    <input
+                                        type="number"
+                                        aria-label="输入视频时长"
+                                        min={durationRange.min}
+                                        max={durationRange.max}
+                                        value={currentDuration}
+                                        className="w-10 bg-transparent text-center text-[14px] font-medium text-[var(--ink-1)] outline-none"
+                                        onChange={(event) => {
+                                            if (!event.target.value) return;
+                                            onChangeGenerationPreference("video", { seconds: durationRange.normalize(Number(event.target.value)) });
+                                        }}
+                                    />
+                                    <span className="text-[12px] text-[var(--ink-3)]">s</span>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                >
+                    <Button type="text" className={creativeComposerToolButtonClass(durationPickerOpen)} icon={<Clock className="size-4" />} aria-haspopup="menu" aria-expanded={durationPickerOpen}>
+                        <span className="text-[13px] font-medium">{currentDuration}s</span>
+                    </Button>
+                </Popover>
+            ) : null}
         </>
     );
 }

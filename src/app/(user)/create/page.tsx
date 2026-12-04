@@ -33,6 +33,7 @@ import { CreativeAssetsPanel } from "./components/creative-assets-panel";
 import { applyAgentGenerationCapability, shouldShowVideoFrameControls } from "./components/creative-composer-video-mode";
 import { CreativeConversationList } from "./components/creative-conversation-list";
 import { CreateBannerCarousel } from "./components/create-banner-carousel";
+import { SkillHoverPreview } from "./components/skill-preview";
 import { CreateFeatureRow } from "./components/create-feature-row";
 import { PROJECTS_CHANGED_EVENT } from "@/components/layout/sidebar-projects";
 import { writeCanvasAgentSeed } from "@/lib/canvas-agent-seed";
@@ -44,7 +45,7 @@ import { CreateInspirationGallery } from "./components/create-inspiration-galler
 import { CreateSidePanel } from "./components/create-side-panel";
 import { CreativeEmptyChat } from "./components/creative-empty-chat";
 import { CREATIVE_RESULT_ACTION_EVENT, type CreativeResultAction } from "./components/creative-media-result";
-import { CreativeMessages } from "./components/creative-messages";
+import { CreativeMessages, CREATIVE_DELETE_ROUND_EVENT, CREATIVE_REEDIT_EVENT, CREATIVE_REGENERATE_EVENT, CREATIVE_USE_PROMPT_EVENT } from "./components/creative-messages";
 import { publicCreativeAssetPrompt, remapCreativeAssetReferences } from "./components/creative-asset-mention";
 import { createConversationHref, createConversationIdFromSearch } from "./create-conversation-navigation";
 import { creativeConversationScrollTransition } from "./create-conversation-scroll";
@@ -82,12 +83,10 @@ export default function CreatePage() {
     const [skillsLoading, setSkillsLoading] = useState(true);
     const [selectedSkillId, setSelectedSkillId] = useState<string>();
     const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
-    const [smartPlanning, setSmartPlanning] = useState(true);
     const [creationMode, setCreationMode] = useState<"agent" | CreativeGenerationMode>("image");
     /* 首页参照即梦：「生成」只做图片 / 视频；「Agent 画布」把需求带进一块新画布，由画布里的 Agent 编排 */
     const [homeTab, setHomeTab] = useState<"generate" | "canvas">("generate");
     const [startingCanvas, setStartingCanvas] = useState(false);
-    const [skillPickerSignal, setSkillPickerSignal] = useState(0);
     const [generationPreferences, setGenerationPreferences] = useState<CreativeGenerationPreferences>({});
     const searchParams = useSearchParams();
     /* ?new=1 表示「刚点过新建对话」：清空消息但留在对话视图，
@@ -125,6 +124,7 @@ export default function CreatePage() {
     const selectedModels = modelOptions.filter((model) => selectedModelIds.includes(model.id));
     const selectedVideoModels = selectedModels.filter((model) => model.capability === "video");
     const defaultVideoModelId = config.videoModel || publicSettings?.defaultModels?.videoModel || "";
+    const defaultImageModelId = config.imageModel || publicSettings?.defaultModels?.imageModel || "";
     const defaultVideoModel = modelOptions.find((model) => model.id.toLowerCase() === defaultVideoModelId.toLowerCase());
     const videoCapabilityModels = selectedVideoModels.length ? selectedVideoModels : defaultVideoModel ? [defaultVideoModel] : [];
     const videoReferenceProfile = creativeSelectedModelProfile(videoCapabilityModels, "video");
@@ -194,6 +194,16 @@ export default function CreatePage() {
             active = false;
         };
     }, []);
+
+    /* 首页生图/生视频：用户未手动选模型时，默认选中后台配置的默认模型 */
+    useEffect(() => {
+        if (creationMode !== "image" && creationMode !== "video") return;
+        if (selectedModelIds.length > 0) return;
+        const defaultId = creationMode === "video" ? defaultVideoModelId : defaultImageModelId;
+        if (!defaultId) return;
+        const target = modelOptions.find((model) => model.id.toLowerCase() === defaultId.toLowerCase() && model.capability === creationMode);
+        if (target) setSelectedModelIds([target.id]);
+    }, [creationMode, defaultImageModelId, defaultVideoModelId, modelOptions, selectedModelIds]);
 
     useEffect(() => {
         if (initialConversationRestoredRef.current) return;
@@ -335,8 +345,6 @@ export default function CreatePage() {
     }, [agent.conversationId, agent.conversationLoading, agent.messages.length]);
 
     const openConversation = (id: string) => {
-        /* 首页默认是「生成·图片」；回到历史对话时恢复 Agent 模式 */
-        setCreationMode("agent");
         router.push(createConversationHref(id));
         void openAgentConversation(id).catch((error) => {
             message.error(error instanceof Error ? error.message : "打开对话失败");
@@ -348,7 +356,6 @@ export default function CreatePage() {
     const newConversation = () => {
         // 先立标记再清消息，避免清空到路由生效之间闪一帧主页
         setNewChatPending(true);
-        setCreationMode("agent");
         newAgentConversation();
         setHistoryOpen(false);
         setAssetsOpen(false);
@@ -377,10 +384,6 @@ export default function CreatePage() {
                 message.error(error instanceof Error ? error.message : "新建画布失败");
                 setStartingCanvas(false);
             }
-            return;
-        }
-        if (!smartPlanning && !selectedModelIds.length) {
-            message.warning("请选择一个模型，或重新开启智能规划");
             return;
         }
         const videoPreference = generationPreferences.video;
@@ -412,7 +415,7 @@ export default function CreatePage() {
                 await agent.submit(prompt, {
                     publicPrompt: publicCreativeAssetPrompt(prompt),
                     skillIds: selectedSkillId ? [selectedSkillId] : [],
-                    ...(!smartPlanning && selectedModelIds.length ? { modelIds: selectedModelIds } : {}),
+                    ...(selectedModelIds.length ? { modelIds: selectedModelIds } : {}),
                     ...(Object.keys(preferences).length ? { preferences } : {}),
                 })
             ) {
@@ -548,7 +551,6 @@ export default function CreatePage() {
 
     const selectModel = (model: (typeof modelOptions)[number]) => {
         setSelectedModelIds([model.id]);
-        setSmartPlanning(false);
         setGenerationPreferences((preferences) => reconcileCreativeGenerationPreferences(preferences, [model]));
         window.requestAnimationFrame(() => inputRef.current?.focus());
     };
@@ -569,11 +571,9 @@ export default function CreatePage() {
         });
         if (mode === "agent") {
             setSelectedModelIds([]);
-            setSmartPlanning(true);
             return;
         }
         setSelectedModelIds([]);
-        setSmartPlanning(true);
     };
 
     const changeGenerationCapability = (capability: CreativeGenerationMode) => {
@@ -735,6 +735,67 @@ export default function CreatePage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps -- agent.selectAsset 每次渲染都是新函数，只需最新闭包
     }, [updatePrompt]);
 
+    /* 生成结果「使用提示词」：把该轮提示词填回输入框 */
+    useEffect(() => {
+        const onUsePrompt = (event: Event) => {
+            const text = (event as CustomEvent<{ text?: string }>).detail?.text;
+            if (typeof text !== "string" || !text.trim()) return;
+            updatePrompt(text);
+            window.requestAnimationFrame(() => inputRef.current?.focus());
+        };
+        window.addEventListener(CREATIVE_USE_PROMPT_EVENT, onUsePrompt);
+        return () => window.removeEventListener(CREATIVE_USE_PROMPT_EVENT, onUsePrompt);
+    }, [updatePrompt]);
+
+    /* 重新编辑：回填提示词，并恢复该轮的创作类型、参数与模型 */
+    useEffect(() => {
+        const onReedit = (event: Event) => {
+            const detail = (event as CustomEvent<{ text?: string; mode?: CreativeGenerationMode; preferences?: CreativeGenerationPreferences; modelIds?: string[] }>).detail || {};
+            if (typeof detail.text !== "string" || !detail.text.trim()) return;
+            updatePrompt(detail.text);
+            if (detail.mode) setCreationMode(detail.mode);
+            if (detail.preferences) setGenerationPreferences(detail.preferences);
+            if (detail.modelIds?.length) setSelectedModelIds(detail.modelIds);
+            window.requestAnimationFrame(() => inputRef.current?.focus());
+        };
+        window.addEventListener(CREATIVE_REEDIT_EVENT, onReedit);
+        return () => window.removeEventListener(CREATIVE_REEDIT_EVENT, onReedit);
+    }, [updatePrompt]);
+
+    /* 重新生成：用同一提示词、参数与模型再跑一次 */
+    useEffect(() => {
+        const onRegenerate = (event: Event) => {
+            const detail = (event as CustomEvent<{ text?: string; assetIds?: string[]; preferences?: CreativeGenerationPreferences; modelIds?: string[] }>).detail || {};
+            if (typeof detail.text !== "string" || !detail.text.trim()) return;
+            void agent
+                .submit(detail.text, {
+                    publicPrompt: publicCreativeAssetPrompt(detail.text),
+                    ...(detail.assetIds?.length ? { assetIds: detail.assetIds } : {}),
+                    ...(detail.preferences ? { preferences: detail.preferences } : {}),
+                    ...(detail.modelIds?.length ? { modelIds: detail.modelIds } : {}),
+                })
+                .catch((error: unknown) => message.error(error instanceof Error ? error.message : "重新生成失败"));
+        };
+        window.addEventListener(CREATIVE_REGENERATE_EVENT, onRegenerate);
+        return () => window.removeEventListener(CREATIVE_REGENERATE_EVENT, onRegenerate);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 事件里取最新的 agent.submit
+    }, [agent.submit, message]);
+
+    /* 删除本批次：后端清库 + 本地移除该轮 */
+    useEffect(() => {
+        const onDeleteRound = (event: Event) => {
+            const { runId, messageIds } = (event as CustomEvent<{ runId?: string; messageIds?: string[] }>).detail || {};
+            if (!runId) return;
+            void agent
+                .removeRound(runId, messageIds || [])
+                .then(() => message.success("已删除本批次"))
+                .catch((error: unknown) => message.error(error instanceof Error ? error.message : "删除本批次失败"));
+        };
+        window.addEventListener(CREATIVE_DELETE_ROUND_EVENT, onDeleteRound);
+        return () => window.removeEventListener(CREATIVE_DELETE_ROUND_EVENT, onDeleteRound);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [agent.removeRound, message]);
+
     /* ⌘K / Ctrl+K 聚焦输入框 */
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
@@ -790,12 +851,10 @@ export default function CreatePage() {
             selectedSkill={selectedSkill}
             models={modelOptions}
             selectedModels={selectedModels}
-            smartPlanning={smartPlanning}
             creationMode={creationMode}
-            openSkillPickerSignal={skillPickerSignal}
             allowSkills={showConversation || homeTab === "canvas"}
-            modeOptions={showConversation ? undefined : homeTab === "canvas" ? ["agent"] : ["image", "video"]}
-            placeholder={showConversation ? undefined : homeTab === "canvas" ? "描述你的创作需求，Agent 会在一块新画布上帮你拆解并编排图片、视频和音频" : creationMode === "video" ? "请描述你想生成的视频" : "请描述你想生成的图片"}
+            modeOptions={homeTab === "canvas" ? ["agent"] : ["image", "video", "audio"]}
+            placeholder={showConversation ? undefined : homeTab === "canvas" ? "描述你的创作需求，Agent 会在一块新画布上帮你拆解并编排图片、视频和音频" : creationMode === "video" ? "请描述你想生成的视频" : creationMode === "audio" ? "请描述你想生成的音频" : "请描述你想生成的图片"}
             generationPreferences={generationPreferences}
             referenceProfile={videoReferenceActive ? videoReferenceProfile : undefined}
             estimatedVideoCost={videoReferenceActive ? estimatedVideoCost : estimatedImageCost}
@@ -814,16 +873,6 @@ export default function CreatePage() {
             onSelectSkill={selectSkill}
             onRemoveSkill={() => setSelectedSkillId(undefined)}
             onSelectModel={selectModel}
-            onClearModels={() => {
-                setSelectedModelIds([]);
-                setSmartPlanning(true);
-            }}
-            onToggleSmartPlanning={() => {
-                setSmartPlanning((enabled) => {
-                    if (!enabled) setSelectedModelIds([]);
-                    return !enabled;
-                });
-            }}
             onChangeCreationMode={changeCreationMode}
             onChangeGenerationCapability={changeGenerationCapability}
             onChangeGenerationPreference={changeGenerationPreference}
@@ -897,19 +946,6 @@ export default function CreatePage() {
                 {/* 右侧浮层展开时给对话让出宽度，消息不会被面板压住 */}
                 <div className={cn("relative flex min-w-0 flex-1 flex-col transition-[padding] duration-200", (historyOpen || assetsOpen) && "lg:pr-[calc(var(--announcement-drawer-width,340px)+28px)]")}>
                     {/* 主页只留首屏内容：历史 / 资产是「对话里」的工具，进了对话才出现 */}
-                    {showConversation && hasConversation ? (
-                        <CreateConversationTitle
-                            title={agent.conversations.find((item) => item.id === agent.conversationId)?.title || "新对话"}
-                            onRename={async (title) => {
-                                if (!agent.conversationId) return;
-                                try {
-                                    await agent.renameConversation(agent.conversationId, title);
-                                } catch (error) {
-                                    message.error(error instanceof Error ? error.message : "修改标题失败");
-                                }
-                            }}
-                        />
-                    ) : null}
                     <div className={cn("pointer-events-none absolute right-3 top-3 z-30 flex items-center gap-0.5 sm:right-5", !showConversation && "hidden")} data-testid="creative-page-tools">
                         {hasConversation ? (
                             <Tooltip title="新建对话" placement="bottom">
@@ -1001,6 +1037,7 @@ export default function CreatePage() {
                         ) : showConversation ? (
                             <CreativeMessages
                                 messages={agent.messages}
+                                presentation={creationMode === "agent" ? "agent" : "gen"}
                                 assets={agent.assets}
                                 loading={agent.conversationLoading}
                                 projectLinks={agent.projectLinks}
@@ -1032,7 +1069,19 @@ export default function CreatePage() {
                                     <div className="relative z-10 text-center">
                                         <h1 className="sr-only">{siteTitle} 创作 Agent</h1>
                                         <CreateHeroHeadline />
-                                        <div role="tablist" aria-label="创作方式" data-testid="create-home-tabs" className="mx-auto mt-3 inline-flex rounded-full bg-white/15 p-1 backdrop-blur-xl dark:bg-white/10 sm:mt-3.5">
+                                        <div role="tablist" aria-label="创作方式" data-testid="create-home-tabs" className="relative mx-auto mt-3 inline-flex rounded-full bg-black/[0.06] p-0 backdrop-blur-xl dark:bg-white/20 sm:mt-3.5">
+                                            {/* 选中态滑块：圆头胶囊，四周 2px 内边距，悬在轨道里；浅色纯白、深色叠柔光渐变 */}
+                                            <span
+                                                aria-hidden
+                                                className="pointer-events-none absolute inset-y-[2px] w-[calc(50%-4px)] overflow-hidden rounded-full bg-white transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)]"
+                                                style={{ left: homeTab === "canvas" ? "calc(50% + 2px)" : "2px" }}
+                                            >
+                                                <span
+                                                    aria-hidden
+                                                    className="absolute inset-0 opacity-0 transition-opacity duration-300 dark:opacity-100"
+                                                    style={{ background: "radial-gradient(130% 170% at 10% 35%, #ffd8b0 0%, rgba(255,216,176,0) 55%), radial-gradient(130% 170% at 90% 65%, #c9e2ff 0%, rgba(201,226,255,0) 55%), #ffffff" }}
+                                                />
+                                            </span>
                                             {([
                                                 { key: "generate", label: "生成" },
                                                 { key: "canvas", label: "Agent 画布" },
@@ -1044,10 +1093,10 @@ export default function CreatePage() {
                                                     aria-selected={homeTab === tab.key}
                                                     onClick={() => changeHomeTab(tab.key)}
                                                     /* 全局 .workspace-shell button 的文字色带 !important，选中态的反色只能写在 style 里 */
-                                                    style={homeTab === tab.key ? { color: "var(--surface-canvas)", backgroundColor: "var(--ink-1)" } : undefined}
+                                                    style={homeTab === tab.key ? { color: "#1f2328" } : undefined}
                                                     className={cn(
-                                                        "h-9 min-w-[120px] rounded-full px-6 text-[14px] font-medium transition-colors sm:min-w-[150px]",
-                                                        homeTab === tab.key ? "shadow-sm" : "text-[var(--ink-2)] hover:text-[var(--ink-1)]",
+                                                        "relative z-10 h-9 w-[120px] rounded-full px-6 text-[14px] font-medium transition-colors duration-300 sm:w-[150px]",
+                                                        homeTab === tab.key ? "" : "text-[var(--ink-2)] hover:text-[var(--ink-1)]",
                                                     )}
                                                 >
                                                     {tab.label}
@@ -1068,41 +1117,38 @@ export default function CreatePage() {
                                     {/* 占位锚点：任何时候都留在输入区原位，既托住滚动位置，也作为“输入框底边”的测量基准 */}
                                     <div ref={dockAnchorRef} aria-hidden data-testid="creative-composer-dock-anchor" className={cn("w-full shrink-0", homeDocked && "mt-5 sm:mt-8")} style={{ height: homeDocked ? dockSpacerHeight : 0 }} />
                                     {/* 快捷 Skill（参照 Seko）：带缩略图的胶囊卡片，选中高亮；末尾「更多 Skill」打开完整选择器 */}
-                                    <div data-testid="create-skill-shortcuts" className="hide-scrollbar mt-3 flex w-full max-w-[1200px] min-w-0 items-center justify-start gap-2 overflow-x-auto py-1 sm:mt-4 sm:justify-center">
+                                    <div data-testid="create-skill-shortcuts" className="hide-scrollbar mt-5 flex w-full max-w-[1200px] min-w-0 items-center justify-start gap-2 overflow-x-auto py-1 sm:mt-6 sm:justify-center">
                                         {skillsLoading
                                             ? Array.from({ length: 4 }, (_, index) => <span key={index} className="h-11 w-36 shrink-0 animate-pulse rounded-xl bg-[var(--surface-inset)]" />)
                                             : skills.slice(0, 5).map((skill) => {
                                                   const cover = skillPresentation(skill).cover;
                                                   const active = selectedSkillId === skill.id;
                                                   return (
-                                                      <button
-                                                          key={skill.id}
-                                                          type="button"
-                                                          aria-pressed={active}
-                                                          aria-label={`使用 ${skill.name} Skill`}
-                                                          title={skill.description}
-                                                          onClick={() => (active ? setSelectedSkillId(undefined) : selectSkill(skill))}
-                                                          className={cn(
-                                                              "group inline-flex h-11 shrink-0 items-center gap-2.5 rounded-xl bg-white/55 py-1 pl-1 pr-3.5 text-[13.5px] font-medium text-[var(--ink-1)] shadow-[0_1px_2px_rgba(17,17,19,0.05),inset_0_0_0_1px_var(--hairline)] backdrop-blur-xl transition hover:-translate-y-px hover:bg-white/70 hover:shadow-[0_6px_16px_-8px_rgba(17,17,19,0.25),inset_0_0_0_1px_var(--hairline)] dark:bg-white/10 dark:hover:bg-white/20",
-                                                              active && "shadow-[inset_0_0_0_1.5px_var(--ink-1)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-1)]",
-                                                          )}
-                                                      >
-                                                          {cover ? (
-                                                              <img src={cover} alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] bg-[var(--surface-inset)] object-cover" loading="eager" decoding="async" />
-                                                          ) : (
-                                                              <span className="grid size-9 shrink-0 place-items-center rounded-[9px] bg-[var(--brand-soft)] text-[14px] text-[var(--brand-600)]">{Array.from(skill.name)[0]}</span>
-                                                          )}
-                                                          {skill.name}
-                                                      </button>
+                                                      <SkillHoverPreview key={skill.id} skill={skill} onUse={() => selectSkill(skill)}>
+                                                          <button
+                                                              type="button"
+                                                              aria-pressed={active}
+                                                              aria-label={`使用 ${skill.name} Skill`}
+                                                              onClick={() => (active ? setSelectedSkillId(undefined) : selectSkill(skill))}
+                                                              className={cn(
+                                                                  "group inline-flex h-11 shrink-0 items-center gap-2.5 rounded-xl bg-white/55 py-1 pl-1 pr-3.5 text-[13.5px] font-medium text-[var(--ink-1)] shadow-[0_1px_2px_rgba(17,17,19,0.05),inset_0_0_0_1px_var(--hairline)] backdrop-blur-xl transition hover:-translate-y-px hover:bg-white/70 hover:shadow-[0_6px_16px_-8px_rgba(17,17,19,0.25),inset_0_0_0_1px_var(--hairline)] dark:bg-white/10 dark:hover:bg-white/20",
+                                                                  active && "shadow-[inset_0_0_0_1.5px_var(--ink-1)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-1)]",
+                                                              )}
+                                                          >
+                                                              {cover ? (
+                                                                  <img src={cover} alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] bg-[var(--surface-inset)] object-cover" loading="eager" decoding="async" />
+                                                              ) : (
+                                                                  <span className="grid size-9 shrink-0 place-items-center rounded-[9px] bg-[var(--brand-soft)] text-[14px] text-[var(--brand-600)]">{Array.from(skill.name)[0]}</span>
+                                                              )}
+                                                              {skill.name}
+                                                          </button>
+                                                      </SkillHoverPreview>
                                                   );
                                               })}
                                         {!skillsLoading && skills.length ? (
                                             <button
                                                 type="button"
-                                                onClick={() => {
-                                                    if (!showConversation && homeTab !== "canvas") changeHomeTab("canvas");
-                                                    setSkillPickerSignal((value) => value + 1);
-                                                }}
+                                                onClick={() => router.push("/skills")}
                                                 style={{ color: "var(--brand-600)" }}
                                                 className="inline-flex h-11 shrink-0 items-center gap-0.5 rounded-xl bg-white/55 px-3.5 text-[13.5px] font-medium text-[var(--brand-600)] shadow-[inset_0_0_0_1px_var(--hairline)] backdrop-blur-xl transition hover:bg-white/70 dark:bg-white/10 dark:hover:bg-white/20"
                                             >
@@ -1115,7 +1161,7 @@ export default function CreatePage() {
                                     <CreateBannerCarousel />
                                 </div>
                                 {/* 社区作品区：纯文字 tab + 分类（吸顶）、瀑布流、悬停播视频、滚动自动续页 */}
-                                <div className="mx-auto w-full max-w-[1600px] px-2.5 pb-24 sm:px-8">
+                                <div className="mx-auto w-full max-w-[1920px] px-2 pb-24 sm:px-8">
                                     <CreateInspirationGallery
                                         onUsePrompt={usePublicPrompt}
                                         onUseImage={usePublicImage}
@@ -1217,7 +1263,7 @@ function CreateHeroHeadline() {
             {HERO_HEADLINES.map((text, i) => (
                 <span
                     key={text}
-                    className={cn("absolute inset-x-0 whitespace-nowrap transition-[opacity,transform] duration-500", i === index ? "translate-y-0 opacity-100 delay-500" : "-translate-y-1 opacity-0 delay-0")}
+                    className={cn("absolute left-1/2 -translate-x-1/2 whitespace-nowrap transition-[opacity,transform] duration-500", i === index ? "translate-y-0 opacity-100 delay-500" : "-translate-y-1 opacity-0 delay-0")}
                 >
                     {text}
                 </span>
@@ -1232,41 +1278,4 @@ function canvasTitleFromPrompt(text: string) {
     return firstLine.length > 18 ? `${firstLine.slice(0, 18)}…` : firstLine || "未命名画布";
 }
 
-/** 对话页顶部标题：点一下就地改名，回车保存，Esc 取消 */
-function CreateConversationTitle({ title, onRename }: { title: string; onRename: (title: string) => Promise<void> }) {
-    const [editing, setEditing] = useState(false);
-    const [draft, setDraft] = useState(title);
-    useEffect(() => {
-        if (!editing) setDraft(title);
-    }, [editing, title]);
-    const commit = async () => {
-        const value = draft.trim();
-        setEditing(false);
-        if (value && value !== title) await onRename(value);
-    };
-    return (
-        <div data-testid="creative-conversation-title" className="pointer-events-none absolute left-1/2 top-3 z-30 flex h-9 max-w-[min(480px,calc(100%-220px))] -translate-x-1/2 items-center">
-            {editing ? (
-                <input
-                    autoFocus
-                    value={draft}
-                    maxLength={60}
-                    aria-label="对话标题"
-                    onChange={(event) => setDraft(event.target.value)}
-                    onBlur={() => void commit()}
-                    onKeyDown={(event) => {
-                        if (event.key === "Enter") void commit();
-                        if (event.key === "Escape") setEditing(false);
-                    }}
-                    className="pointer-events-auto h-8 w-80 max-w-full rounded-lg bg-[var(--surface-panel)] px-3 text-center text-[14px] font-medium text-[var(--ink-1)] shadow-[inset_0_0_0_1.5px_var(--ink-3)] outline-none"
-                />
-            ) : (
-                <Tooltip title="点击重命名" placement="bottom">
-                    <button type="button" onClick={() => setEditing(true)} className="pointer-events-auto h-8 max-w-full truncate rounded-lg px-3 text-[14px] font-medium text-[var(--ink-1)] transition-colors hover:bg-[var(--surface-soft)]">
-                        {title}
-                    </button>
-                </Tooltip>
-            )}
-        </div>
-    );
-}
+

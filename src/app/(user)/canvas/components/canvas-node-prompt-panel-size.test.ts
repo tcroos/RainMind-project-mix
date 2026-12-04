@@ -7,26 +7,35 @@ async function source(name: string) {
 }
 
 describe("Canvas prompt panel reference sizing", () => {
-    it("sizes and places the panel through the viewport-aware helper instead of a fixed 685px panel", async () => {
+    it("switches to the tier's first model when the current model does not belong to the new tier", async () => {
+        const panel = await source("canvas-node-prompt-panel.tsx");
+        // 切档位后模型必须跟着档位走，否则选择器显示不属于该档位的旧模型、模型名变长把参数行挤爆
+        expect(panel).toContain("const selectVideoTier = (next: string) => {");
+        expect(panel).toContain("const selectImageTier = (next: string) => {");
+        expect(panel).toContain("const nextModels = tierModels.get(next) || [];");
+        expect(panel).toContain("const nextModels = imageTierModels.get(next) || [];");
+        expect(panel.match(/nextModels\.length && !nextModels\.includes\(config\.model\)/g)?.length).toBe(2);
+        // 换模型时同时按新模型能力校正尺寸/清晰度/秒数，避免旧模型参数残留
+        expect(panel).toContain('canvasModelConfigPatch(config, nextModels[0], "video")');
+        expect(panel).toContain('canvasModelConfigPatch(config, nextModels[0], "image")');
+    });
+
+    it("sizes the panel from the node width instead of a fixed 960px panel", async () => {
         const node = await source("canvas-node.tsx");
-        expect(node).toContain("promptPanelWidth(nodeRect.width, surfaceRect.width)");
-        expect(node).toContain("computePromptPanelPosition(");
+        expect(node).toContain("Math.max(685, Math.min(760, data.width))");
+        expect(node).toContain("nodeRect.bottom + 12 - surfaceRect.top");
         expect(node).toContain('minHeight: "238px"');
-        expect(node).not.toContain("Math.max(685, Math.min(760, data.width))");
-        expect(node).not.toContain("nodeRect.bottom + 12 - surfaceRect.top");
+        expect(node).not.toContain("promptPanelWidth(nodeRect.width, surfaceRect.width)");
+        expect(node).not.toContain("computePromptPanelPosition(");
         expect(node).not.toContain("w-[960px]");
     });
 
-    it("wraps the tool row instead of hiding controls in a scrollbar-less scroller (style-review N1)", async () => {
+    it("keeps the tool row on a single line with horizontal overflow", async () => {
         const panel = await source("canvas-node-prompt-panel.tsx");
-        // 工具区可换行、不横向滚动；不再挂 .canvas-composer-tools（它的 <440px 容器查询会把模型按钮压成 32px）
-        expect(panel).toContain('<div className="flex min-w-0 flex-[1_1_0%] flex-wrap items-center gap-1.5" data-canvas-composer-tools>');
-        expect(panel).not.toContain("hide-scrollbar");
-        expect(panel).not.toContain("canvas-composer-tools flex");
-        expect(panel).not.toMatch(/mt-auto[^"]*overflow-x-auto/);
-        // 积分 + 发送是独立一组，ml-auto 钉在右下角，不参与工具区换行
-        expect(panel).toContain('<div className="ml-auto flex shrink-0 items-center gap-1" data-canvas-composer-actions>');
-        expect(panel).toMatch(/"mt-auto items-end gap-x-2 gap-y-1 pt-2\.5/);
+        // 回退到旧版：工具区单行，放不下时横向滚动；恢复 .canvas-composer-tools 类
+        expect(panel).toContain('canvas-composer-tools flex min-w-0 flex-1 items-center gap-2');
+        expect(panel).toMatch(/mt-auto flex-nowrap gap-2 overflow-x-auto/);
+        expect(panel).not.toContain('flex-\[1_1_0%\] flex-wrap items-center gap-1.5');
     });
 
     it("expresses the empty model state only inside the picker, with ellipsis and the canvas warning colour", async () => {

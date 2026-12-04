@@ -115,13 +115,15 @@ describe("Canvas Agent current-turn references", () => {
             readFile(resolve(process.cwd(), "src/app/(user)/canvas/components/canvas-video-settings-popover.tsx"), "utf8"),
         ]);
 
-        expect(imageSettings).toContain('triggerIcon={<SlidersHorizontal className="size-4" />}');
-        expect(videoSettings).toContain('triggerIcon={<SlidersHorizontal className="size-4" />}');
+        expect(imageSettings).toContain('icon={<SlidersHorizontal className="size-4" />}');
+        expect(videoSettings).toContain('icon={<SlidersHorizontal className="size-4" />}');
         expect(imageSettings).toContain("canvasImagePreferenceSummary(preferences, fixedSizeLabel)");
-        expect(imageSettings).toContain('triggerLabelClassName="whitespace-nowrap text-left !overflow-visible !text-clip"');
+        expect(imageSettings).toContain("<CanvasSettingsPopoverShell");
+        expect(imageSettings).toContain("syncKey={preferences.image?.size}");
         expect(imageSettings).toContain('count > 1 ? ` · ${count}张` : ""');
         expect(videoSettings).toContain("canvasVideoPreferenceSummary(preferences)");
-        expect(videoSettings).toContain('triggerLabelClassName="whitespace-nowrap text-left !overflow-visible !text-clip"');
+        expect(videoSettings).toContain("<CanvasSettingsPopoverShell");
+        expect(videoSettings).toContain("syncKey={preferences.video?.size}");
     });
 
     it("clears submitted references before creating the backend run", async () => {

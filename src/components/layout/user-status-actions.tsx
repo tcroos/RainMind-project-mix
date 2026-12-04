@@ -535,7 +535,7 @@ export function AccountRailBar({ expanded }: { expanded: boolean }) {
     }
 
     return (
-        <div className={cn("flex items-center gap-1", expanded ? "w-full" : "w-14 flex-col gap-1.5")}>
+        <div className={cn("flex items-center gap-1", expanded ? "w-full" : "w-14 flex-col-reverse gap-1.5")}>
             <Popover
                 rootClassName="account-menu-popover"
                 open={open}
@@ -597,11 +597,15 @@ export function AccountRailBar({ expanded }: { expanded: boolean }) {
                     aria-label="积分与套餐"
                     title="积分与套餐"
                     /* 不加胶囊底色：和左边的名字同属一行文字信息，
-                     * 一有底色就会被读成「按钮压在账号行上」，破坏整行的干净。 */
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-1 text-[13px] font-semibold tabular-nums text-[var(--ink-2)] transition-colors hover:text-[var(--ink-1)]"
+                     * 一有底色就会被读成「按钮压在账号行上」，破坏整行的干净。
+                     * 收起态：符号在上、数字在下，纵向排布。 */
+                    className={cn(
+                        "inline-flex shrink-0 items-center rounded-full px-1 font-semibold tabular-nums text-[var(--ink-2)] transition-colors hover:text-[var(--ink-1)]",
+                        expanded ? "h-7 gap-1 text-[13px]" : "h-auto flex-col gap-1 py-0.5",
+                    )}
                 >
-                    <CreditSymbol className="text-[14px] text-[var(--brand-600)]" />
-                    {formatCreditAmount(user.pointsBalance)}
+                    <CreditSymbol className={cn("text-[var(--brand-600)]", expanded ? "text-[14px]" : "text-[15px]")} />
+                    <span className={expanded ? undefined : "text-[11px] leading-none"}>{formatCreditAmount(user.pointsBalance)}</span>
                 </button>
             </Popover>
         </div>
