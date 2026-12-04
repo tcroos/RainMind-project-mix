@@ -1,11 +1,10 @@
 /**
  * 画布缩放边界与导航惯例（第 14 条）。
  *
- * 最小缩放原来是 30%：内容稍微铺开一点，「缩放到全部内容（Shift+1）」就被夹在 30%，远处的节点仍在屏幕外。
- * 现在降到 2%（Figma 是 2%）；缩放提交后节点按 LOD 档位渲染（canvas-live-scale.ts），低于 10% 的档位不再细分，
- * 所以低缩放不会额外放大渲染开销。
+ * 产品要求最小缩放停在 30%，不允许继续往下缩（滚轮/捏合/滑杆/快捷键/恢复视口统一夹在 30%）。
+ * 低于 30% 的档位已从 CANVAS_ZOOM_STEPS 移除，避免按档位缩小时又落回 30% 以下。
  */
-export const CANVAS_MIN_ZOOM = 0.02;
+export const CANVAS_MIN_ZOOM = 0.3;
 export const CANVAS_MAX_ZOOM = 5;
 
 export function clampCanvasZoom(k: number) {
@@ -14,10 +13,10 @@ export function clampCanvasZoom(k: number) {
 }
 
 /**
- * Ctrl/Cmd + = / -、缩放条 − / + 走的档位（与 Figma 的放大/缩小档位同一思路：低倍时步子小、高倍时步子大）。
- * 原来是 ±10 个百分点，在 2% 附近一步就会跳出好几倍，所以改成按档位走。
+ * Ctrl/Cmd + = / -、缩放条 − / + 走的档位（低倍时步子小、高倍时步子大）。
+ * 最低档位与 CANVAS_MIN_ZOOM 对齐在 30%。
  */
-export const CANVAS_ZOOM_STEPS = [0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.2, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4, 5] as const;
+export const CANVAS_ZOOM_STEPS = [0.3, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4, 5] as const;
 
 /** 从当前缩放走到下一个档位；当前值不在档位上时，先走到最近的那个方向上的档位 */
 export function stepCanvasZoom(k: number, direction: 1 | -1) {

@@ -17,10 +17,11 @@ import {
 const wheel = (input: Partial<CanvasWheelInput>): CanvasWheelInput => ({ deltaX: 0, deltaY: 0, deltaMode: 0, ctrlKey: false, metaKey: false, shiftKey: false, ...input });
 
 describe("canvas zoom limits", () => {
-    it("lets the canvas zoom out to 2% so Shift+1 can fit far-apart nodes", () => {
-        expect(CANVAS_MIN_ZOOM).toBe(0.02);
+    it("clamps the canvas zoom at 30% minimum", () => {
+        expect(CANVAS_MIN_ZOOM).toBe(0.3);
         expect(CANVAS_MAX_ZOOM).toBe(5);
-        expect(clampCanvasZoom(0.001)).toBe(0.02);
+        expect(clampCanvasZoom(0.001)).toBe(0.3);
+        expect(clampCanvasZoom(0.2)).toBe(0.3);
         expect(clampCanvasZoom(9)).toBe(5);
         expect(clampCanvasZoom(Number.NaN)).toBe(1);
     });
@@ -36,8 +37,8 @@ describe("stepCanvasZoom (Ctrl/Cmd + = / -, zoom bar − / +)", () => {
         expect(stepCanvasZoom(0.6, -1)).toBe(0.5);
     });
     it("stops at the bounds instead of jumping past them", () => {
-        expect(stepCanvasZoom(0.03, -1)).toBe(0.02);
-        expect(stepCanvasZoom(0.02, -1)).toBe(0.02);
+        expect(stepCanvasZoom(0.33, -1)).toBe(0.3);
+        expect(stepCanvasZoom(0.3, -1)).toBe(0.3);
         expect(stepCanvasZoom(5, 1)).toBe(5);
     });
     it("reaches the minimum from 100% in a bounded number of presses", () => {
@@ -58,10 +59,10 @@ describe("zoom slider (log scale)", () => {
         expect(canvasZoomToSlider(CANVAS_MAX_ZOOM)).toBe(CANVAS_ZOOM_SLIDER_MAX);
         expect(canvasSliderToZoom(0)).toBe(CANVAS_MIN_ZOOM);
         expect(canvasSliderToZoom(CANVAS_ZOOM_SLIDER_MAX)).toBe(CANVAS_MAX_ZOOM);
-        expect(canvasSliderToZoom(canvasZoomToSlider(0.25))).toBeCloseTo(0.25, 2);
+        expect(canvasSliderToZoom(canvasZoomToSlider(0.5))).toBeCloseTo(0.5, 2);
     });
-    it("gives the range below 100% more than half of the travel and snaps to 100%", () => {
-        expect(canvasZoomToSlider(1)).toBeGreaterThan(CANVAS_ZOOM_SLIDER_MAX / 2);
+    it("gives the range below 100% a meaningful share of the travel and snaps to 100%", () => {
+        expect(canvasZoomToSlider(1)).toBeGreaterThan(CANVAS_ZOOM_SLIDER_MAX / 3);
         expect(canvasSliderToZoom(canvasZoomToSlider(1) + 2)).toBe(1);
     });
 });
