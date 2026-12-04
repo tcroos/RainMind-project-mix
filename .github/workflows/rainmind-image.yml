@@ -1,0 +1,104 @@
+name: Build RainMind image
+
+# Builds a linux/amd64 image of this repo and pushes it to our own GHCR.
+# Manual trigger only. Nothing is built on push, so normal commits cost no minutes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag (default: short SHA)"
+        required: false
+        type: string
+      skip_checks:
+        description: "Skip lint/typecheck/test (emergency only)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  checks:
+    if: ${{ !inputs.skip_checks }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run lint
+      - run: pnpm run typecheck
+      - run: pnpm exec vitest run
+
+  build:
+    needs: [checks]
+    # runs even when checks were skipped
+    if: ${{ always() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute tags
+        id: meta
+        run: |
+          short="${GITHUB_SHA::12}"
+          tag="${{ inputs.tag }}"
+          [ -z "$tag" ] && tag="$short"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "image=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
+          echo "Building ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:$tag"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=rainmind-amd64
+          cache-to: type=gha,mode=max,scope=rainmind-amd64
+
+      - name: Summary
+        run: |
+          {
+            echo "### Image pushed"
+            echo ""
+            echo '```'
+            echo "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
+            echo "${{ steps.meta.outputs.image }}:latest"
+            echo '```'
+            echo ""
+            echo "Pull on the server:"
+            echo ""
+            echo '```bash'
+            echo "sudo docker pull ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,17 @@
+.git
+.idea
+.agents
+.codex
+.tmp
+.trellis
+data
+.next
+.data
+.e2e-artifacts
+.tmp
+node_modules
+out
+playwright-report
+*.log
+.env*
+!.env.example

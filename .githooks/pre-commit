@@ -1,0 +1,11 @@
+#!/bin/sh
+# pre-commit hook（P0 警告模式）
+# 1) 代码变更 → 按 docs-map 提醒更新文档
+# 2) 文档/Issue 字段校验（警告）
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+cd "$REPO_ROOT" || exit 0
+
+git diff --cached --name-only | node "D:/agent-project/sever/services/tools/docs/precommit-check.mjs" 2>/dev/null || true
+node "D:/agent-project/sever/services/tools/docs/check-docs.mjs" --warn 2>/dev/null || true
+exit 0

@@ -1,0 +1,26 @@
+#!/bin/sh
+# commit-msg hook（P0 警告模式）
+# 校验 commit 消息格式：<type>(<ID>): <说明>
+# 校验 Issue 文件存在：repo docs/issues 或 services docs/issues
+
+COMMIT_MSG_FILE="$1"
+MSG="$(cat "$COMMIT_MSG_FILE" 2>/dev/null | sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r$//')"
+
+case "$MSG" in
+  Merge*|Revert*|"fixup!"*) exit 0 ;;
+esac
+
+if ! echo "$MSG" | grep -Eq '^(fix|feat|refactor|docs|test|chore|perf)\((BUG|TASK|OPS)-[0-9]{3}\): .+'; then
+  echo "[docs] ⚠ commit 消息未按 '<type>(<ID>): 说明' 格式（P0 仅警告）" >&2
+  exit 0
+fi
+
+ID="$(echo "$MSG" | sed -nE 's/^[a-z]+\(([A-Z]+-[0-9]{3})\).*/\1/p' | head -n1)"
+FOUND=0
+if ls docs/issues/"$ID"*.md >/dev/null 2>&1; then FOUND=1; fi
+OPS_DIR="${DSH_OPS_ISSUES_DIR:-D:/agent-project/sever/services/docs/issues}"
+if ls "$OPS_DIR/$ID"*.md >/dev/null 2>&1; then FOUND=1; fi
+if [ "$FOUND" = "0" ]; then
+  echo "[docs] ⚠ 未找到 Issue $ID 文件（P0 仅警告）" >&2
+fi
+exit 0
