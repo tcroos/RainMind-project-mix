@@ -59,16 +59,18 @@ export function SkillHoverPreview({ skill, onUse, children }: { skill: AgentSkil
             <div className="p-3">
                 <p className="text-[13.5px] font-semibold text-[var(--ink-1)]">{skill.name}</p>
                 <p className="mt-1 line-clamp-2 text-[12px] leading-5 text-[var(--ink-3)]">{summary}</p>
-                <button
-                    type="button"
-                    onClick={() => {
-                        setHoverOpen(false);
-                        setDetailOpen(true);
-                    }}
-                    className="mt-2 inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--brand-600)] transition-opacity hover:opacity-80"
-                >
-                    简介 <ChevronRight className="size-3.5" />
-                </button>
+                <div className="mt-2 flex justify-end">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setHoverOpen(false);
+                            setDetailOpen(true);
+                        }}
+                        className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--brand-600)] transition-opacity hover:opacity-80"
+                    >
+                        简介 <ChevronRight className="size-3.5" />
+                    </button>
+                </div>
             </div>
         </div>
     );
@@ -123,21 +125,21 @@ export function SkillHoverPreview({ skill, onUse, children }: { skill: AgentSkil
                         ) : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-3 border-t border-[var(--hairline)] px-6 py-4">
+                        {skill.sourceUrl ? (
+                            <a href={skill.sourceUrl} target="_blank" rel="noreferrer noopener" className="text-[12px] text-[var(--ink-3)] transition-colors hover:text-[var(--ink-1)]">
+                                来源{skill.license ? ` · ${skill.license}` : ""}
+                            </a>
+                        ) : null}
                         <button
                             type="button"
                             onClick={() => {
                                 setDetailOpen(false);
                                 onUse?.();
                             }}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--ink-1)] px-5 text-[14px] font-medium text-[var(--surface-canvas)] transition-opacity hover:opacity-85"
+                            className="ml-auto inline-flex h-10 items-center gap-1.5 rounded-full bg-[var(--ink-1)] px-5 text-[14px] font-medium text-[var(--surface-canvas)] transition-opacity hover:opacity-85"
                         >
                             添加技能
                         </button>
-                        {skill.sourceUrl ? (
-                            <a href={skill.sourceUrl} target="_blank" rel="noreferrer noopener" className="ml-auto text-[12px] text-[var(--ink-3)] transition-colors hover:text-[var(--ink-1)]">
-                                来源{skill.license ? ` · ${skill.license}` : ""}
-                            </a>
-                        ) : null}
                     </div>
                 </div>
             </Modal>
