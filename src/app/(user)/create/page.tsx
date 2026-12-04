@@ -33,6 +33,7 @@ import { CreativeAssetsPanel } from "./components/creative-assets-panel";
 import { applyAgentGenerationCapability, shouldShowVideoFrameControls } from "./components/creative-composer-video-mode";
 import { CreativeConversationList } from "./components/creative-conversation-list";
 import { CreateBannerCarousel } from "./components/create-banner-carousel";
+import { SkillHoverPreview } from "./components/skill-preview";
 import { CreateFeatureRow } from "./components/create-feature-row";
 import { PROJECTS_CHANGED_EVENT } from "@/components/layout/sidebar-projects";
 import { writeCanvasAgentSeed } from "@/lib/canvas-agent-seed";
@@ -1123,25 +1124,25 @@ export default function CreatePage() {
                                                   const cover = skillPresentation(skill).cover;
                                                   const active = selectedSkillId === skill.id;
                                                   return (
-                                                      <button
-                                                          key={skill.id}
-                                                          type="button"
-                                                          aria-pressed={active}
-                                                          aria-label={`使用 ${skill.name} Skill`}
-                                                          title={skill.description}
-                                                          onClick={() => (active ? setSelectedSkillId(undefined) : selectSkill(skill))}
-                                                          className={cn(
-                                                              "group inline-flex h-11 shrink-0 items-center gap-2.5 rounded-xl bg-white/55 py-1 pl-1 pr-3.5 text-[13.5px] font-medium text-[var(--ink-1)] shadow-[0_1px_2px_rgba(17,17,19,0.05),inset_0_0_0_1px_var(--hairline)] backdrop-blur-xl transition hover:-translate-y-px hover:bg-white/70 hover:shadow-[0_6px_16px_-8px_rgba(17,17,19,0.25),inset_0_0_0_1px_var(--hairline)] dark:bg-white/10 dark:hover:bg-white/20",
-                                                              active && "shadow-[inset_0_0_0_1.5px_var(--ink-1)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-1)]",
-                                                          )}
-                                                      >
-                                                          {cover ? (
-                                                              <img src={cover} alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] bg-[var(--surface-inset)] object-cover" loading="eager" decoding="async" />
-                                                          ) : (
-                                                              <span className="grid size-9 shrink-0 place-items-center rounded-[9px] bg-[var(--brand-soft)] text-[14px] text-[var(--brand-600)]">{Array.from(skill.name)[0]}</span>
-                                                          )}
-                                                          {skill.name}
-                                                      </button>
+                                                      <SkillHoverPreview key={skill.id} skill={skill} onUse={() => selectSkill(skill)}>
+                                                          <button
+                                                              type="button"
+                                                              aria-pressed={active}
+                                                              aria-label={`使用 ${skill.name} Skill`}
+                                                              onClick={() => (active ? setSelectedSkillId(undefined) : selectSkill(skill))}
+                                                              className={cn(
+                                                                  "group inline-flex h-11 shrink-0 items-center gap-2.5 rounded-xl bg-white/55 py-1 pl-1 pr-3.5 text-[13.5px] font-medium text-[var(--ink-1)] shadow-[0_1px_2px_rgba(17,17,19,0.05),inset_0_0_0_1px_var(--hairline)] backdrop-blur-xl transition hover:-translate-y-px hover:bg-white/70 hover:shadow-[0_6px_16px_-8px_rgba(17,17,19,0.25),inset_0_0_0_1px_var(--hairline)] dark:bg-white/10 dark:hover:bg-white/20",
+                                                                  active && "shadow-[inset_0_0_0_1.5px_var(--ink-1)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-1)]",
+                                                              )}
+                                                          >
+                                                              {cover ? (
+                                                                  <img src={cover} alt="" width={36} height={36} className="size-9 shrink-0 rounded-[9px] bg-[var(--surface-inset)] object-cover" loading="eager" decoding="async" />
+                                                              ) : (
+                                                                  <span className="grid size-9 shrink-0 place-items-center rounded-[9px] bg-[var(--brand-soft)] text-[14px] text-[var(--brand-600)]">{Array.from(skill.name)[0]}</span>
+                                                              )}
+                                                              {skill.name}
+                                                          </button>
+                                                      </SkillHoverPreview>
                                                   );
                                               })}
                                         {!skillsLoading && skills.length ? (
