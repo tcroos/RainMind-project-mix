@@ -37,7 +37,7 @@ export function CreateBannerCarousel() {
     }, [count]);
 
     return (
-        <section className="mt-8 w-full sm:mt-10" aria-roledescription="carousel" aria-label="活动与推荐" data-testid="create-banner-carousel">
+        <section className="mt-12 w-full sm:mt-16" aria-roledescription="carousel" aria-label="活动与推荐" data-testid="create-banner-carousel">
             <div
                 className="relative overflow-hidden"
                 onMouseEnter={() => (pausedRef.current = true)}
