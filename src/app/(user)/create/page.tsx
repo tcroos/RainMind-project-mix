@@ -86,7 +86,6 @@ export default function CreatePage() {
     /* 首页参照即梦：「生成」只做图片 / 视频；「Agent 画布」把需求带进一块新画布，由画布里的 Agent 编排 */
     const [homeTab, setHomeTab] = useState<"generate" | "canvas">("generate");
     const [startingCanvas, setStartingCanvas] = useState(false);
-    const [skillPickerSignal, setSkillPickerSignal] = useState(0);
     const [generationPreferences, setGenerationPreferences] = useState<CreativeGenerationPreferences>({});
     const searchParams = useSearchParams();
     /* ?new=1 表示「刚点过新建对话」：清空消息但留在对话视图，
@@ -852,7 +851,6 @@ export default function CreatePage() {
             models={modelOptions}
             selectedModels={selectedModels}
             creationMode={creationMode}
-            openSkillPickerSignal={skillPickerSignal}
             allowSkills={showConversation || homeTab === "canvas"}
             modeOptions={homeTab === "canvas" ? ["agent"] : ["image", "video", "audio"]}
             placeholder={showConversation ? undefined : homeTab === "canvas" ? "描述你的创作需求，Agent 会在一块新画布上帮你拆解并编排图片、视频和音频" : creationMode === "video" ? "请描述你想生成的视频" : creationMode === "audio" ? "请描述你想生成的音频" : "请描述你想生成的图片"}
@@ -1149,10 +1147,7 @@ export default function CreatePage() {
                                         {!skillsLoading && skills.length ? (
                                             <button
                                                 type="button"
-                                                onClick={() => {
-                                                    if (!showConversation && homeTab !== "canvas") changeHomeTab("canvas");
-                                                    setSkillPickerSignal((value) => value + 1);
-                                                }}
+                                                onClick={() => router.push("/skills")}
                                                 style={{ color: "var(--brand-600)" }}
                                                 className="inline-flex h-11 shrink-0 items-center gap-0.5 rounded-xl bg-white/55 px-3.5 text-[13.5px] font-medium text-[var(--brand-600)] shadow-[inset_0_0_0_1px_var(--hairline)] backdrop-blur-xl transition hover:bg-white/70 dark:bg-white/10 dark:hover:bg-white/20"
                                             >

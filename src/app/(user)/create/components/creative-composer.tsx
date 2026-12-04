@@ -55,7 +55,6 @@ export function CreativeComposer({
     selectedModels,
     creationMode,
     modeOptions,
-    openSkillPickerSignal,
     allowSkills = true,
     placeholder,
     generationPreferences,
@@ -99,8 +98,6 @@ export function CreativeComposer({
     creationMode: "agent" | CreativeGenerationMode;
     /** 首页「生成 / Agent 画布」切换：限定可选的创作类型；只剩一项时不显示类型选择 */
     modeOptions?: ReadonlyArray<"agent" | CreativeGenerationMode>;
-    /** 每次变化（自增）都会打开 Skill 选择器 */
-    openSkillPickerSignal?: number;
     /** Skill 只在 Agent 下可用：首页「生成」时关闭（不显示标签、/ 不唤起选择器） */
     allowSkills?: boolean;
     /** 覆盖默认占位文案 */
@@ -133,10 +130,6 @@ export function CreativeComposer({
     useLayoutEffect(() => {
         setSkillTagWidth(skillTagRef.current?.offsetWidth || 0);
     }, [selectedSkill?.id, compact]);
-    /* 外部（首页「更多 Skill」）请求打开 Skill 选择器 */
-    useEffect(() => {
-        if (openSkillPickerSignal) setSkillPickerOpen(true);
-    }, [openSkillPickerSignal]);
     useEffect(() => {
         if (!allowSkills) setSkillPickerOpen(false);
     }, [allowSkills]);
