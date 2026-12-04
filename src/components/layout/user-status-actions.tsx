@@ -535,7 +535,7 @@ export function AccountRailBar({ expanded }: { expanded: boolean }) {
     }
 
     return (
-        <div className={cn("flex items-center gap-1", expanded ? "w-full" : "w-14 flex-col gap-1.5")}>
+        <div className={cn("flex items-center gap-1", expanded ? "w-full" : "w-14 flex-col-reverse gap-1.5")}>
             <Popover
                 rootClassName="account-menu-popover"
                 open={open}
