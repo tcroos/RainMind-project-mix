@@ -52,26 +52,31 @@ export const NEW_BLANK_CANVAS_HREF = "/canvas?mode=new";
 
 /* 注意：antd 的 a 标签基础样式不在 CSS layer 里，会压过 Tailwind 的背景/文字色，所以整卡背景色加了 !。 */
 /**
- * 第一列「新建空白画布」：深色点阵卡，居中「+」胶囊 + 文案，整卡可点，
- * 直接新建一张空白画布并进入（/canvas?mode=new）。
+ * 第一列「新建空白画布」点阵卡：浅色主题是灰卡（深色点阵/深字），深色主题是炭灰卡（亮色点阵/白字），
+ * 居中「+」胶囊 + 文案，整卡可点，直接新建一张空白画布并进入（/canvas?mode=new）。
  */
 function StartCard() {
     return (
         <Link
             href={NEW_BLANK_CANVAS_HREF}
             data-testid="create-feature-start"
-            className="group relative flex aspect-video w-[62vw] shrink-0 snap-start items-center justify-center overflow-hidden rounded-[14px] !bg-[linear-gradient(to_bottom,#0e0e10_0%,#18181b_38%,#202024_100%)] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.09),inset_0_14px_22px_-16px_rgba(0,0,0,0.75)] transition-[filter,box-shadow] duration-300 hover:brightness-[1.3] hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.18),inset_0_14px_22px_-16px_rgba(0,0,0,0.55),0_12px_30px_-14px_rgba(0,0,0,0.45)] sm:w-auto"
+            className="group relative flex aspect-video w-[62vw] shrink-0 snap-start items-center justify-center overflow-hidden rounded-[14px] !bg-[linear-gradient(to_bottom,#e4e4e7_0%,#ececee_38%,#f2f2f4_100%)] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.06),inset_0_14px_22px_-16px_rgba(0,0,0,0.18)] transition-[filter,box-shadow] duration-300 hover:brightness-[1.06] hover:shadow-[inset_0_0_0_1px_rgba(0,0,0,0.1),inset_0_14px_22px_-16px_rgba(0,0,0,0.12),0_12px_30px_-14px_rgba(0,0,0,0.16)] dark:!bg-[linear-gradient(to_bottom,#0e0e10_0%,#18181b_38%,#202024_100%)] dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.09),inset_0_14px_22px_-16px_rgba(0,0,0,0.75)] dark:hover:brightness-[1.3] dark:hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.18),inset_0_14px_22px_-16px_rgba(0,0,0,0.55),0_12px_30px_-14px_rgba(0,0,0,0.45)] sm:w-auto"
         >
             <span
                 aria-hidden
-                className="pointer-events-none absolute inset-0"
+                className="pointer-events-none absolute inset-0 dark:hidden"
+                style={{ backgroundImage: "radial-gradient(rgba(0,0,0,0.08) 1px, transparent 1.2px)", backgroundSize: "12px 12px" }}
+            />
+            <span
+                aria-hidden
+                className="pointer-events-none absolute inset-0 hidden dark:block"
                 style={{ backgroundImage: "radial-gradient(rgba(255,255,255,0.14) 1px, transparent 1.2px)", backgroundSize: "12px 12px" }}
             />
             <span className="relative z-10 inline-flex items-center gap-2.5">
-                <span className="inline-flex h-6 items-center justify-center rounded-full bg-[#d9d9dc] px-2 text-[#1c1c1f]">
+                <span className="inline-flex h-6 items-center justify-center rounded-full bg-white px-2 text-[#1c1c1f] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.06)] dark:bg-[#d9d9dc] dark:shadow-none">
                     <Plus className="size-3.5" strokeWidth={2.6} />
                 </span>
-                <span className="text-[15px] font-medium text-white">新建空白画布</span>
+                <span className="text-[15px] font-medium text-[var(--ink-1)]">新建空白画布</span>
             </span>
         </Link>
     );
