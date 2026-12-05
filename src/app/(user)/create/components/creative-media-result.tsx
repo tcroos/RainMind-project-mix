@@ -157,6 +157,16 @@ function validDimensions(asset: Pick<CreativeAsset, "width" | "height">) {
     return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : undefined;
 }
 
+function parseCreativeRatio(value: string | undefined) {
+    const match = /^(\d+(?:\.\d+)?)\s*[:x×]\s*(\d+(?:\.\d+)?)$/i.exec(value || "");
+    return match ? Number(match[1]) / Number(match[2]) : undefined;
+}
+
+function ratioFromDimensions(asset: Pick<CreativeAsset, "width" | "height">) {
+    const dims = validDimensions(asset);
+    return dims ? dims.width / dims.height : 1;
+}
+
 function assetUrl(asset: CreativeAsset) {
     return asset.serverUrl || asset.remoteUrl || "";
 }
