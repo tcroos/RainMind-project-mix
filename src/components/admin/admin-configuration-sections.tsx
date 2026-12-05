@@ -58,9 +58,41 @@ export function AdminSiteSection({ controller }: { controller: AdminDashboardCon
                                     onChange={(event) => updateSiteSetting("contactImageUrl", event.target.value)}
                                 />
                             </LabeledControl>
+                            <LabeledControl label="创作页卡片图 · 短剧工坊">
+                                <Input
+                                    value={settings.site.featureCardUrls?.drama || ""}
+                                    maxLength={2000}
+                                    placeholder="留空用默认图（建议 16:9 横图）"
+                                    onChange={(event) => updateSiteSetting("featureCardUrls", { ...settings.site.featureCardUrls, drama: event.target.value })}
+                                />
+                            </LabeledControl>
+                            <LabeledControl label="创作页卡片图 · 图片创作">
+                                <Input
+                                    value={settings.site.featureCardUrls?.image || ""}
+                                    maxLength={2000}
+                                    placeholder="留空用默认图（建议 16:9 横图）"
+                                    onChange={(event) => updateSiteSetting("featureCardUrls", { ...settings.site.featureCardUrls, image: event.target.value })}
+                                />
+                            </LabeledControl>
+                            <LabeledControl label="创作页卡片图 · 视频生成">
+                                <Input
+                                    value={settings.site.featureCardUrls?.video || ""}
+                                    maxLength={2000}
+                                    placeholder="留空用默认图（建议 16:9 横图）"
+                                    onChange={(event) => updateSiteSetting("featureCardUrls", { ...settings.site.featureCardUrls, video: event.target.value })}
+                                />
+                            </LabeledControl>
+                            <LabeledControl label="创作页卡片图 · 素材与提示词">
+                                <Input
+                                    value={settings.site.featureCardUrls?.library || ""}
+                                    maxLength={2000}
+                                    placeholder="留空用默认图（建议 16:9 横图）"
+                                    onChange={(event) => updateSiteSetting("featureCardUrls", { ...settings.site.featureCardUrls, library: event.target.value })}
+                                />
+                            </LabeledControl>
                         </div>
                         <div className="rounded-md border border-dashed border-stone-300 bg-white p-3 text-xs leading-5 text-stone-500 dark:border-stone-700 dark:bg-stone-950 dark:text-stone-400">
-                            Logo 用于站点品牌展示，浏览器图标用于 favicon、Apple 图标和 PWA；两者支持站内路径、远程 URL、data:image 或本地上传，最大 300KB。联系图片用于首页「联系我们」弹窗，按 3:4 竖版展示，填写图片链接即可。
+                            Logo 用于站点品牌展示，浏览器图标用于 favicon、Apple 图标和 PWA；两者支持站内路径、远程 URL、data:image 或本地上传，最大 300KB。联系图片用于首页「联系我们」弹窗，按 3:4 竖版展示；创作页卡片图用于四个功能入口封面，建议 16:9 横图，留空则用默认图。均填写图片链接即可。
                         </div>
 
                         <div className="border-t border-stone-200 pt-5 dark:border-stone-800">

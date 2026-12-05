@@ -348,6 +348,8 @@ export type SiteSettings = {
     iconUrl: string;
     /* 首页「联系我们」弹窗里的图片，由后台填写链接；留空时弹窗显示待配置提示。 */
     contactImageUrl: string;
+    /* 创作页「特色功能」四张卡片封面，由后台填写链接；留空时用代码内默认值。 */
+    featureCardUrls: { drama: string; image: string; video: string; library: string };
     seoTitle: string;
     seoDescription: string;
     seoKeywords: string;

@@ -11,6 +11,7 @@ export type PublicSiteSettings = {
     logoUrl: string;
     iconUrl?: string;
     contactImageUrl?: string;
+    featureCardUrls?: { drama?: string; image?: string; video?: string; library?: string };
     seoDescription?: string;
     footerCopyright?: string;
     termsUrl?: string;
