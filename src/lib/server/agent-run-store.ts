@@ -108,6 +108,8 @@ export type AgentRun = {
     executionId?: string;
     tasks: AgentRunTask[];
     foundation?: CreativeFoundation;
+    /** 规划模型给出的 2–6 条可验证决策摘要（选择了什么、为什么）；公开层截断 reason 后下发给前端折叠展示。 */
+    decisions?: AgentRunDecision[];
     projectHandoff?: CreativeProjectHandoffPlan;
     projectHandoffEmitted?: boolean;
     review?: CreativeReview;
@@ -129,6 +131,7 @@ export type AgentRun = {
     createdAt: number;
     updatedAt: number;
 };
+export type AgentRunDecision = { label: string; value: string; reason: string };
 export type AgentRunCancellation = {
     requestedAt: number;
     pendingChildTaskIds: string[];
@@ -137,7 +140,7 @@ export type AgentRunCancellation = {
 export type AgentRunPlannerContextSummary = {
     serializedChars: number;
     kept: { modelIds: string[]; skillIds: string[]; assetIds: string[]; recentMessageSequences: number[] };
-    omitted: { modelIds: string[]; skillIds: string[]; assetIds: string[]; recentMessageSequences: number[] };
+    omitted: { modelIds: string[]; skillIds: string[]; assetIds: string[]; recentMessageSequences: number[]; /** 长期摘要里被截掉的更早消息条数（trimContextSummary 的「更早 k 条已省略」） */ summaryMessageCount?: number };
 };
 export type AgentRunTimings = {
     requestAcceptedAt: number;
@@ -283,6 +286,7 @@ export async function updateAgentRunById(
             | "executionId"
             | "tasks"
             | "foundation"
+            | "decisions"
             | "projectHandoff"
             | "projectHandoffEmitted"
             | "review"

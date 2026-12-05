@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { AgentChatComposer } from "./canvas-agent-chat-ui";
+import { AgentChatComposer, AgentPlanNotes } from "./canvas-agent-chat-ui";
 
 const baseProps = {
     prompt: "换成紫毛",
@@ -95,5 +95,23 @@ describe("Canvas Agent image attachments", () => {
         expect(preview).toContain("<video");
         expect(preview).toContain("图片1");
         expect(preview).toContain("视频1");
+    });
+});
+
+describe("Canvas Agent plan notes", () => {
+    it("folds the plan decisions and shows the review suggestion without internal fields", () => {
+        const markup = renderToStaticMarkup(<AgentPlanNotes decisions={[{ label: "画幅", value: "16:9", reason: "横版主视觉" }]} review={{ summary: "第二张偏冷", issues: [{ message: "统一主色" }] }} muted="#999" />);
+
+        expect(markup).toContain("data-agent-decisions");
+        expect(markup).not.toMatch(/<details[^>]*open[^>]*data-agent-decisions/);
+        expect(markup).toContain("方案要点（1）");
+        expect(markup).toContain("横版主视觉");
+        expect(markup).toMatch(/<details open=""[^>]*data-agent-review/);
+        expect(markup).toContain("第二张偏冷");
+        expect(markup).toContain("统一主色");
+    });
+
+    it("renders nothing when there is nothing to show", () => {
+        expect(renderToStaticMarkup(<AgentPlanNotes muted="#999" />)).toBe("");
     });
 });

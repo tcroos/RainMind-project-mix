@@ -1201,6 +1201,72 @@ describe("executeAgentRun backend settings", () => {
         expect(mocks.run?.tasks[0]?.prompt).not.toContain("统一创作约束");
     });
 
+    it("stores the plan decisions on the run and sends them with the canvas plan (B2)", async () => {
+        mocks.run = planningRun();
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        mocks.fetchInternalApi.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: JSON.stringify(canvasPlan("image-default")) } }] });
+            if (init?.method === "POST" && url.endsWith("/api/image-tasks")) return Response.json({ task: { id: "image-child" } });
+            if (url.includes("/api/image-tasks/")) return Response.json({ task: { status: "success", result: { url: "https://cdn.example.com/a.png" } } });
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.run?.decisions?.length).toBeGreaterThan(0);
+        expect(mocks.run?.decisions?.[0]).toEqual({ label: "模型", value: "创意图像模型", reason: "更适合复杂场景和人物关系" });
+        const planEvent = mocks.events.find((event) => event.type === "canvas.ops");
+        expect((planEvent?.data as { decisions?: unknown[] }).decisions).toHaveLength(2);
+    });
+
+    it("feeds read_nodes results back to the planner once when the plan edits the node it read (B5)", async () => {
+        const nodes = Array.from({ length: 80 }, (_, index) => ({ id: `text-${index + 1}`, type: "text", title: `文案 ${index + 1}`, metadata: { content: index === 2 ? "原文：本季新品限时八折，欢迎莅临选购。" : `普通文案 ${index + 1}` } }));
+        mocks.run = { ...planningRun("把第 3 个文案节点改得更口语"), snapshot: { nodes, connections: [], selectedNodeIds: [] } };
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        const blind = { ...canvasPlan("image-default"), deliverables: [], canvasActions: [{ action: "read_nodes", nodeIds: ["n3"] }, { action: "update_node", nodeIds: ["n3"], content: "（待读取原文后改写）" }] };
+        const informed = { ...canvasPlan("image-default"), deliverables: [], canvasActions: [{ action: "update_node", nodeIds: ["n3"], content: "新品八折啦，快来店里逛逛！" }] };
+        const plannerBodies: string[] = [];
+        mocks.fetchInternalApi.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) {
+                plannerBodies.push(String(init?.body || ""));
+                return Response.json({ choices: [{ message: { content: JSON.stringify(plannerBodies.length === 1 ? blind : informed) } }] }, { headers: { "x-vozeb-pro-points-cost": "1", "x-vozeb-pro-points-record-id": `points-plan-${plannerBodies.length}` } });
+            }
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(plannerBodies).toHaveLength(2);
+        expect(plannerBodies[0]).not.toContain("本季新品限时八折");
+        expect(plannerBodies[1]).toContain("本季新品限时八折");
+        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 1, "text", 1, undefined, "points-plan-1", undefined, { detachedFromTask: true });
+        const ops = (mocks.events.find((event) => event.type === "canvas.ops")?.data as { ops: Array<{ type: string; id?: string; metadata?: { content?: string } }> }).ops;
+        const update = ops.find((op) => op.type === "update_node" && op.id === "text-3");
+        expect(update?.metadata?.content).toBe("新品八折啦，快来店里逛逛！");
+    });
+
+    it("keeps a single planning call when read_nodes is not followed by an edit of the same node", async () => {
+        const nodes = Array.from({ length: 5 }, (_, index) => ({ id: `text-${index + 1}`, type: "text", title: `文案 ${index + 1}`, metadata: { content: `文案内容 ${index + 1}` } }));
+        mocks.run = { ...planningRun("读一下第 3 个节点"), snapshot: { nodes, connections: [], selectedNodeIds: [] } };
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        const plan = { ...canvasPlan("image-default"), deliverables: [], canvasActions: [{ action: "read_nodes", nodeIds: ["n3"] }] };
+        let plannerCalls = 0;
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) {
+                plannerCalls += 1;
+                return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] });
+            }
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(plannerCalls).toBe(1);
+    });
+
     it("holds every canvas op behind a server-side delete confirmation that names the nodes", async () => {
         mocks.run = { ...planningRun("删掉旧草稿"), snapshot: { nodes: [{ id: "draft-1", type: "text", title: "旧草稿", metadata: { content: "草稿" } }], connections: [], selectedNodeIds: [] } };
         mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));

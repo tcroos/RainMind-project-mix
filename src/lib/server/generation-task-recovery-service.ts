@@ -86,6 +86,32 @@ export async function runGenerationTaskRecoveryBatch(input: { origin: string; pu
 }
 
 async function processGenerationTaskLease(lease: GenerationTaskLease, workerId: string, origin: string, publicOrigin: string, cookie: string, userRequested: boolean): Promise<RecoveryResult> {
+    const result = await dispatchGenerationTaskLease(lease, workerId, origin, publicOrigin, cookie, userRequested);
+    await wakeAgentParentRun(lease, result);
+    return result;
+}
+
+const CHILD_TERMINAL_RESULTS = new Set<RecoveryResult>(["completed", "failed", "needs_review"]);
+
+/**
+ * B4：Agent 子任务进入终态（完成 / 失败 / 待核）后立即把父 run 排到现在，而不是等 5/10/25 秒的轮询点。
+ * 只提前排程、不改执行器；父 run 不在 running（已完成、复盘中、待确认、暂停、取消）时不动它的调度阶段。
+ */
+async function wakeAgentParentRun(lease: GenerationTaskLease, result: RecoveryResult) {
+    if (lease.type === "agent" || !CHILD_TERMINAL_RESULTS.has(result)) return;
+    try {
+        const record = await getStoredGenerationTaskRecord(lease.type, lease.id);
+        const parentTaskId = record?.parentTaskId?.trim();
+        if (!parentTaskId?.startsWith("agent-")) return;
+        const parent = await getAgentRun(parentTaskId);
+        if (parent?.status !== "running") return;
+        await scheduleGenerationTask("agent", parentTaskId, { executionPhase: "polling", nextPollAt: Date.now() });
+    } catch (error) {
+        console.warn("Agent parent wake-up skipped", { taskId: lease.id, error: safeError(error) });
+    }
+}
+
+async function dispatchGenerationTaskLease(lease: GenerationTaskLease, workerId: string, origin: string, publicOrigin: string, cookie: string, userRequested: boolean): Promise<RecoveryResult> {
     if (lease.lastUpstreamStatus === "result_settlement_conflict") return "needs_review";
     if (lease.status === "cancelled" && isCancellationExecutionPhase(lease.executionPhase)) return processCancelledLease(lease, workerId, origin);
     if (lease.type === "text") return processTextLease(lease, workerId, origin, cookie, userRequested);

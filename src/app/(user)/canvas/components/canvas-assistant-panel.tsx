@@ -271,6 +271,18 @@ export function CanvasAssistantPanel({
         });
     };
 
+    /* 给计划回执（assistantId 那条消息）挂决策摘要 / 复盘建议；消息还没出现时先建一条空正文的回执，后续文案 upsert 会合并保留这些字段 */
+    const attachRunNotes = (sessionId: string, assistantId: string, runId: string, notes: Pick<CanvasAssistantMessage, "decisions" | "review">) => {
+        updateSession(sessionId, (session) => {
+            const exists = session.messages.some((item) => item.id === assistantId);
+            return {
+                ...session,
+                messages: exists ? session.messages.map((item) => (item.id === assistantId ? { ...item, ...notes } : item)) : [...session.messages, { id: assistantId, runId, role: "assistant", text: "", ...notes }],
+                updatedAt: new Date().toISOString(),
+            };
+        });
+    };
+
     const bindSessionRun = useCallback((sessionId: string, run: CanvasAssistantRunState) => {
         setRunStatesBySession((current) => setCanvasAssistantRun(current, sessionId, run));
     }, []);
@@ -441,6 +453,8 @@ export function CanvasAssistantPanel({
                             revealAgentNodes(ops);
                             return next;
                         },
+                        onDecisions: (decisions) => attachRunNotes(sessionId, assistantId, runId, { decisions }),
+                        onReview: (review) => attachRunNotes(sessionId, assistantId, runId, { review }),
                     },
                     { signal: controller.signal },
                 );
@@ -469,6 +483,7 @@ export function CanvasAssistantPanel({
             .then((runs) => {
                 if (cancelled) return;
                 settled = true;
+
                 let nextSessions = localSessionsRef.current;
                 let nextActiveSessionId = localActiveSessionIdRef.current;
                 const watches: Array<{ runId: string; sessionId: string; assistantId: string }> = [];

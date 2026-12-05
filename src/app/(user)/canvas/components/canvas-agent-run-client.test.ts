@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { watchCanvasAgentRun } from "./canvas-agent-run-client";
+import { collectPendingCanvasAgentRunIds, filterCanvasAgentImageToolOps, replayFinishedCanvasAgentRuns, watchCanvasAgentRun } from "./canvas-agent-run-client";
+import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
+import { CanvasNodeType } from "../types";
 import type { CanvasAgentRunStage } from "./canvas-agent-progress";
 
 const mocks = vi.hoisted(() => ({ getCreativeAgentRun: vi.fn(), stopIfClientSessionExpired: vi.fn(async () => false) }));
@@ -65,7 +67,7 @@ describe("Canvas Agent 事件流", () => {
         expect(stages).toEqual([
             { key: "planning", text: "正在理解你的想法，也在看看画布里的内容…" },
             { key: "planning", text: "画布内容已经准备好，正在为你整理创作思路…" },
-            { key: "planning", text: "创作思路已经理清，正在安排接下来的步骤…" },
+            { key: "planning", text: "正在生成方案…" },
             { key: "plan", text: "正在确认创作步骤，很快就可以开始…" },
             { key: "plan", text: "创作步骤已经准备好，马上开始处理…" },
             { key: "executing", text: "正在执行「生成文案」（第 1 次）" },
@@ -381,6 +383,123 @@ describe("Canvas Agent 事件流", () => {
 
         await watchCanvasAgentRun("run", { onPlan: () => undefined, onAssistant: () => undefined, onStage: () => undefined, onPaused: () => undefined, onOps: () => undefined }, { signal: controller.signal });
 
+        expect(FakeEventSource.created).toBe(0);
+    });
+
+    it("maps model_connected and planning repair to honest planning copy", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const stages: CanvasAgentRunStage[] = [];
+        const promise = watchCanvasAgentRun("run-repair", { onPlan: () => undefined, onAssistant: () => undefined, onStage: (stage) => stages.push(stage), onPaused: () => undefined, onOps: () => undefined });
+        FakeEventSource.instance.emit("run.planning.model_connected", {});
+        FakeEventSource.instance.emit("run.planning.repairing", {});
+        FakeEventSource.instance.emit("run.completed", { data: { reply: "完成" } });
+        await promise;
+        expect(stages.map((stage) => stage.text)).toEqual(["正在生成方案…", "方案有不合规处，正在自动修正…"]);
+        expect(stages.some((stage) => stage.text.includes("已经理清"))).toBe(false);
+    });
+
+    it("hands plan decisions and the review suggestion to the panel", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const decisions: unknown[] = [];
+        const reviews: unknown[] = [];
+        const promise = watchCanvasAgentRun("run-notes", {
+            onPlan: () => undefined,
+            onAssistant: () => undefined,
+            onStage: () => undefined,
+            onPaused: () => undefined,
+            onOps: () => undefined,
+            onDecisions: (value) => decisions.push(...value),
+            onReview: (value) => reviews.push(value),
+        });
+        FakeEventSource.instance.emit("canvas.ops", {
+            data: {
+                ops: [{ type: "add_node", id: "a" }],
+                decisions: [
+                    { label: "画幅", value: "16:9", reason: "横版主视觉" },
+                    { label: "", value: "无效" },
+                ],
+            },
+        });
+        FakeEventSource.instance.emit("run.review.needs_revision", { data: { summary: "第二张偏冷", issues: [{ message: "统一主色" }] } });
+        FakeEventSource.instance.emit("run.completed", { data: { reply: "完成" } });
+        await promise;
+        expect(decisions).toEqual([{ label: "画幅", value: "16:9", reason: "横版主视觉" }]);
+        expect(reviews).toEqual([{ summary: "第二张偏冷", issues: [{ message: "统一主色" }] }]);
+    });
+
+    it("runs an image tool only the first time a run's plan is delivered", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const tool: CanvasAgentOp = { type: "run_image_tool", nodeId: "image-1", tool: "upscale" };
+        const plans: CanvasAgentOp[][] = [];
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            const promise = watchCanvasAgentRun("run-image-tool", { onPlan: (ops) => plans.push(ops), onAssistant: () => undefined, onStage: () => undefined, onPaused: () => undefined, onOps: () => undefined });
+            FakeEventSource.instance.emit("canvas.ops", { data: { ops: [{ type: "add_node", id: "a" }, tool] } });
+            FakeEventSource.instance.emit("run.completed", { data: {} });
+            await promise;
+        }
+        expect(plans[0]).toContainEqual(tool);
+        expect(plans[1]).toEqual([{ type: "add_node", id: "a" }]);
+        expect(filterCanvasAgentImageToolOps("other-run", [tool], "skip")).toEqual([]);
+    });
+
+    it("replays a run that finished while the page was closed so its result reaches the canvas (B1)", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        let snapshot: CanvasAgentSnapshot = {
+            projectId: "project",
+            title: "画布",
+            nodes: [
+                { id: "output-R-0", type: CanvasNodeType.Image, title: "海报", position: { x: 0, y: 0 }, width: 300, height: 300, metadata: { agentRunId: "R", status: "loading" } },
+                { id: "other", type: CanvasNodeType.Text, title: "文案", position: { x: 400, y: 0 }, width: 200, height: 100, metadata: { status: "success" } },
+            ],
+            connections: [],
+            selectedNodeIds: ["other"],
+            viewport: { x: 0, y: 0, k: 1 } as CanvasAgentSnapshot["viewport"],
+        };
+        const applied: CanvasAgentOp[][] = [];
+        const imageToolRuns: CanvasAgentOp[] = [];
+        mocks.getCreativeAgentRun.mockResolvedValue({ id: "R", status: "completed" });
+        expect(collectPendingCanvasAgentRunIds(snapshot.nodes)).toEqual(["R"]);
+        const promise = replayFinishedCanvasAgentRuns({
+            nodes: snapshot.nodes,
+            onApplyOps: (ops) => {
+                applied.push(ops);
+                imageToolRuns.push(...ops.filter((op) => op.type === "run_image_tool"));
+                snapshot = applyCanvasAgentOps(snapshot, ops) as CanvasAgentSnapshot;
+            },
+        });
+        await vi.waitFor(() => expect(FakeEventSource.created).toBe(1));
+        FakeEventSource.instance.emit("canvas.ops", {
+            data: {
+                ops: [
+                    { type: "add_node", id: "output-R-0", nodeType: "image", metadata: { agentRunId: "R", status: "loading" } },
+                    { type: "run_image_tool", nodeId: "other", tool: "upscale" },
+                ],
+            },
+        });
+        FakeEventSource.instance.emit("task.completed", {
+            data: {
+                outputNodeIds: ["output-R-0"],
+                type: "image",
+                ops: [
+                    { type: "update_node", id: "output-R-0", metadata: { status: "success", content: "https://cdn.example.com/r.png" } },
+                    { type: "select_nodes", ids: ["output-R-0"] },
+                ],
+            },
+        });
+        FakeEventSource.instance.emit("run.completed", { data: { reply: "完成" } });
+        await expect(promise).resolves.toEqual(["R"]);
+
+        expect(applied.length).toBeGreaterThan(0);
+        expect(imageToolRuns).toHaveLength(0);
+        expect(snapshot.nodes.find((node) => node.id === "output-R-0")?.metadata).toMatchObject({ status: "success", content: "https://cdn.example.com/r.png" });
+        expect(snapshot.selectedNodeIds).toEqual(["other"]);
+    });
+
+    it("leaves runs that are still active to the live restore path", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        mocks.getCreativeAgentRun.mockResolvedValue({ id: "R", status: "running" });
+        const replayed = await replayFinishedCanvasAgentRuns({ nodes: [{ id: "n", type: CanvasNodeType.Image, title: "", position: { x: 0, y: 0 }, width: 1, height: 1, metadata: { agentRunId: "R", status: "loading" } }], onApplyOps: () => undefined });
+        expect(replayed).toEqual([]);
         expect(FakeEventSource.created).toBe(0);
     });
 });

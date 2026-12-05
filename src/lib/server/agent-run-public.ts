@@ -31,6 +31,7 @@ export function publicAgentRun(run: AgentRun) {
             points: quote.points,
         }))),
         assetIds: run.assetIds || [],
+        ...(run.decisions?.length ? { decisions: publicAgentRunDecisions(run.decisions) } : {}),
         tasks: (run.tasks || []).map(publicAgentRunTask),
         cancellation: run.cancellation ? { pendingCount: run.cancellation.pendingChildTaskIds.length } : undefined,
         timings: run.timings,
@@ -46,11 +47,14 @@ export function publicAgentRunSnapshot(run: AgentRun) {
 
 export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
     if (event.type.startsWith("run.planning.")) return { ...event, data: undefined };
+    // 复盘只放行给用户看的结论：summary（≤200 字）+ 最多 3 条 issues[].message；correction、taskId、评分等内部字段不下发。
+    if (event.type === "run.review.needs_revision") return { ...event, data: publicReviewSuggestion(recordValue(event.data).review) };
     if (event.type.startsWith("run.review.")) return { ...event, data: undefined };
     if (event.type === "run.cancel.pending") return { ...event, data: { pendingCount: arrayValue(recordValue(event.data).pendingTaskIds).length } };
     if (event.type === "canvas.ops") {
         const data = recordValue(event.data);
-        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
+        const decisions = publicAgentRunDecisions(arrayValue(data.decisions));
+        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
     }
     if (event.type === "run.delete_confirmation_required") {
         const data = recordValue(event.data);
@@ -127,6 +131,30 @@ function publicCanvasOps(value: unknown[]) {
             const { prompt: _prompt, agentBrief: _agentBrief, brandKit: _brandKit, foundation: _foundation, review: _review, resolvedPrompt: _resolvedPrompt, ...publicMetadata } = metadata;
             return { ...op, metadata: publicMetadata };
         });
+}
+
+/** 决策摘要公开形态：最多 6 条，只留 label / value / reason，reason 截到 80 字。 */
+export function publicAgentRunDecisions(value: unknown[]) {
+    return value
+        .map(recordValue)
+        .filter((item) => textValue(item.label) && textValue(item.value))
+        .slice(0, 6)
+        .map((item) => ({ label: clip(textValue(item.label), 40), value: clip(textValue(item.value), 80), ...(textValue(item.reason) ? { reason: clip(textValue(item.reason), 80) } : {}) }));
+}
+
+function publicReviewSuggestion(value: unknown) {
+    const review = recordValue(value);
+    const summary = clip(textValue(review.summary), 200);
+    const issues = arrayValue(review.issues)
+        .map((issue) => clip(textValue(recordValue(issue).message), 200))
+        .filter(Boolean)
+        .slice(0, 3)
+        .map((message) => ({ message }));
+    return summary || issues.length ? { ...(summary ? { summary } : {}), issues } : undefined;
+}
+
+function clip(value: string, max: number) {
+    return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
 function recordValue(value: unknown): Record<string, unknown> {

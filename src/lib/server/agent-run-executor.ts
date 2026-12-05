@@ -10,7 +10,7 @@ import { AgentPlanInvalidError, parseAgentPlanCall, type AgentFunctionCallResult
 import { agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
 import { AgentPlanValidationError } from "./agent-plan-schema";
 import { buildAgentPromptSources } from "./agent-prompt-sources";
-import { deleteConfirmationText, type AgentCanvasActionPlan } from "./agent-canvas-tools";
+import { canvasNodeRefs, deleteConfirmationText, resolveCanvasNodeRef, type AgentCanvasActionPlan } from "./agent-canvas-tools";
 import type { AgentPlan } from "./agent-run-validation";
 import { normalizeReviewImage } from "./creative-review-service";
 import type { CreativeAsset } from "@/lib/creative-runtime-contract";
@@ -90,10 +90,11 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 return;
             }
             await updateAgentRunById(run.id, {}, { type: "skills.selected", data: { skills: skills.map((skill) => ({ id: skill.id, name: skill.name })) } }, ["running"], executionId);
-            const event = claimed.surface === "canvas" ? { type: "canvas.ops", data: { ops: planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot), reply: plan.reply } } : { type: "run.planned", data: { reply: plan.reply, tasks: quotePlan.tasks.map(taskPlanSummary) } };
+            const decisions = agentRunDecisions(plan.decisions);
+            const event = claimed.surface === "canvas" ? { type: "canvas.ops", data: { ops: planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot), reply: plan.reply, ...(decisions ? { decisions } : {}) } } : { type: "run.planned", data: { reply: plan.reply, tasks: quotePlan.tasks.map(taskPlanSummary) } };
             const planned = await updateAgentRunById(
                 run.id,
-                { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, pendingCanvasPlan: pendingCanvasPlan(quotePlan.videoQuoteDigest, event), foundation: plan.foundation, reviewed: false, plannerAudit: buildAgentRunPlannerAudit({ mode: "direct", skills }), timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
+                { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, pendingCanvasPlan: pendingCanvasPlan(quotePlan.videoQuoteDigest, event), foundation: plan.foundation, decisions, reviewed: false, plannerAudit: buildAgentRunPlannerAudit({ mode: "direct", skills }), timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
                 quotePlan.videoQuoteDigest ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest } } : event,
                 ["running"],
                 executionId,
@@ -237,6 +238,41 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     }
                     acceptedCall = repairCall;
                 }
+                // B5：read_nodes 读到的原文要回到模型。计划读取了节点、且又要改这些节点时，把读取结果作为观察消息走一次修复通道；
+                // 已经走过校验修复轮时不再追加（每轮规划最多一次额外调用）。观察轮失败则退回观察轮费用，保留原计划。
+                const observation = acceptedCall === planCall ? readNodesObservation(checked.plan, checked.canvasPlan, claimed.snapshot) : undefined;
+                if (observation) {
+                    let observationCall: Awaited<ReturnType<typeof requestFunctionCall>> | undefined;
+                    try {
+                        await updateAgentRunById(run.id, {}, { type: "run.planning.repairing", data: { reason: "read_nodes_observation" } }, ["running"], executionId);
+                        observationCall = await requestFunctionCall(
+                            origin,
+                            cookie,
+                            candidate,
+                            [...textOnlyPlanningInput, ...readNodesObservationMessages(acceptedCall.arguments, observation)],
+                            agentPlanTool,
+                            "create_agent_plan",
+                            controller.signal,
+                            run.userId,
+                            model,
+                            false,
+                            systemAiIdempotencyKey("agent-plan-repair", run.userId, run.id, candidate.channel.id, candidate.upstreamModel),
+                        );
+                        const call = observationCall;
+                        const observedParsed = await parseAgentPlanCall(call, () => refundFunctionCall(claimed.userId, model, call), undefined, parseOptions);
+                        const observed = checkAgentPlanV2(observedParsed, call.arguments, semanticContext);
+                        if (!observed.issues.length) {
+                            await refundFunctionCall(claimed.userId, model, acceptedCall).catch((refundError: unknown) => console.error("Agent plan observation refund failed", refundError instanceof Error ? refundError.message : refundError));
+                            checked = observed;
+                            acceptedCall = call;
+                        } else {
+                            await refundFunctionCall(claimed.userId, model, call).catch(() => undefined);
+                        }
+                    } catch (observationError) {
+                        if (controller.signal.aborted || observationError instanceof GenerationSubmissionUncertainError) throw observationError;
+                        console.warn("Agent read_nodes observation round failed, keeping the original plan", observationError instanceof Error ? observationError.message : observationError);
+                    }
+                }
                 plan = checked.plan;
                 canvasPlan = checked.canvasPlan;
                 acceptedPlan = { userId: claimed.userId, model, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, call: acceptedCall };
@@ -295,9 +331,10 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         }
         const projectHandoff = normalizeAgentProjectHandoff(plan, claimed.surface, referencedAssets, claimed.prompt);
         const reply = canvasActionReply(agentPlanReply({ ...plan, projectHandoff }, quotePlan.tasks, claimed.surface), plan, canvasPlan);
+        const decisions = agentRunDecisions(plan.decisions);
         const event =
             claimed.surface === "canvas"
-                ? { type: "canvas.ops", data: { ops: [...(quotePlan.tasks.length ? planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot) : []), ...canvasPlan.ops], reply } }
+                ? { type: "canvas.ops", data: { ops: [...(quotePlan.tasks.length ? planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot) : []), ...canvasPlan.ops], reply, ...(decisions ? { decisions } : {}) } }
                 : { type: "run.planned", data: { reply, tasks: quotePlan.tasks.map(taskPlanSummary), projectHandoff } };
         // 删除节点必须二次确认：确认前所有画布操作（含生成占位）都暂存，run 停在 awaiting_confirmation。
         const deleteConfirmation = canvasPlan.deleteConfirmation ? { ...canvasPlan.deleteConfirmation, message: deleteConfirmationText(canvasPlan.deleteConfirmation) } : undefined;
@@ -311,6 +348,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 deleteConfirmation,
                 pendingCanvasPlan: pendingCanvasPlan(awaitingConfirmation ? quotePlan.videoQuoteDigest || deleteConfirmation?.digest : undefined, event),
                 foundation: plan.foundation,
+                decisions,
                 projectHandoff,
                 reviewed: tasks.length ? claimed.reviewed : true,
                 plannerAudit,
@@ -383,6 +421,42 @@ function canvasActionReply(base: string, plan: AgentPlan, canvasPlan: AgentCanva
     if (!plan.canvasActions?.length) return base;
     const lead = plan.deliverables.length ? base : plan.reply?.trim() || "已按你的要求整理画布。";
     return [lead, ...canvasPlan.readSummaries].filter(Boolean).join("\n");
+}
+
+/** 规划给出的决策摘要：只留 label、value 非空的前 6 项；没有时返回 undefined（不写空数组）。 */
+function agentRunDecisions(value: AgentPlan["decisions"]) {
+    const decisions = (Array.isArray(value) ? value : [])
+        .filter((item) => item?.label?.trim() && item?.value?.trim())
+        .slice(0, 6)
+        .map((item) => ({ label: item.label.trim(), value: item.value.trim(), reason: item.reason?.trim() || "" }));
+    return decisions.length ? decisions : undefined;
+}
+
+/**
+ * B5：计划里 read_nodes 读取的节点同时是 deliverables.targetNodeId 或 update_node 的目标时，返回读取结果文本，
+ * 用作观察消息回灌给模型；否则返回 undefined，保持原来的单次规划。
+ */
+export function readNodesObservation(plan: AgentPlan, canvasPlan: AgentCanvasActionPlan, snapshot: unknown) {
+    if (!canvasPlan.readSummaries.length) return undefined;
+    const actions = plan.canvasActions || [];
+    const refs = canvasNodeRefs(snapshot);
+    // 短 ID、角标别名、真实 ID 统一解析成真实节点 ID 再比较（deliverables.targetNodeId 在语义校验后已是真实 ID）。
+    const resolve = (value: string | null | undefined) => resolveCanvasNodeRef(value || undefined, refs);
+    const readIds = new Set(actions.filter((action) => action.action === "read_nodes").flatMap((action) => (action.nodeIds || []).map(resolve)).filter((id): id is string => Boolean(id)));
+    if (!readIds.size) return undefined;
+    const targetIds = [...(plan.deliverables || []).map((item) => resolve(item.targetNodeId)), ...actions.filter((action) => action.action === "update_node").flatMap((action) => (action.nodeIds || []).map(resolve))];
+    if (!targetIds.some((id) => id && readIds.has(id))) return undefined;
+    return canvasPlan.readSummaries.join("\n");
+}
+
+export function readNodesObservationMessages(previousArguments: string, observation: string) {
+    return [
+        { role: "assistant", content: previousArguments.slice(0, 12_000) },
+        {
+            role: "user",
+            content: `观察结果：你在上一轮计划里用 read_nodes 读取的节点完整内容如下（来自本轮画布快照）：\n${observation.slice(0, 12_000)}\n\n请基于这些原文重新返回完整的 create_agent_plan 参数 JSON：要修改这些节点时直接使用原文，不要再为同一批节点写 read_nodes，也不要编造未读到的内容。`,
+        },
+    ];
 }
 
 const MAX_PLANNING_IMAGES = 4;

@@ -282,7 +282,14 @@ export type CanvasAssistantMessage = {
     meta?: string;
     detail?: unknown;
     references?: CanvasAssistantReference[];
+    /** Agent 计划回执附带的决策摘要（折叠展示） */
+    decisions?: CanvasAssistantDecision[];
+    /** Agent 复盘建议（needs_revision 时） */
+    review?: CanvasAssistantReviewSuggestion;
 };
+
+export type CanvasAssistantDecision = { label: string; value: string; reason?: string };
+export type CanvasAssistantReviewSuggestion = { summary?: string; issues: Array<{ message: string }> };
 
 export type CanvasAssistantSession = {
     id: string;

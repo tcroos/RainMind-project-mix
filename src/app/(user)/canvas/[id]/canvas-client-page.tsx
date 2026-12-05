@@ -8,6 +8,7 @@ import { LoaderCircle, RotateCcw } from "lucide-react";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { takeCanvasAgentSeed } from "@/lib/canvas-agent-seed";
 import { canvasAgentImageToolOps, type CanvasAgentOp } from "../utils/canvas-agent-ops";
+import { replayFinishedCanvasAgentRuns } from "../components/canvas-agent-run-client";
 import { CanvasConfigComposer } from "../components/canvas-config-composer";
 import { CanvasConfigNodePanel } from "../components/canvas-config-node-panel";
 import { CanvasNodeContextMenu } from "../components/canvas-context-menu";
@@ -377,6 +378,25 @@ function VozebProCanvasPage() {
         setAgentSeed(seed);
         openAgent();
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在画布加载完成时读取一次
+    }, [projectId, projectLoaded]);
+    /* B1：关页期间结束的 Agent run，其结果 ops 只会在浏览器应用、没人补齐。画布加载后对仍在转圈的 Agent 节点做一次终态重放：
+     * 与 Agent 面板是否打开无关；只补数据（跳过图像工具、生成、选中与视口），活跃 run 仍由面板的恢复逻辑接管。 */
+    const replayedAgentProjectRef = useRef("");
+    const agentReplayControllerRef = useRef<AbortController | null>(null);
+    useEffect(() => {
+        if (!projectLoaded || !projectId || replayedAgentProjectRef.current === projectId) return;
+        replayedAgentProjectRef.current = projectId;
+        agentReplayControllerRef.current?.abort();
+        const replayController = new AbortController();
+        agentReplayControllerRef.current = replayController;
+        void replayFinishedCanvasAgentRuns({
+            nodes: nodesRef.current,
+            signal: replayController.signal,
+            onApplyOps: (ops) => {
+                applyAgentOps(ops);
+            },
+        }).catch(() => undefined);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 每个项目只在加载完成时重放一次
     }, [projectId, projectLoaded]);
     useEffect(() => {
         if (!projectLoaded) {

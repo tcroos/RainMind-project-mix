@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
     getAuthSettings: vi.fn(),
     resolveModelRequestTimeoutMs: vi.fn(),
     transition: vi.fn(),
+    getStoredGenerationTaskRecord: vi.fn(),
 }));
 
 vi.mock("@/lib/server/generation-task-scheduler", () => ({
@@ -75,13 +76,14 @@ vi.mock("@/lib/server/generation-task-cancellation-service", () => ({
     requestUpstreamGenerationCancellation: mocks.requestCancellation,
 }));
 vi.mock("@/lib/auth/store", () => ({ getAuthSettings: mocks.getAuthSettings }));
-vi.mock("@/lib/server/generation-task-store", () => ({ transitionStoredGenerationTask: mocks.transition, getStoredGenerationTaskRecord: vi.fn() }));
+vi.mock("@/lib/server/generation-task-store", () => ({ transitionStoredGenerationTask: mocks.transition, getStoredGenerationTaskRecord: mocks.getStoredGenerationTaskRecord }));
 
 import { runGenerationTaskRecoveryBatch } from "./generation-task-recovery-service";
 
 describe("generation task recovery service", () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.getStoredGenerationTaskRecord.mockReset();
         mocks.release.mockResolvedValue({});
         mocks.renew.mockResolvedValue(1);
         mocks.getAuthSettings.mockResolvedValue({ dataLifecycle: { maintenanceBatchSize: 20 } });
@@ -249,6 +251,38 @@ describe("generation task recovery service", () => {
         expect(mocks.release.mock.invocationCallOrder.find((order) => order < mocks.executeAgentRun.mock.invocationCallOrder[0]!)).toBeTruthy();
         expect(mocks.executeAgentRun).toHaveBeenCalledTimes(1);
         expect(result).toMatchObject({ claimed: 1, completed: 1 });
+    });
+
+    it("wakes the parent Agent run immediately when a child image reaches its terminal state (B4)", async () => {
+        const task = { id: "image-child", userId: "user-one", status: "running", config: {} };
+        mocks.claim.mockResolvedValue([{ ...lease(), id: task.id, userId: task.userId, type: "image", status: "running", executionPhase: "persisting", resultPayload: { url: "https://cdn.example.com/result.png" } }]);
+        mocks.getImageTask.mockResolvedValue(task);
+        mocks.persistImageTaskResult.mockResolvedValue({ status: "success" });
+        mocks.getStoredGenerationTaskRecord.mockResolvedValue({ id: task.id, type: "image", parentTaskId: "agent-parent" });
+        mocks.getAgentRun.mockResolvedValue({ id: "agent-parent", userId: "user-one", status: "running", tasks: [], createdAt: 1_000 });
+
+        const before = Date.now();
+        const result = await runGenerationTaskRecoveryBatch({ origin: "http://internal", workerId: "worker-one" });
+
+        expect(result).toMatchObject({ completed: 1 });
+        expect(mocks.schedule).toHaveBeenCalledWith("agent", "agent-parent", expect.objectContaining({ executionPhase: "polling" }));
+        const wake = mocks.schedule.mock.calls.find((call) => call[0] === "agent")?.[2] as { nextPollAt: number };
+        expect(wake.nextPollAt).toBeLessThanOrEqual(Date.now() + 100);
+        expect(wake.nextPollAt).toBeGreaterThanOrEqual(before);
+    });
+
+    it("does not wake a parent that is not running, nor a child whose parent is not an Agent run", async () => {
+        const task = { id: "image-child", userId: "user-one", status: "running", config: {} };
+        mocks.claim.mockResolvedValue([{ ...lease(), id: task.id, userId: task.userId, type: "image", status: "running", executionPhase: "persisting", resultPayload: { url: "https://cdn.example.com/result.png" } }]);
+        mocks.getImageTask.mockResolvedValue(task);
+        mocks.persistImageTaskResult.mockResolvedValue({ status: "success" });
+        mocks.getStoredGenerationTaskRecord.mockResolvedValueOnce({ id: task.id, type: "image", parentTaskId: "agent-parent" });
+        mocks.getAgentRun.mockResolvedValue({ id: "agent-parent", userId: "user-one", status: "completed", reviewed: false, tasks: [], createdAt: 1_000 });
+        await runGenerationTaskRecoveryBatch({ origin: "http://internal", workerId: "worker-one" });
+        mocks.getStoredGenerationTaskRecord.mockResolvedValueOnce({ id: task.id, type: "image", parentTaskId: "canvas-node-task" });
+        await runGenerationTaskRecoveryBatch({ origin: "http://internal", workerId: "worker-one" });
+
+        expect(mocks.schedule.mock.calls.some((call) => call[0] === "agent")).toBe(false);
     });
 
     it("persists a ready image without querying the upstream a second time", async () => {
