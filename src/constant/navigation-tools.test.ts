@@ -18,13 +18,13 @@ describe("user navigation order", () => {
         expect(navigationTools.map((tool) => tool.slug)).not.toContain("video");
     });
 
-    it("puts public works into assets and keeps only external links under personal", () => {
-        expect(navigationTools.filter((tool) => tool.group === "assets").map((tool) => tool.label)).toEqual(["素材", "广场", "Skill"]);
+    it("keeps assets entries and only external links under personal", () => {
+        expect(navigationTools.filter((tool) => tool.group === "assets").map((tool) => tool.label)).toEqual(["素材", "Skill"]);
         // 素材 / 我的提示词 / 公共词库全部收进「素材」单入口 + 页面内 tab，侧栏不再有任何浮层子项
         const assets = navigationTools.find((tool) => tool.slug === "assets");
         expect(assets && "children" in assets).toBe(false);
-        // 广场是「别人的作品」，归资产；「社区」这个分组随之取消
-        expect(navigationTools.find((tool) => tool.slug === "community")?.group).toBe("assets");
+        // 广场已从侧栏移除（/community 路由仍保留），「社区」分组也不存在
+        expect(navigationTools.map((tool) => tool.slug)).not.toContain("community");
         expect(navigationGroups.map((group) => group.id)).not.toContain("community");
         // 「主页 / 钱包」已从侧栏移除，账号相关入口统一收进左下账户弹窗
         expect(navigationTools.filter((tool) => tool.group === "personal").map((tool) => tool.label)).toEqual(["API", "反馈"]);
