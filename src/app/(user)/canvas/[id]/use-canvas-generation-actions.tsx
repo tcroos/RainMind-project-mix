@@ -18,7 +18,6 @@ import { VideoGenerationStorageError } from "@/services/api/video-types";
 import type { InsertAssetPayload } from "../components/canvas-asset-insert";
 import { CANVAS_AGENT_PANEL_MOTION_MS } from "../components/canvas-agent-panel-motion";
 import { retryCanvasAgentNode } from "../components/canvas-agent-node-retry";
-import { readCanvasAgentPanelPreference } from "../components/canvas-agent-panel-preference";
 import { buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, hydrateNodeGenerationContext } from "../components/canvas-node-generation";
 import { type CanvasNodeGenerationMode } from "../components/canvas-node-prompt-panel";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "../constants";
@@ -95,7 +94,6 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
         connectionsRef,
         generateNodeRef,
         agentCloseTimerRef,
-        autoOpenedAgentRef,
         generationRequestsRef,
         projectSession,
         canvasTaskCommitIdentityByTargetRef,
@@ -1229,17 +1227,6 @@ export function useCanvasGenerationActions({ state, tasks, interactions }: { sta
         }, CANVAS_AGENT_PANEL_MOTION_MS);
     };
 
-    useEffect(() => {
-        if (!projectLoaded || autoOpenedAgentRef.current) return;
-        autoOpenedAgentRef.current = true;
-        // 用户上次手动关掉了 Agent 面板，就不再自动展开（首页 Agent 种子另走 openAgent，不受影响）
-        if (readCanvasAgentPanelPreference() === "closed") return;
-        if (window.matchMedia("(min-width: 1024px)").matches) {
-            setAssistantMounted(true);
-            setAssistantClosing(false);
-            setAssistantCollapsed(false);
-        }
-    }, [projectLoaded]);
     return {
         handleGenerateNode,
         handleRetryNode,
