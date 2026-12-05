@@ -1202,7 +1202,7 @@ export default function CreatePage() {
                             ref={composerHostRef}
                             data-testid="creative-composer-dock"
                             data-compact={composerCompact ? "true" : "false"}
-                            className={cn("relative shrink-0", composerCompact && "pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-transparent")}
+                            className={cn("relative shrink-0 transition-all duration-200 ease-out", composerCompact && "pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-transparent")}
                         >
                             {awayFromLatest ? (
                                 <Button

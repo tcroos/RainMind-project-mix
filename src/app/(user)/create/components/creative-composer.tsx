@@ -16,7 +16,7 @@ import type { VideoReferenceRole } from "@/lib/video-reference-contract";
 import { cn } from "@/lib/utils";
 
 import { creativeComposerPopoverOverflow } from "@/components/creative-composer-popover";
-import { creativeComposerToolButtonClass, creativeComposerCompactIconButtonClass, creativeComposerSendButtonClass, creativeComposerIconButtonClass } from "@/components/creative-composer-styles";
+import { creativeComposerToolButtonClass, creativeComposerSendButtonClass, creativeComposerIconButtonClass } from "@/components/creative-composer-styles";
 import { shouldShowVideoFrameControls } from "./creative-composer-video-mode";
 import { creativeAssetMentionAtCursor, creativeAssetMentionCandidates, creativeAssetMentionDeletionAtKey, creativeAssetMentionSegments, replaceCreativeAssetMention, type CreativeAssetMentionSegment } from "./creative-asset-mention";
 import { CreativeAssetMentionPicker } from "./creative-asset-mention-picker";
@@ -488,7 +488,7 @@ export function CreativeComposer({
             className={cn(
                 "pointer-events-auto mx-auto w-full",
                 floating ? "overflow-visible" : "overflow-hidden",
-                compact ? "max-w-[1036px] px-3 pb-3 sm:px-6 sm:pb-4" : centered ? "max-w-[900px]" : "mb-3 max-w-[1120px] px-3 sm:mb-5 sm:px-6",
+                compact ? "max-w-[720px] px-3 pb-3 sm:px-6 sm:pb-4" : centered ? "max-w-[900px]" : "mb-3 max-w-[1120px] px-3 sm:mb-5 sm:px-6",
             )}
         >
             <div
@@ -557,25 +557,12 @@ export function CreativeComposer({
                     {composerInput(compact)}
                     {compact ? (
                         <div className="flex shrink-0 items-center gap-1">
-                            <Tooltip title="引用当前对话资产">
-                                <Button
-                                    type="text"
-                                    className={creativeComposerCompactIconButtonClass(mentionQuery !== null)}
-                                    icon={<AtSign className="size-[18px]" />}
-                                    onMouseDown={(event) => event.preventDefault()}
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        openAssetMention();
-                                    }}
-                                    aria-label="引用当前对话资产"
-                                />
-                            </Tooltip>
                             {estimatedCostSummary}
                             <Tooltip title={busy ? "停止生成" : "发送"}>
                                 <Button
                                     type="primary"
                                     shape="circle"
-                                    className={cn(creativeComposerSendButtonClass, "!size-11 !min-w-11 !border-0 disabled:!bg-none disabled:!bg-[#e2e5e8] disabled:!text-[#aeb5bd] disabled:!shadow-none sm:!size-11 sm:!min-w-11 dark:disabled:!bg-[#30353c] dark:disabled:!text-[#68717d]")}
+                                    className={cn(creativeComposerSendButtonClass, "!size-9 !min-w-9 !border-0 !p-0 [&>span]:!grid [&>span]:!place-items-center disabled:!bg-none disabled:!bg-[#e2e5e8] disabled:!text-[#aeb5bd] disabled:!shadow-none sm:!size-9 sm:!min-w-9 dark:disabled:!bg-[#30353c] dark:disabled:!text-[#68717d]")}
                                     icon={busy ? <Square className="size-3.5 fill-current" /> : <ArrowUp className="size-4" />}
                                     disabled={!busy && !value.trim()}
                                     onClick={busy ? onCancel : onSubmit}
