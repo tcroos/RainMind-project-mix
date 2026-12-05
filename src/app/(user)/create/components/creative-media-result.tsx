@@ -45,6 +45,19 @@ export function CreativeMediaResult({
     const [localExpanded, setLocalExpanded] = useState(false);
     if (!activeAsset) return null;
 
+    /* 图片大图预览的素材集：把同批结果的尺寸/大小/模型/时间/提示词带上，供信息面板展示 */
+    const lightboxItems = results.filter((asset) => asset.type === "image").map((asset) => ({
+        url: assetUrl(asset),
+        title: asset.title || "生成图片",
+        width: validDimensions(asset)?.width || loadedDimensions[asset.id]?.width,
+        height: validDimensions(asset)?.height || loadedDimensions[asset.id]?.height,
+        bytes: asset.bytes,
+        model: typeof asset.metadata?.model === "string" ? asset.metadata.model : undefined,
+        createdAt: asset.createdAt,
+        prompt: asset.title,
+        mimeType: asset.mimeType,
+    }));
+
     /* 生成模式一次出多张图：默认折叠成微信式卡片堆，点开是按比例自适应的网格（失败的那几张也占位显示） */
     if (size === "large" && results.every((asset) => asset.type === "image")) {
         const slots = buildCreativeStackSlots({ assets, run, fallbackRatio, running: false });
@@ -87,6 +100,8 @@ export function CreativeMediaResult({
                         type={activeAsset.type}
                         url={url}
                         title={activeAsset.title || (activeAsset.type === "video" ? "生成视频" : "生成图片")}
+                        lightboxItems={lightboxItems}
+                        lightboxIndex={selectedIndex}
                         className="size-full"
                         fit="contain"
                         onDimensions={(width, height) => {
