@@ -1,4 +1,4 @@
-import { Blocks, Braces, Clapperboard, Compass, House, Images, Maximize2, MessageSquareText } from "lucide-react";
+import { Blocks, Braces, Clapperboard, House, Images, Maximize2, MessageSquareText } from "lucide-react";
 
 import { FEEDBACK_FORM_URL } from "./site-links";
 
@@ -18,7 +18,7 @@ export const landingNavigationTools = [
 ] as const;
 
 /* 分组逻辑：能做什么（创作）→ 在做什么（项目）→ 存了什么（资产）→ 我是谁（个人）。
- * 广场从「社区」挪进「资产」，因为它是作品，只是别人的；
+ * 广场已从侧栏移除（作品广场仍可通过 /community 访问）；
  * 「主页 / 钱包」不再占侧栏位置，统一从左下账户弹窗进入，
  * 「个人」这一组只留对外接口（API）与反馈。 */
 export const navigationTools = [
@@ -56,13 +56,6 @@ export const navigationTools = [
         description: "素材、提示词与词库",
         group: "assets",
         icon: Images,
-    },
-    {
-        slug: "community",
-        label: "广场",
-        description: "发现公开作品",
-        group: "assets",
-        icon: Compass,
     },
     {
         /* 官方 Skill 广场：浏览、了解并一键带着 Skill 去 Agent 画布 */
