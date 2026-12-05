@@ -29,6 +29,7 @@ import {
 } from "./canvas-agent-mention";
 import { CanvasAgentMentionPicker, CanvasAgentMentionPreview } from "./canvas-agent-mention-picker";
 import { canvasAgentProgressSteps, type CanvasAgentRunStage } from "./canvas-agent-progress";
+import type { CanvasAssistantDecision, CanvasAssistantReviewSuggestion } from "../types";
 
 export type CanvasAgentChatAttachment = {
     id: string;
@@ -47,6 +48,8 @@ export type CanvasAgentChatMessage = {
     meta?: string;
     detail?: unknown;
     attachments?: CanvasAgentChatAttachment[];
+    decisions?: CanvasAssistantDecision[];
+    review?: CanvasAssistantReviewSuggestion;
 };
 
 export type CanvasAgentResultMedia = { url: string; type: "image" | "video"; title?: string };
@@ -138,6 +141,7 @@ export function AgentChatMessage({
                         </div>
                     ) : null}
                 </div>
+                <AgentPlanNotes decisions={item.decisions} review={item.review} muted={theme.node.muted} />
                 {resultThumbs.length ? (
                     <div className="mt-2 flex flex-wrap gap-1.5" data-agent-result-thumbs>
                         {resultThumbs.map((thumb, index) => {
@@ -189,6 +193,45 @@ export function AgentChatMessage({
                     style={{ color: theme.node.muted }}
                 />
             </div>
+        </div>
+    );
+}
+
+/** 计划回执下的折叠区：决策摘要默认收起；复盘建议默认展开（用户为复盘付了费，结论要看得到） */
+export function AgentPlanNotes({ decisions, review, muted }: { decisions?: CanvasAssistantDecision[]; review?: CanvasAssistantReviewSuggestion; muted: string }) {
+    if (!decisions?.length && !review) return null;
+    return (
+        <div className="mt-1.5 flex flex-col gap-1.5 text-[12.5px] leading-5">
+            {decisions?.length ? (
+                <details data-agent-decisions>
+                    <summary className="cursor-pointer select-none" style={{ color: muted }}>
+                        方案要点（{decisions.length}）
+                    </summary>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                        {decisions.map((decision, index) => (
+                            <li key={`${decision.label}-${index}`}>
+                                <span className="font-medium">{decision.label}</span>：{decision.value}
+                                {decision.reason ? <span style={{ color: muted }}>（{decision.reason}）</span> : null}
+                            </li>
+                        ))}
+                    </ul>
+                </details>
+            ) : null}
+            {review ? (
+                <details open data-agent-review>
+                    <summary className="cursor-pointer select-none" style={{ color: muted }}>
+                        复盘建议
+                    </summary>
+                    {review.summary ? <div className="mt-1">{review.summary}</div> : null}
+                    {review.issues.length ? (
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                            {review.issues.map((issue, index) => (
+                                <li key={index}>{issue.message}</li>
+                            ))}
+                        </ul>
+                    ) : null}
+                </details>
+            ) : null}
         </div>
     );
 }

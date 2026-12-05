@@ -1,3 +1,4 @@
+import type { CanvasNodeData } from "../types";
 import type { CanvasAgentOp } from "../utils/canvas-agent-ops";
 import type { CanvasAgentRunStage, CanvasAgentStableStageKey } from "./canvas-agent-progress";
 import { getCreativeAgentRun, type CreativeAgentRun } from "@/services/api/creative";
@@ -10,12 +11,32 @@ type RunHandlers = {
     onPaused: (paused: boolean) => void;
     onRunUpdate?: (run: CreativeAgentRun) => void;
     onOps: (ops: CanvasAgentOp[]) => void;
+    /** 计划回执附带的决策摘要（2–6 条，选择了什么、为什么），面板折叠展示 */
+    onDecisions?: (decisions: CanvasAgentDecision[]) => void;
+    /** 复盘建议（needs_revision）：summary + 最多 3 条问题说明，不含内部修正字段 */
+    onReview?: (review: CanvasAgentReviewSuggestion) => void;
 };
 
-export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, options: { signal?: AbortSignal } = {}) {
+export type CanvasAgentDecision = { label: string; value: string; reason?: string };
+export type CanvasAgentReviewSuggestion = { summary?: string; issues: Array<{ message: string }> };
+
+type WatchOptions = {
+    signal?: AbortSignal;
+    /**
+     * 图像工具（run_image_tool）只在第一次收到计划时执行一次：
+     * - "skip"：一律剔除（关页期间已结束的 run 重放结果时用，避免重复执行付费的图像工具）；
+     * - 默认：同一浏览器里已执行过该 run 的图像工具时剔除（活跃 run 重开页面会从头补发 canvas.ops）。
+     */
+    imageTools?: "skip";
+    /** 从事件游标 0 开始重放（不走服务端「从最近一次重试之后」的默认起点） */
+    fromStart?: boolean;
+};
+
+export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, options: WatchOptions = {}) {
     if (options.signal?.aborted) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
-        const stream = new EventSource(`/api/agent/runs/${encodeURIComponent(runId)}/events`);
+        const stream = new EventSource(`/api/agent/runs/${encodeURIComponent(runId)}/events${options.fromStart ? "?lastEventId=0" : ""}`);
+        const filterOps = (ops: CanvasAgentOp[]) => filterCanvasAgentImageToolOps(runId, ops, options.imageTools);
         let appliedPlan = false;
         let connectionInterrupted = false;
         let reconciliation: Promise<void> | null = null;
@@ -98,33 +119,36 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
 
         listen("run.planning", () => reportStage({ key: "planning", text: "正在理解你的想法，也在看看画布里的内容…" }));
         listen("run.planning.context_ready", () => reportStage({ key: "planning", text: "画布内容已经准备好，正在为你整理创作思路…" }));
-        listen("run.planning.model_connected", () => reportStage({ key: "planning", text: "创作思路已经理清，正在安排接下来的步骤…" }));
+        listen("run.planning.model_connected", () => reportStage({ key: "planning", text: "正在生成方案…" }));
+        listen("run.planning.repairing", () => reportStage({ key: "plan", text: "方案有不合规处，正在自动修正…" }));
         listen("run.planning.validating", () => reportStage({ key: "plan", text: "正在确认创作步骤，很快就可以开始…" }));
         listen("skills.selected", () => reportStage({ key: "skills", text: "正在挑选更合适的创作方式…" }));
         listen("run.quote_confirmation_required", () => {
             void reconcileRun();
         });
         listen("canvas.ops", (event) => {
-            const payload = read<{ data?: { ops?: CanvasAgentOp[]; reply?: string } }>(event);
+            const payload = read<{ data?: { ops?: CanvasAgentOp[]; reply?: string; decisions?: CanvasAgentDecision[] } }>(event);
             if (!appliedPlan && payload.data?.ops?.length) {
                 appliedPlan = true;
-                handlers.onPlan(payload.data.ops, payload.data.reply || "创作计划已添加到画布，后台正在执行任务。");
+                handlers.onPlan(filterOps(payload.data.ops), payload.data.reply || "创作计划已添加到画布，后台正在执行任务。");
+                const decisions = normalizeDecisions(payload.data.decisions);
+                if (decisions.length) handlers.onDecisions?.(decisions);
             }
             reportStage({ key: "plan", text: "创作步骤已经准备好，马上开始处理…" });
         });
         listen("task.running", (event) => {
             const payload = read<{ data?: { title?: string; attempts?: number; ops?: CanvasAgentOp[] } }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             executionStarted = true;
             reportStage({ key: "executing", text: `正在执行「${payload.data?.title || "创作任务"}」${payload.data?.attempts ? `（第 ${payload.data.attempts} 次）` : ""}` });
         });
         listen("task.created", (event) => {
             const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
         });
         listen("task.child.completed", (event) => {
             const payload = read<{ data?: ChildTaskEventData }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             executionStarted = true;
             for (const nodeId of payload.data?.outputNodeIds || []) completedOutputNodeIds.add(nodeId);
             latestOutput = { nodeIds: Array.from(completedOutputNodeIds), taskType: mergedOutputType(latestOutput?.taskType, payload.data?.type, completedOutputNodeIds.size) };
@@ -134,13 +158,13 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         });
         listen("task.child.failed", (event) => {
             const payload = read<{ data?: ChildTaskEventData }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             handlers.onAssistant(childProgressText(payload.data), latestOutput);
             reportStage({ key: "executing", text: childRemainingText(payload.data) });
         });
         listen("task.completed", (event) => {
             const payload = read<{ data?: { message?: string; title?: string; outputNodeIds?: string[]; type?: "text" | "image" | "video" | "audio"; ops?: CanvasAgentOp[] } }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             /* 累计所有任务的结果节点：最后那句「已完成 N 个创作任务」要带上全部结果的缩略图，而不只是最后一个任务的 */
             for (const nodeId of payload.data?.outputNodeIds || []) completedOutputNodeIds.add(nodeId);
             latestOutput = { nodeIds: Array.from(completedOutputNodeIds), taskType: mergedOutputType(latestOutput?.taskType, payload.data?.type, completedOutputNodeIds.size) };
@@ -148,22 +172,26 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         });
         listen("task.failed", (event) => {
             const payload = read<{ data?: { taskId?: string; title?: string; error?: string; ops?: CanvasAgentOp[] } }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             if (!payload.data?.taskId) return;
             latestFailedTask = { taskId: payload.data.taskId, title: payload.data.title };
             handlers.onAssistant(`「${payload.data.title || "创作任务"}」执行失败：${payload.data.error || "生成服务暂时不可用"}`, { taskType: undefined, nodeIds: [], ...latestFailedTask, runId });
         });
         listen("task.needs_review", (event) => {
             const payload = read<{ data?: { title?: string; ops?: CanvasAgentOp[] } }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             reportStage({ key: "paused", text: `「${payload.data?.title || "创作任务"}」的上游创建结果待确认` });
         });
         listen("task.retry.requested", (event) => {
             const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
         });
         // 与服务端复盘事件对齐：needs_revision 只给出建议，不会自动重新生成。
-        listen("run.review.needs_revision", () => reportStage({ key: "finalizing", text: "检查发现可以改进的地方，正在整理结果和建议" }));
+        listen("run.review.needs_revision", (event) => {
+            const review = normalizeReviewSuggestion(read<{ data?: unknown }>(event).data);
+            if (review) handlers.onReview?.(review);
+            reportStage({ key: "finalizing", text: "检查发现可以改进的地方，正在整理结果和建议" });
+        });
         listen("run.delete_confirmation_required", () => {
             void reconcileRun();
         });
@@ -181,7 +209,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         });
         listen("run.cancelled", (event) => {
             const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
-            if (payload.data?.ops?.length) handlers.onOps(payload.data.ops);
+            if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             handlers.onAssistant("Agent 任务已取消。");
             finish();
         });
@@ -230,6 +258,107 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             });
         };
     });
+}
+
+const IMAGE_TOOL_STORAGE_PREFIX = "rainmind:canvas-agent-image-tools:";
+const executedImageToolRunIds = new Set<string>();
+
+function imageToolsExecuted(runId: string) {
+    if (executedImageToolRunIds.has(runId)) return true;
+    try {
+        return globalThis.localStorage?.getItem(`${IMAGE_TOOL_STORAGE_PREFIX}${runId}`) === "1";
+    } catch {
+        return false;
+    }
+}
+
+function markImageToolsExecuted(runId: string) {
+    executedImageToolRunIds.add(runId);
+    try {
+        globalThis.localStorage?.setItem(`${IMAGE_TOOL_STORAGE_PREFIX}${runId}`, "1");
+    } catch {
+        // 隐私模式 / 配额满：只保留本页内存记录
+    }
+}
+
+/** 剔除不该再执行的 run_image_tool：重放模式一律剔除；否则同一 run 只放行第一次 */
+export function filterCanvasAgentImageToolOps(runId: string, ops: CanvasAgentOp[], mode?: "skip") {
+    if (!ops.some((op) => op?.type === "run_image_tool")) return ops;
+    if (mode === "skip" || imageToolsExecuted(runId)) return ops.filter((op) => op?.type !== "run_image_tool");
+    markImageToolsExecuted(runId);
+    return ops;
+}
+
+function normalizeDecisions(value: unknown): CanvasAgentDecision[] {
+    if (!Array.isArray(value)) return [];
+    return value
+        .flatMap((item) => {
+            const record = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+            const label = typeof record.label === "string" ? record.label.trim() : "";
+            const content = typeof record.value === "string" ? record.value.trim() : "";
+            const reason = typeof record.reason === "string" ? record.reason.trim() : "";
+            return label && content ? [{ label, value: content, ...(reason ? { reason } : {}) }] : [];
+        })
+        .slice(0, 6);
+}
+
+function normalizeReviewSuggestion(value: unknown): CanvasAgentReviewSuggestion | undefined {
+    const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+    const summary = typeof record.summary === "string" ? record.summary.trim() : "";
+    const issues = (Array.isArray(record.issues) ? record.issues : [])
+        .flatMap((issue) => {
+            const message = issue && typeof issue === "object" && typeof (issue as Record<string, unknown>).message === "string" ? ((issue as Record<string, unknown>).message as string).trim() : "";
+            return message ? [{ message }] : [];
+        })
+        .slice(0, 3);
+    return summary || issues.length ? { ...(summary ? { summary } : {}), issues } : undefined;
+}
+
+/** 关页期间可能已结束的 run：节点带 agentRunId 且仍在生成中 / 待核 */
+export function collectPendingCanvasAgentRunIds(nodes: CanvasNodeData[]) {
+    const ids = new Set<string>();
+    for (const node of nodes) {
+        const runId = node.metadata?.agentRunId;
+        const status = node.metadata?.status;
+        if (typeof runId === "string" && runId.trim() && (status === "loading" || status === "needs_review")) ids.add(runId.trim());
+    }
+    return Array.from(ids);
+}
+
+const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
+const REPLAY_SKIPPED_OPS = new Set<string | undefined>(["select_nodes", "set_viewport", "run_generation", "run_image_tool"]);
+
+/**
+ * B1：结果 ops 只在浏览器应用，关页期间完成的 run 结果不会自己回到画布。
+ * 打开画布时找出仍在转圈的 Agent 节点，对已经终态的 run 从游标 0 重放事件，只把 ops 应用到画布（add_node / update_node 按 id 幂等），
+ * 不写对话、不改进度行，并跳过 run_image_tool。返回实际重放的 runId。
+ */
+export async function replayFinishedCanvasAgentRuns(input: {
+    nodes: CanvasNodeData[];
+    onApplyOps: (ops: CanvasAgentOp[]) => void;
+    skipRunIds?: Iterable<string>;
+    signal?: AbortSignal;
+    getRun?: (runId: string) => Promise<Pick<CreativeAgentRun, "id" | "status">>;
+    watch?: typeof watchCanvasAgentRun;
+}) {
+    const skip = new Set(input.skipRunIds || []);
+    const getRun = input.getRun || getCreativeAgentRun;
+    const watch = input.watch || watchCanvasAgentRun;
+    const replayed: string[] = [];
+    for (const runId of collectPendingCanvasAgentRunIds(input.nodes)) {
+        if (input.signal?.aborted) break;
+        if (skip.has(runId)) continue;
+        const run = await getRun(runId).catch(() => undefined);
+        if (!run || !TERMINAL_RUN_STATUSES.has(run.status)) continue;
+        /* 重放只补数据：不抢用户当前的选中与视口，也不触发任何生成（run_generation）或图像工具 */
+        const apply = (ops: CanvasAgentOp[]) => {
+            const dataOps = ops.filter((op) => !REPLAY_SKIPPED_OPS.has(op?.type));
+            if (dataOps.length) input.onApplyOps(dataOps);
+        };
+        await watch(runId, { onPlan: apply, onOps: apply, onAssistant: () => undefined, onStage: () => undefined, onPaused: () => undefined }, { signal: input.signal, imageTools: "skip", fromStart: true }).catch(() => undefined);
+        replayed.push(runId);
+    }
+    return replayed;
 }
 
 type ChildTaskEventData = {

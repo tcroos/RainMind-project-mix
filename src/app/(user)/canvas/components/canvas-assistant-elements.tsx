@@ -248,6 +248,8 @@ export function assistantMessageToChatMessage(message: CanvasAssistantMessage): 
         meta: message.meta,
         detail: message.detail,
         ...(attachments?.length ? { attachments } : {}),
+        ...(message.decisions?.length ? { decisions: message.decisions } : {}),
+        ...(message.review ? { review: message.review } : {}),
     };
 }
 
