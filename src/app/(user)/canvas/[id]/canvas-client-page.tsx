@@ -1054,7 +1054,7 @@ function VozebProCanvasPage() {
                     }
                 />
 
-                {projectLoaded && entryReady && canvasIsEmpty ? <CanvasEmptyGuide onAddNode={(type) => createNode(type)} onOpenAgent={openAgent} /> : null}
+                {projectLoaded && entryReady && canvasIsEmpty ? <CanvasEmptyGuide onAddNode={(type) => createNode(type)} /> : null}
                 <CanvasReferencePickerDialog
                     open={Boolean(imageReferencePick.picker)}
                     sources={(imageReferencePick.picker?.sourceIds || []).flatMap((id) => nodes.find((node) => node.id === id) || [])}

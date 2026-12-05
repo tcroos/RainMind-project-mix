@@ -6,7 +6,7 @@ import { CanvasEmptyGuide } from "./canvas-empty-guide";
 
 describe("CanvasEmptyGuide（空画布引导）", () => {
     it("renders four starter cards, one per node type", () => {
-        const markup = renderToStaticMarkup(<CanvasEmptyGuide onAddNode={vi.fn()} onOpenAgent={vi.fn()} />);
+        const markup = renderToStaticMarkup(<CanvasEmptyGuide onAddNode={vi.fn()} />);
         expect(markup).toContain("data-canvas-empty-guide");
         expect(markup).toContain("双击画布");
         expect(markup).toContain("创建节点");
@@ -19,17 +19,15 @@ describe("CanvasEmptyGuide（空画布引导）", () => {
         }
     });
 
-    it("renders the agent guidance bar as a single clickable button (no input)", () => {
-        const markup = renderToStaticMarkup(<CanvasEmptyGuide onAddNode={vi.fn()} onOpenAgent={vi.fn()} />);
-        expect(markup).toContain("告诉我你的创作诉求，我来帮你做");
-        expect(markup).toContain("data-canvas-empty-agent-open");
-        expect(markup).not.toContain("data-canvas-empty-agent-input");
+    it("does not render the agent guidance bar", () => {
+        const markup = renderToStaticMarkup(<CanvasEmptyGuide onAddNode={vi.fn()} />);
+        expect(markup).not.toContain("告诉我你的创作诉求");
+        expect(markup).not.toContain("data-canvas-empty-agent-open");
         expect(markup).not.toContain("<input");
-        expect(markup).not.toContain("data-canvas-empty-example");
     });
 
     it("only interactive children capture pointer events, so pan / marquee still work", () => {
-        const markup = renderToStaticMarkup(<CanvasEmptyGuide onAddNode={vi.fn()} onOpenAgent={vi.fn()} />);
+        const markup = renderToStaticMarkup(<CanvasEmptyGuide onAddNode={vi.fn()} />);
         const overlay = markup.indexOf("pointer-events-none");
         const card = markup.indexOf("pointer-events-auto");
         expect(overlay).toBeGreaterThan(-1);
