@@ -146,7 +146,14 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             .finally(() => {
                 if (active) setLoading(false);
             });
-        /* 提示词库：按分类取一批，图片与信息单独展示 */
+        return () => {
+            active = false;
+        };
+    }, [category, keyword, reloadToken]);
+
+    /* 提示词库独立加载：换分类/搜索/翻页只重取提示词，不影响下面的灵感发现 */
+    useEffect(() => {
+        let active = true;
         void fetchPrompts({
             category: selectedPromptCategory === "全部" ? undefined : selectedPromptCategory,
             keyword: promptKeyword.trim(),
@@ -164,7 +171,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
         return () => {
             active = false;
         };
-    }, [category, keyword, reloadToken, selectedPromptCategory, promptKeyword, promptPage]);
+    }, [selectedPromptCategory, promptKeyword, promptPage, reloadToken]);
 
     /* 无限滚动：哨兵进入视口就续一页，没有分页器也没有「加载更多」按钮 */
     const loadMore = useCallback(() => {
@@ -242,32 +249,31 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
         <section className="mt-5 w-full" aria-labelledby="create-inspiration-heading" data-testid="create-inspiration-gallery">
             {/* 提示词库：自带分类筛选，点卡片看详情 */}
             <div className="mb-10 w-full" aria-labelledby="create-prompt-library-heading">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="mb-2 flex items-center justify-between gap-3">
                     <h2 id="create-prompt-library-heading" className="m-0 text-base font-medium text-[var(--ink-1)]">提示词库</h2>
-                    <div className="ml-auto flex items-center gap-2">
-                        <label className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-full bg-[var(--surface-soft)] px-3 text-[var(--ink-3)] shadow-[inset_0_0_0_1px_var(--hairline)] focus-within:text-[var(--ink-1)] sm:w-56">
-                            <Search className="size-3.5 shrink-0" />
-                            <input value={promptKeyword} onChange={(e) => { setPromptKeyword(e.target.value); setPromptPage(1); }} placeholder="搜索标题或提示词内容" aria-label="搜索提示词" className="h-full min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-1)] outline-none placeholder:text-[var(--ink-3)]" />
-                        </label>
-                        <button type="button" onClick={() => { setPromptKeyword(""); setSelectedPromptCategory("全部"); setPromptPage(1); }} disabled={!promptKeyword && selectedPromptCategory === "全部"} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-2.5 text-xs text-[var(--ink-2)] transition hover:bg-[var(--surface-hover)] disabled:opacity-40">
-                            <RotateCcw className="size-3.5" /> 清除
-                        </button>
-                    </div>
+                    <span className="text-xs text-[var(--ink-3)]">共 {promptTotal} 条</span>
                 </div>
-                {promptCategories.length ? (
-                    <div className="thin-scrollbar mb-3 flex min-w-0 gap-1.5 overflow-x-auto py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <div className="mb-3 flex items-center gap-3">
+                    <div className="thin-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                         {["全部", ...promptCategories].map((cat) => (
                             <Tag.CheckableTag
                                 key={`prompt-cat-${cat}`}
                                 checked={selectedPromptCategory === cat}
-                                onChange={() => setSelectedPromptCategory(cat)}
+                                onChange={() => { setSelectedPromptCategory(cat); setPromptPage(1); }}
                                 className="shrink-0 cursor-pointer !rounded-full !px-3 !py-1"
                             >
                                 {cat}
                             </Tag.CheckableTag>
                         ))}
                     </div>
-                ) : null}
+                    <label className="flex h-8 w-40 shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface-soft)] px-3 text-[var(--ink-3)] shadow-[inset_0_0_0_1px_var(--hairline)] transition focus-within:text-[var(--ink-1)] sm:w-52">
+                        <Search className="size-3.5 shrink-0" />
+                        <input value={promptKeyword} onChange={(e) => { setPromptKeyword(e.target.value); setPromptPage(1); }} placeholder="搜索标题或提示词内容" aria-label="搜索提示词" className="h-full min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-1)] outline-none placeholder:text-[var(--ink-3)]" />
+                    </label>
+                    <button type="button" onClick={() => { setPromptKeyword(""); setSelectedPromptCategory("全部"); setPromptPage(1); }} disabled={!promptKeyword && selectedPromptCategory === "全部"} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-3 text-xs text-[var(--ink-2)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-1)] disabled:cursor-not-allowed disabled:opacity-40">
+                        <RotateCcw className="size-3.5" /> 清除
+                    </button>
+                </div>
                     <ColumnMasonry
                         className="gap-1"
                         ariaLabel="提示词库列表"
@@ -278,9 +284,9 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                         }))}
                     />
                     {promptTotal > 20 ? (
-                        <div className="mt-4 flex items-center justify-center gap-3">
-                            <Pagination current={promptPage} pageSize={20} total={promptTotal} showSizeChanger={false} showLessItems responsive onChange={(page) => setPromptPage(page)} />
-                            <span className="text-xs text-[var(--ink-3)]">第 {promptPage} / {Math.max(1, Math.ceil(promptTotal / 20))} 页</span>
+                        <div className="mt-5 flex items-center justify-end gap-3 border-t border-[var(--hairline)] pt-4">
+                            <span className="text-xs tabular-nums text-[var(--ink-3)]">第 {promptPage} / {Math.max(1, Math.ceil(promptTotal / 20))} 页</span>
+                            <Pagination current={promptPage} pageSize={20} total={promptTotal} showSizeChanger={false} showLessItems responsive onChange={(page) => { setPromptPage(page); }} />
                         </div>
                     ) : null}
             </div>
