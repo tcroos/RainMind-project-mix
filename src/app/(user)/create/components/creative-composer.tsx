@@ -500,7 +500,7 @@ export function CreativeComposer({
                     floating
                         ? "shadow-[0_1px_2px_rgba(17,17,19,0.05),0_12px_28px_-12px_rgba(17,17,19,0.20),0_28px_48px_-26px_rgba(17,17,19,0.16)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_2px_6px_rgba(0,0,0,0.5),0_16px_32px_-12px_rgba(0,0,0,0.62)]"
                         : "shadow-[0_1px_2px_rgba(17,17,19,0.04),0_18px_40px_-30px_rgba(17,17,19,0.20)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_40px_-30px_rgba(0,0,0,0.65)]",
-                    compact ? "flex h-[60px] min-h-[60px] max-h-[60px] items-center rounded-[20px] p-2" : "rounded-[20px] p-0",
+                    compact ? "h-[60px] min-h-[60px] max-h-[60px] rounded-[20px] p-2" : "rounded-[20px] p-0",
                 )}
                 onClick={compact ? onExpand : undefined}
             >
@@ -553,22 +553,21 @@ export function CreativeComposer({
                         )}
                     </div>
                 ) : null}
-                <div data-testid="creative-composer-input-row" className={cn("flex min-w-0 items-center gap-2 sm:gap-3", compact ? "h-full min-h-full max-h-full items-center" : centered ? "min-h-[100px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4" : "min-h-[64px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4")}>
+                <div data-testid="creative-composer-input-row" className={cn("flex min-w-0 items-center gap-2 sm:gap-3", compact ? "h-11 min-h-11 max-h-11" : centered ? "min-h-[100px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4" : "min-h-[64px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4")}>
                     {composerInput(compact)}
                     {compact ? (
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex h-11 shrink-0 items-center gap-1">
                             {estimatedCostSummary}
                             <Tooltip title={busy ? "停止生成" : "发送"}>
-                                <Button
-                                    type="primary"
-                                    shape="circle"
-                                    className={cn(creativeComposerSendButtonClass, "!size-9 !min-w-9 !border-0 !p-0 disabled:!bg-none disabled:!bg-[#e2e5e8] disabled:!text-[#aeb5bd] disabled:!shadow-none sm:!size-9 sm:!min-w-9 dark:disabled:!bg-[#30353c] dark:disabled:!text-[#68717d]")}
+                                <button
+                                    type="button"
+                                    className="grid size-9 shrink-0 place-items-center rounded-full bg-[linear-gradient(135deg,var(--brand-500),var(--brand-600))] text-white transition-[filter] hover:brightness-95 disabled:bg-[var(--surface-inset)] disabled:text-[var(--ink-3)]"
                                     disabled={!busy && !value.trim()}
                                     onClick={busy ? onCancel : onSubmit}
                                     aria-label={busy ? "停止生成" : "发送"}
                                 >
                                     {busy ? <Square className="size-3.5 fill-current" /> : <ArrowUp className="size-4" />}
-                                </Button>
+                                </button>
                             </Tooltip>
                         </div>
                     ) : null}
