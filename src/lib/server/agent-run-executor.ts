@@ -7,6 +7,11 @@ import { agentPlannerSystemPrompt, agentPlanReply, assetAccessUrl, buildAgentPla
 import { getCreativeAssetsByIds, getCreativeConversationContext, listRecentCreativeMediaAssets } from "@/lib/server/creative-runtime-store";
 import { toSafeGenerationErrorMessage } from "@/lib/server/generation-errors";
 import { AgentPlanInvalidError, parseAgentPlanCall, type AgentFunctionCallResult } from "./agent-function-call";
+import { agentPlanDraftItem, createIncrementalPlanParser, type AgentPlanDraftItem } from "./agent-plan-stream-parser";
+import { executePlannerReadTool, loadPlannerCanvasView, type PlannerCanvasView } from "./agent-planner-tools";
+import { createPlanningEventSink, type PlanningEventSink } from "./agent-planning-events";
+import { AGENT_PLANNER_REACT_ENABLED, runAgentPlanningLoop, type PlanningLoopAudit } from "./agent-planning-loop";
+import { getCanvasProject } from "@/lib/server/canvas-project-store";
 import { agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
 import { AgentPlanValidationError } from "./agent-plan-schema";
 import { buildAgentPromptSources } from "./agent-prompt-sources";
@@ -14,11 +19,11 @@ import { canvasNodeRefs, deleteConfirmationText, resolveCanvasNodeRef, type Agen
 import type { AgentPlan } from "./agent-run-validation";
 import { normalizeReviewImage } from "./creative-review-service";
 import type { CreativeAsset } from "@/lib/creative-runtime-contract";
-import { agentModelOptions, agentPlanFallbackExample, agentPlanTool, canContinue, directAgentPlan, directGenerationPreferences, executeTasks, normalizeTasks, planToOps, refundFunctionCall, requestFunctionCall } from "./agent-run-execution";
+import { agentModelOptions, agentPlanFallbackExample, agentPlanTool, canContinue, directAgentPlan, directGenerationPreferences, executeTasks, normalizeTasks, planToOps, refundFunctionCall, requestFunctionCall, requestPlanningStepCall } from "./agent-run-execution";
 import { isExplicitProjectHandoffRequest, normalizeAgentProjectHandoff } from "./agent-run-project-handoff";
-import { normalizeCanvasPlanForSelection, selectedCanvasReferenceNodes } from "./agent-run-task-input";
+import { cleanCanvasNodePrompt, normalizeCanvasPlanForSelection, selectedCanvasReferenceNodes } from "./agent-run-task-input";
 import { GenerationSubmissionUncertainError } from "@/lib/server/generation-submission-error";
-import { rankTextPlanningCandidates } from "@/lib/server/text-planning-runtime";
+import { planningStepUnsupportedReason, rankTextPlanningCandidates, type PlanningMessage } from "@/lib/server/text-planning-runtime";
 import { filterAgentPlannerModels } from "@/lib/server/agent-run-planning-profile";
 import { buildAgentRunPlannerAudit } from "@/lib/server/agent-run-audit";
 import { agentRequestDigest, buildAgentRequest, serializeAgentRequest } from "@/lib/server/agent-prompt-json";
@@ -38,14 +43,18 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
     abortAgentRun(run.id);
     const controller = new AbortController();
     const executionId = nanoid();
-    let acceptedPlan: { userId: string; model: string; channelId: string; upstreamModel: string; call: AgentFunctionCallResult } | undefined;
+    let acceptedPlan: { userId: string; model: string; channelId: string; upstreamModel: string; call: AgentFunctionCallResult; observationCharges?: AgentFunctionCallResult[] } | undefined;
+    let planningEvents: PlanningEventSink | undefined;
     let planningPersisted = false;
     let failureStage: NonNullable<AgentRun["failureStage"]> = run.tasks.length ? "task_execution" : "planning";
     const candidateFailures: NonNullable<AgentRun["candidateFailures"]> = [];
     const refundAcceptedPlan = async () => {
         if (!acceptedPlan || planningPersisted) return;
-        await refundFunctionCall(acceptedPlan.userId, acceptedPlan.model, acceptedPlan.call);
+        const { userId, model, call, observationCharges = [] } = acceptedPlan;
         acceptedPlan = undefined;
+        // 计划没能落库：最终计划轮与多轮规划的观察轮一并退回。
+        await refundFunctionCall(userId, model, call);
+        for (const charge of observationCharges) await refundFunctionCall(userId, model, charge);
     };
     controllers.set(run.id, controller);
     try {
@@ -159,37 +168,101 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             return;
         const promptSources = buildAgentPromptSources(claimed.prompt, conversationContext);
         const semanticContext = { sources: promptSources, surface: claimed.surface, snapshot: claimed.snapshot, runId: run.id };
+        const parseOptions = {
+            allowProjectHandoff: claimed.surface === "chat" && isExplicitProjectHandoffRequest(claimed.prompt),
+            requiredGenerationMode: claimed.generationPreferences?.mode,
+        };
+        // 画布入口：多轮 ReAct 规划 + 规划过程事件（流式思考 / 工具步骤 / 计划草稿）。其他入口保持原单轮规划。
+        const canvasPlanning = claimed.surface === "canvas";
+        planningEvents = canvasPlanning
+            ? createPlanningEventSink({
+                  emit: (event) => updateAgentRunById(run.id, {}, event, ["running"], executionId),
+                  secrets: [String(planningInput[0]?.content || ""), ...skills.map((skill) => skill.instructions || "")],
+              })
+            : undefined;
+        const events = planningEvents;
+        let modelConnected = false;
+        const onModelConnected = () => {
+            if (modelConnected) return undefined;
+            modelConnected = true;
+            return updateAgentRunById(run.id, { timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), plannerFirstByteAt: Date.now() } }, { type: "run.planning.model_connected" }, ["running"], executionId).then(() => undefined);
+        };
+        const plannerView = () => loadPlannerCanvasView(claimed, (projectId, userId) => getCanvasProject(projectId, userId));
         let plan: Awaited<ReturnType<typeof parseAgentPlanCall>> | undefined;
         let canvasPlan: AgentCanvasActionPlan = { ops: [], readSummaries: [], imageTools: [] };
+        let planningLoop: PlanningLoopAudit | undefined;
         let latestPlanningError: unknown;
         for (const candidate of rankTextPlanningCandidates(candidates.map((candidate) => ({ ...candidate, channelId: candidate.channel.id })))) {
+            // 本候选渠道已扣费、但计划尚未被采纳的观察轮：候选失败时一并退回。
+            let pendingObservationCharges: AgentFunctionCallResult[] = [];
             try {
-                const requestPlan = (input: typeof planningInput, keyScope: string) => requestFunctionCall(
-                    origin,
-                    cookie,
-                    candidate,
-                    input,
-                    agentPlanTool,
-                    "create_agent_plan",
-                    controller.signal,
-                    run.userId,
-                    model,
-                    false,
-                    systemAiIdempotencyKey(keyScope, run.userId, run.id, candidate.channel.id, candidate.upstreamModel),
-                    true,
-                    () =>
-                        updateAgentRunById(run.id, { timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), plannerFirstByteAt: Date.now() } }, { type: "run.planning.model_connected" }, ["running"], executionId).then(
-                            () => undefined,
-                        ),
-                );
-                let planCall: Awaited<ReturnType<typeof requestPlan>>;
-                try {
-                    planCall = await requestPlan(planningInput, "agent-plan");
-                } catch (error) {
-                    // 渠道不支持图片输入时退回纯文本规划，不因为「看图」让整轮失败。
-                    if (!planningImages.length || controller.signal.aborted || error instanceof GenerationSubmissionUncertainError) throw error;
-                    console.warn("Agent planner rejected image input, retrying text-only", error instanceof Error ? error.message : error);
-                    planCall = await requestPlan(textOnlyPlanningInput, "agent-plan-text-only");
+                const billingKey = (keyScope: string) => systemAiIdempotencyKey(keyScope, run.userId, run.id, candidate.channel.id, candidate.upstreamModel);
+                const requestPlan = (input: PlanningMessage[], keyScope: string, onArgumentsDelta?: (delta: string) => void) =>
+                    requestFunctionCall(origin, cookie, candidate, input, agentPlanTool, "create_agent_plan", controller.signal, run.userId, model, false, billingKey(keyScope), true, onModelConnected, {
+                        onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined,
+                        onArgumentsDelta,
+                    });
+                let planCall: AgentFunctionCallResult;
+                let repairTranscript: Array<{ role: string; content: string }> = textOnlyPlanningInput;
+                if (canvasPlanning) {
+                    const unsupported = AGENT_PLANNER_REACT_ENABLED ? planningStepUnsupportedReason(candidate) : "多轮规划已关闭（AGENT_PLANNER_REACT=0）";
+                    const loop = await runAgentPlanningLoop({
+                        mode: unsupported ? "single" : "react",
+                        degradedReason: unsupported,
+                        finalTool: agentPlanTool,
+                        messages: planningInput,
+                        requestStep: (messages, context) =>
+                            requestPlanningStepCall({
+                                origin,
+                                cookie,
+                                candidate,
+                                messages,
+                                tools: context.tools,
+                                finalTool: agentPlanTool.name,
+                                forceTool: context.forceTool,
+                                signal: controller.signal,
+                                userId: run.userId,
+                                billingModel: model,
+                                pointsIdempotencyKey: billingKey(context.keyScope),
+                                stream: true,
+                                onStreamStart: onModelConnected,
+                                onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined,
+                                onToolArgumentsDelta: context.onToolArgumentsDelta,
+                            }),
+                        requestPlan: (messages, context) => requestPlan(messages, context.keyScope, context.onArgumentsDelta),
+                        executeTool: (call, options) =>
+                            executePlannerReadTool(call.name, call.arguments, {
+                                loadView: plannerView,
+                                loadImage: (url) => (options.imagesSupported ? normalizeReviewImage(url, origin, cookie) : Promise.resolve("")),
+                            }),
+                        planObservation: async (argumentsText, observed) => {
+                            const draft = await parseAgentPlanCall({ arguments: argumentsText }, async () => undefined, undefined, parseOptions).catch(() => undefined);
+                            const draftChecked = draft ? checkAgentPlanV2(draft, argumentsText, semanticContext) : undefined;
+                            if (!draftChecked || draftChecked.issues.length) return undefined;
+                            const targets = readNodesObservationTargets(draftChecked.plan, claimed.snapshot).filter((id) => !observed.has(id));
+                            if (!targets.length) return undefined;
+                            const view = await plannerView();
+                            const text = readNodesObservationText(view, targets);
+                            return text ? { text, nodeIds: targets } : undefined;
+                        },
+                        refund: (call) => refundFunctionCall(claimed.userId, model, call),
+                        sink: events,
+                        signal: controller.signal,
+                    });
+                    planCall = loop.call;
+                    pendingObservationCharges = loop.observationCharges;
+                    repairTranscript = loop.transcript;
+                    planningLoop = loop.audit;
+                    await events?.flush();
+                } else {
+                    try {
+                        planCall = await requestPlan(planningInput, "agent-plan");
+                    } catch (error) {
+                        // 渠道不支持图片输入时退回纯文本规划，不因为「看图」让整轮失败。
+                        if (!planningImages.length || controller.signal.aborted || error instanceof GenerationSubmissionUncertainError) throw error;
+                        console.warn("Agent planner rejected image input, retrying text-only", error instanceof Error ? error.message : error);
+                        planCall = await requestPlan(textOnlyPlanningInput, "agent-plan-text-only");
+                    }
                 }
                 await updateAgentRunById(
                     run.id,
@@ -201,30 +274,33 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     ["running"],
                     executionId,
                 );
-                const parseOptions = {
-                    allowProjectHandoff: claimed.surface === "chat" && isExplicitProjectHandoffRequest(claimed.prompt),
-                    requiredGenerationMode: claimed.generationPreferences?.mode,
-                };
                 let acceptedCall = planCall;
                 let parsed = await parseAgentPlanCall(planCall, () => refundFunctionCall(claimed.userId, model, planCall), undefined, parseOptions);
                 let checked = checkAgentPlanV2(parsed, planCall.arguments, semanticContext);
                 if (checked.issues.length) {
                     // 修复一轮：把具体错误（路径 + 原因）回给模型。第一次调用的规划费用先退回；修复调用另取计费幂等键。
+                    // 多轮规划时修复轮带上完整观察记录（纯文本），模型不必重新观察。
                     await refundFunctionCall(claimed.userId, model, planCall).catch((refundError: unknown) => console.error("Agent plan repair refund failed", refundError instanceof Error ? refundError.message : refundError));
                     await updateAgentRunById(run.id, {}, { type: "run.planning.repairing", data: { issues: checked.issues } }, ["running"], executionId);
+                    await events?.planDraftReset("repair");
+                    const repairParser = events ? createIncrementalPlanParser((item) => void events.planItem(item)) : undefined;
                     const repairCall = await requestFunctionCall(
                         origin,
                         cookie,
                         candidate,
-                        [...textOnlyPlanningInput, ...agentPlanRepairMessages(planCall.arguments, checked.issues)],
+                        [...repairTranscript, ...agentPlanRepairMessages(planCall.arguments, checked.issues)],
                         agentPlanTool,
                         "create_agent_plan",
                         controller.signal,
                         run.userId,
                         model,
                         false,
-                        systemAiIdempotencyKey("agent-plan-repair", run.userId, run.id, candidate.channel.id, candidate.upstreamModel),
+                        billingKey("agent-plan-repair"),
+                        false,
+                        undefined,
+                        { onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined, onArgumentsDelta: repairParser ? (delta) => repairParser.push(delta) : undefined },
                     );
+                    await events?.flush();
                     parsed = await parseAgentPlanCall(repairCall, () => refundFunctionCall(claimed.userId, model, repairCall), undefined, parseOptions);
                     checked = checkAgentPlanV2(parsed, repairCall.arguments, semanticContext);
                     if (checked.issues.length) {
@@ -238,46 +314,13 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     }
                     acceptedCall = repairCall;
                 }
-                // B5：read_nodes 读到的原文要回到模型。计划读取了节点、且又要改这些节点时，把读取结果作为观察消息走一次修复通道；
-                // 已经走过校验修复轮时不再追加（每轮规划最多一次额外调用）。观察轮失败则退回观察轮费用，保留原计划。
-                const observation = acceptedCall === planCall ? readNodesObservation(checked.plan, checked.canvasPlan, claimed.snapshot) : undefined;
-                if (observation) {
-                    let observationCall: Awaited<ReturnType<typeof requestFunctionCall>> | undefined;
-                    try {
-                        await updateAgentRunById(run.id, {}, { type: "run.planning.repairing", data: { reason: "read_nodes_observation" } }, ["running"], executionId);
-                        observationCall = await requestFunctionCall(
-                            origin,
-                            cookie,
-                            candidate,
-                            [...textOnlyPlanningInput, ...readNodesObservationMessages(acceptedCall.arguments, observation)],
-                            agentPlanTool,
-                            "create_agent_plan",
-                            controller.signal,
-                            run.userId,
-                            model,
-                            false,
-                            systemAiIdempotencyKey("agent-plan-repair", run.userId, run.id, candidate.channel.id, candidate.upstreamModel),
-                        );
-                        const call = observationCall;
-                        const observedParsed = await parseAgentPlanCall(call, () => refundFunctionCall(claimed.userId, model, call), undefined, parseOptions);
-                        const observed = checkAgentPlanV2(observedParsed, call.arguments, semanticContext);
-                        if (!observed.issues.length) {
-                            await refundFunctionCall(claimed.userId, model, acceptedCall).catch((refundError: unknown) => console.error("Agent plan observation refund failed", refundError instanceof Error ? refundError.message : refundError));
-                            checked = observed;
-                            acceptedCall = call;
-                        } else {
-                            await refundFunctionCall(claimed.userId, model, call).catch(() => undefined);
-                        }
-                    } catch (observationError) {
-                        if (controller.signal.aborted || observationError instanceof GenerationSubmissionUncertainError) throw observationError;
-                        console.warn("Agent read_nodes observation round failed, keeping the original plan", observationError instanceof Error ? observationError.message : observationError);
-                    }
-                }
                 plan = checked.plan;
                 canvasPlan = checked.canvasPlan;
-                acceptedPlan = { userId: claimed.userId, model, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, call: acceptedCall };
+                acceptedPlan = { userId: claimed.userId, model, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, call: acceptedCall, observationCharges: pendingObservationCharges };
+                pendingObservationCharges = [];
                 break;
             } catch (error) {
+                for (const charge of pendingObservationCharges) await refundFunctionCall(claimed.userId, model, charge).catch((refundError: unknown) => console.error("Agent planning observation refund failed", refundError instanceof Error ? refundError.message : refundError));
                 if (controller.signal.aborted) throw error;
                 if (error instanceof GenerationSubmissionUncertainError) throw error;
                 latestPlanningError = error;
@@ -295,11 +338,17 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             elapsedMs: acceptedPlan?.call.elapsedMs,
             pointsCost: acceptedPlan?.call.pointsCost,
             pointsRecordId: acceptedPlan?.call.pointsRecordId,
+            planningLoop,
             skills,
         });
         if (!(await canContinue(run.id, executionId))) {
             await refundAcceptedPlan();
             return;
+        }
+        // 草稿只是展示：校验（及修复）通过后用正式计划替换前端的计划草稿，再发出正式计划事件。
+        if (planningEvents) {
+            await planningEvents.planDraftReset("final", agentPlanDraftItemsFromPlan(plan));
+            await planningEvents.flush();
         }
         if (plan.intent === "conversation") {
             const completed = await updateAgentRunById(
@@ -401,6 +450,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 executionId,
             );
     } finally {
+        planningEvents?.close();
         if (controllers.get(run.id) === controller) controllers.delete(run.id);
     }
 }
@@ -433,30 +483,52 @@ function agentRunDecisions(value: AgentPlan["decisions"]) {
 }
 
 /**
- * B5：计划里 read_nodes 读取的节点同时是 deliverables.targetNodeId 或 update_node 的目标时，返回读取结果文本，
- * 用作观察消息回灌给模型；否则返回 undefined，保持原来的单次规划。
+ * 合并后的 B5：计划里 read_nodes 读取的节点同时是 deliverables.targetNodeId 或 update_node 的目标时，返回这些节点的真实 ID，
+ * 由规划循环把原文作为观察回灌后重规划（与 ReAct 共用轮数预算）；否则返回空数组。
  */
-export function readNodesObservation(plan: AgentPlan, canvasPlan: AgentCanvasActionPlan, snapshot: unknown) {
-    if (!canvasPlan.readSummaries.length) return undefined;
+export function readNodesObservationTargets(plan: AgentPlan, snapshot: unknown) {
     const actions = plan.canvasActions || [];
     const refs = canvasNodeRefs(snapshot);
     // 短 ID、角标别名、真实 ID 统一解析成真实节点 ID 再比较（deliverables.targetNodeId 在语义校验后已是真实 ID）。
     const resolve = (value: string | null | undefined) => resolveCanvasNodeRef(value || undefined, refs);
     const readIds = new Set(actions.filter((action) => action.action === "read_nodes").flatMap((action) => (action.nodeIds || []).map(resolve)).filter((id): id is string => Boolean(id)));
-    if (!readIds.size) return undefined;
+    if (!readIds.size) return [];
     const targetIds = [...(plan.deliverables || []).map((item) => resolve(item.targetNodeId)), ...actions.filter((action) => action.action === "update_node").flatMap((action) => (action.nodeIds || []).map(resolve))];
-    if (!targetIds.some((id) => id && readIds.has(id))) return undefined;
-    return canvasPlan.readSummaries.join("\n");
+    return Array.from(new Set(targetIds.filter((id): id is string => Boolean(id && readIds.has(id)))));
 }
 
-export function readNodesObservationMessages(previousArguments: string, observation: string) {
-    return [
-        { role: "assistant", content: previousArguments.slice(0, 12_000) },
-        {
-            role: "user",
-            content: `观察结果：你在上一轮计划里用 read_nodes 读取的节点完整内容如下（来自本轮画布快照）：\n${observation.slice(0, 12_000)}\n\n请基于这些原文重新返回完整的 create_agent_plan 参数 JSON：要修改这些节点时直接使用原文，不要再为同一批节点写 read_nodes，也不要编造未读到的内容。`,
-        },
-    ];
+/** 观察文本：从只读工具的画布视图（提交时完整快照或之后保存的新版本）取节点原文。 */
+export function readNodesObservationText(view: PlannerCanvasView, nodeIds: string[]) {
+    return nodeIds
+        .flatMap((id) => {
+            const node = view.nodes.find((item) => item.id === id);
+            if (!node) return [];
+            const parts = [`${node.ref || node.id}${node.label ? `（@${node.label}）` : ""}「${node.title || "未命名"}」，类型 ${node.type}`];
+            if (node.x !== undefined && node.y !== undefined) parts.push(`位置 (${node.x}, ${node.y})`);
+            const content = cleanCanvasNodePrompt(node.metadata.content);
+            if (content) parts.push(`内容：${content}`);
+            else if (node.metadata.url) parts.push("包含媒体文件");
+            return [parts.join("；")];
+        })
+        .join("\n");
+}
+
+/** 正式计划的展示条目（与流式草稿同一格式），用于替换前端草稿。 */
+function agentPlanDraftItemsFromPlan(plan: AgentPlan) {
+    const items: AgentPlanDraftItem[] = [];
+    (plan.decisions || []).forEach((item, index) => {
+        const draft = agentPlanDraftItem("decision", index, item);
+        if (draft) items.push(draft);
+    });
+    (plan.deliverables || []).forEach((item, index) => {
+        const draft = agentPlanDraftItem("deliverable", index, item);
+        if (draft) items.push(draft);
+    });
+    (plan.canvasActions || []).forEach((item, index) => {
+        const draft = agentPlanDraftItem("canvasAction", index, item);
+        if (draft) items.push(draft);
+    });
+    return items.slice(0, 30);
 }
 
 const MAX_PLANNING_IMAGES = 4;

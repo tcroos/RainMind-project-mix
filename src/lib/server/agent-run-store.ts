@@ -9,7 +9,7 @@ import { agentRequirementAcknowledgement } from "@/lib/agent-requirement-acknowl
 import { agentTaskCompletionMessage } from "./agent-run-messages";
 import type { AgentRunPlannerAudit } from "./agent-run-audit";
 import { AGENT_REQUEST_SCHEMA } from "./agent-prompt-json";
-import { normalizeAgentRunCanvasSnapshot, selectedCanvasNodeIds } from "./agent-run-canvas-snapshot";
+import { canvasFullReadSnapshot, normalizeAgentRunCanvasSnapshot, selectedCanvasNodeIds } from "./agent-run-canvas-snapshot";
 import { getDramaProject } from "./drama-project-store";
 import type { VideoGenerationQuote } from "@/lib/video-generation-quote";
 
@@ -90,6 +90,11 @@ export type AgentRun = {
     prompt: string;
     publicPrompt?: string;
     snapshot?: unknown;
+    /**
+     * 画布：提交时的完整快照（有选区时 snapshot 只给选区外节点留轮廓；这里保留全部节点文本），只给规划阶段的只读工具
+     * （read_canvas / read_nodes / view_images）查询，不进规划上下文预算。无选区时与 snapshot 相同，不重复存储。
+     */
+    canvasReadSnapshot?: unknown;
     referencedAssetIds: string[];
     selectedSkillIds?: string[];
     requestedModelIds?: string[];
@@ -160,6 +165,7 @@ export async function createAgentRun(userId: string, input: CreativeRunRequest) 
     const now = Date.now();
     const conversationId = input.conversationId || `conversation-${nanoid()}`;
     const snapshot = input.surface === "canvas" ? normalizeAgentRunCanvasSnapshot(input.snapshot, input.projectId) : input.surface === "drama" && input.projectId ? await resolveDramaRunSnapshot(userId, input.projectId, input.snapshot) : input.snapshot;
+    const canvasReadSnapshot = input.surface === "canvas" ? canvasFullReadSnapshot(input.snapshot, input.projectId) : undefined;
     const run: AgentRun = {
         id: `agent-${nanoid()}`,
         userId,
@@ -174,6 +180,7 @@ export async function createAgentRun(userId: string, input: CreativeRunRequest) 
         promptTransport: "json",
         ...(input.publicPrompt ? { publicPrompt: input.publicPrompt } : {}),
         snapshot,
+        ...(canvasReadSnapshot ? { canvasReadSnapshot } : {}),
         referencedAssetIds: input.assetIds,
         selectedSkillIds: input.skillIds,
         ...(input.modelIds.length ? { requestedModelIds: input.modelIds } : {}),

@@ -7,7 +7,7 @@ import { fetchInternalApi } from "@/lib/server/internal-origin";
 import { resolveLogicalModel, resolveLogicalModelCandidates } from "@/lib/server/logical-model-router";
 import { assertCapabilityConstraints } from "@/lib/server/capability-constraints";
 import { reviewCreativeOutputs } from "@/lib/server/creative-review-service";
-import { requestStructuredText, type PlanningMessage, type TextPlanningCandidate } from "@/lib/server/text-planning-runtime";
+import { requestPlanningStep, requestStructuredText, type PlanningMessage, type PlanningStepMessage, type PlanningToolCall, type TextPlanningCandidate, type TextPlanningTool } from "@/lib/server/text-planning-runtime";
 import { registerAgentTaskAssets } from "@/lib/server/agent-run-assets";
 import { buildAgentProjectHandoff } from "@/lib/server/agent-run-project-handoff";
 import { getAgentRun, updateAgentRunById, updateAgentRunTaskById, type AgentRun, type AgentRunChildTask, type AgentRunReference, type AgentRunTask } from "@/lib/server/agent-run-store";
@@ -518,6 +518,7 @@ export async function requestFunctionCall(
     pointsIdempotencyKey?: string,
     stream = false,
     onStreamStart?: () => Promise<void> | void,
+    hooks: { onReasoningDelta?: (delta: string) => void; onArgumentsDelta?: (delta: string) => void } = {},
 ) {
     const requestHeaders = runtimeRequestHeaders(cookie, {
         "Content-Type": "application/json",
@@ -535,9 +536,56 @@ export async function requestFunctionCall(
         allowNaturalLanguage,
         stream,
         onStreamStart,
+        ...hooks,
         onInvalidResponse: (headers) => refundTextResponse(userId, billingModel, headers),
     });
     return readFunctionCallResult(call.arguments, call.headers, call.protocol, call.elapsedMs, call.transport, call.fallbackReason);
+}
+
+/**
+ * 多轮规划的一步：同一套计费头（每步独立的计费幂等键，由调用方传入），返回模型这一步的工具调用。
+ * billing 记录这一步的扣费（pointsCost / pointsRecordId），退费沿用 refundFunctionCall。
+ */
+export async function requestPlanningStepCall(input: {
+    origin: string;
+    cookie: string;
+    candidate: TextPlanningCandidate;
+    messages: PlanningStepMessage[];
+    tools: TextPlanningTool[];
+    finalTool: string;
+    forceTool?: string;
+    signal: AbortSignal;
+    userId: string;
+    billingModel: string;
+    pointsIdempotencyKey: string;
+    stream?: boolean;
+    onStreamStart?: () => Promise<void> | void;
+    onReasoningDelta?: (delta: string) => void;
+    onToolArgumentsDelta?: (callKey: string, name: string, delta: string) => void;
+}): Promise<{ calls: PlanningToolCall[]; billing: AgentFunctionCallResult }> {
+    const headers = runtimeRequestHeaders(input.cookie, {
+        "Content-Type": "application/json",
+        "Idempotency-Key": input.pointsIdempotencyKey,
+        "X-Client-Request-Id": input.pointsIdempotencyKey,
+        ...systemAiBillingHeaders(input.billingModel, input.pointsIdempotencyKey, input.candidate.upstreamModel),
+    });
+    const step = await requestPlanningStep({
+        origin: input.origin,
+        cookie: input.cookie,
+        candidate: input.candidate,
+        messages: input.messages,
+        tools: input.tools,
+        finalTool: input.finalTool,
+        forceTool: input.forceTool,
+        headers,
+        signal: input.signal,
+        stream: input.stream,
+        onStreamStart: input.onStreamStart,
+        onReasoningDelta: input.onReasoningDelta,
+        onToolArgumentsDelta: input.onToolArgumentsDelta,
+        onInvalidResponse: (responseHeaders) => refundTextResponse(input.userId, input.billingModel, responseHeaders),
+    });
+    return { calls: step.calls, billing: readFunctionCallResult(JSON.stringify(step.calls), step.headers, step.protocol, step.elapsedMs, step.transport, step.fallbackReason) };
 }
 
 export function responseOutputText(payload: { output_text?: string; output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }> }) {
