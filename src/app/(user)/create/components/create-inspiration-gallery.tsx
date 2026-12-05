@@ -255,7 +255,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
         <section className="mt-5 w-full" aria-labelledby="create-inspiration-heading" data-testid="create-inspiration-gallery">
             {/* 提示词库：自带分类筛选，点卡片看详情 */}
             <div ref={promptLibraryRef} className="mb-10 w-full scroll-mt-0" aria-labelledby="create-prompt-library-heading">
-                <div className="sticky top-0 z-30 -mx-2.5 mb-3 bg-[var(--surface-canvas)]/88 px-2.5 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
+                <div className="sticky top-0 z-30 -mx-2.5 border-b border-[var(--hairline)] bg-[var(--surface-canvas)]/95 px-2.5 pb-3 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
                 <div className="mb-2 flex items-center justify-between gap-3">
                     <h2 id="create-prompt-library-heading" className="m-0 text-lg font-normal text-[var(--ink-1)]">提示词库</h2>
                 </div>
@@ -299,7 +299,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             </div>
 
             {/* 标签、搜索与分类吸顶：瀑布流很长，滚下去也能直接切换 */}
-            <div data-testid="create-inspiration-sticky" className="sticky top-0 z-30 -mx-2.5 mb-3 bg-[var(--surface-canvas)]/88 px-2.5 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
+            <div data-testid="create-inspiration-sticky" className="sticky top-0 z-30 -mx-2.5 border-b border-[var(--hairline)] bg-[var(--surface-canvas)]/95 px-2.5 pb-3 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <div role="tablist" className="inline-flex h-8 items-center">
                     <h2 id="create-inspiration-heading" role="tab" aria-selected="true" className="m-0 text-lg font-normal leading-8 text-[var(--ink-1)]">
