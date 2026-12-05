@@ -87,6 +87,8 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
         setDebouncedPromptSearch,
         promptPage,
         setPromptPage,
+        promptCategory,
+        setPromptCategory,
         selectedPromptIds,
         setSelectedPromptIds,
         setBulkDeletingPrompts,
@@ -163,6 +165,7 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
         try {
             const params = new URLSearchParams({ page: String(page), pageSize: String(USER_PAGE_SIZE) });
             if (keyword) params.set("keyword", keyword);
+            if (promptCategory) params.set("category", promptCategory);
             const response = await fetch(`/api/admin/users?${params.toString()}`, { cache: "no-store" });
             const payload = (await response.json().catch(() => null)) as { users?: PublicUser[]; total?: number; page?: number; summary?: PublicUserSummary; error?: string } | null;
             if (!response.ok || !payload?.users || !payload.summary) throw new Error(payload?.error || "加载用户失败");
@@ -822,6 +825,7 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
         deletePrompt,
         bulkDeletePrompts,
         loadPrompts,
+        setPromptCategory,
         loadGenerationLogs,
         loadPaymentConfig,
         deleteGenerationLogsByIds,
