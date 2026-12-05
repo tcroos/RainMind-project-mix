@@ -228,6 +228,13 @@ export default function CreatePage() {
     useEffect(() => {
         if (initialPromptRestoredRef.current) return;
         initialPromptRestoredRef.current = true;
+        /* 从卡片「图片创作 / 视频生成」进来：/create?new=1[&mode=video]，直接选中对应创作模式。
+         * 图片是默认值不用设；视频要显式切。保留 ?new=1 以维持「新对话空状态」。 */
+        const requestedMode = new URLSearchParams(window.location.search).get("mode");
+        if (requestedMode === "video") {
+            setCreationMode("video");
+            setGenerationPreferences((current) => ({ ...current, mode: "video" }));
+        }
         const incomingDraft = createAgentDraftFromHash(window.location.hash);
         /* Skill 广场「用这个 Skill 开始」：#…&skill=id，切到 Agent 画布并选中该 Skill */
         const incomingSkillId = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("skill") || "";

@@ -15,8 +15,8 @@ import { usePublicSessionStore } from "@/stores/use-public-session-store";
 const TOS = "https://rainmind-reference-2106784439.tos-cn-beijing.volces.com/operator/";
 const FEATURES = [
     { key: "drama" as const, href: "/drama", title: "短剧工坊", description: "剧本分镜，一站成片", fallback: `${TOS}card-drama.webp` },
-    { key: "image" as const, href: "/image", title: "图片创作", description: "商品图、海报、人像", fallback: `${TOS}card-library.webp` },
-    { key: "video" as const, href: "/video", title: "视频生成", description: "文生视频、图生视频", fallback: `${TOS}card-image.webp` },
+    { key: "image" as const, href: "/create?new=1", title: "图片创作", description: "商品图、海报、人像", fallback: `${TOS}card-library.webp` },
+    { key: "video" as const, href: "/create?new=1&mode=video", title: "视频生成", description: "文生视频、图生视频", fallback: `${TOS}card-image.webp` },
     { key: "library" as const, href: "/assets?tab=prompts", title: "素材与提示词", description: "收藏与复用优质提示词", fallback: `${TOS}card-video.webp` },
 ] as const;
 
