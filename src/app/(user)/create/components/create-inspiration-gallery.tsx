@@ -124,6 +124,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
     }, []);
     const [creatorUsername, setCreatorUsername] = useState("");
     const sentinelRef = useRef<HTMLDivElement>(null);
+    const promptLibraryRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setKeyword(keywordInput.trim()), 320);
@@ -150,6 +151,11 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             active = false;
         };
     }, [category, keyword, reloadToken]);
+
+    /* 换页 / 切分类 / 清除 / 搜索后滚回提示词库顶部，避免用户停在页面底部看不到新卡片 */
+    const scrollPromptLibraryToTop = useCallback(() => {
+        promptLibraryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, []);
 
     /* 提示词库独立加载：换分类/搜索/翻页只重取提示词，不影响下面的灵感发现 */
     useEffect(() => {
@@ -248,10 +254,10 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
     return (
         <section className="mt-5 w-full" aria-labelledby="create-inspiration-heading" data-testid="create-inspiration-gallery">
             {/* 提示词库：自带分类筛选，点卡片看详情 */}
-            <div className="mb-10 w-full" aria-labelledby="create-prompt-library-heading">
+            <div ref={promptLibraryRef} className="mb-10 w-full scroll-mt-0" aria-labelledby="create-prompt-library-heading">
+                <div className="sticky top-0 z-30 -mx-2.5 mb-3 bg-[var(--surface-canvas)]/88 px-2.5 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
                 <div className="mb-2 flex items-center justify-between gap-3">
                     <h2 id="create-prompt-library-heading" className="m-0 text-lg font-normal text-[var(--ink-1)]">提示词库</h2>
-                    <span className="text-xs text-[var(--ink-3)]">共 {promptTotal} 条</span>
                 </div>
                 <div className="mb-3 flex items-center gap-3">
                     <div className="thin-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -259,7 +265,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                             <Tag.CheckableTag
                                 key={`prompt-cat-${cat}`}
                                 checked={selectedPromptCategory === cat}
-                                onChange={() => { setSelectedPromptCategory(cat); setPromptPage(1); }}
+                                onChange={() => { setSelectedPromptCategory(cat); setPromptPage(1); scrollPromptLibraryToTop(); }}
                                 className="shrink-0 cursor-pointer !rounded-full !px-3 !py-1"
                             >
                                 {cat}
@@ -270,9 +276,10 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                         <Search className="size-3.5 shrink-0" />
                         <input value={promptKeyword} onChange={(e) => { setPromptKeyword(e.target.value); setPromptPage(1); }} placeholder="搜索标题或提示词内容" aria-label="搜索提示词" className="h-full min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-1)] outline-none placeholder:text-[var(--ink-3)]" />
                     </label>
-                    <button type="button" onClick={() => { setPromptKeyword(""); setSelectedPromptCategory("全部"); setPromptPage(1); }} disabled={!promptKeyword && selectedPromptCategory === "全部"} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-3 text-xs text-[var(--ink-2)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-1)] disabled:cursor-not-allowed disabled:opacity-40">
+                    <button type="button" onClick={() => { setPromptKeyword(""); setSelectedPromptCategory("全部"); setPromptPage(1); scrollPromptLibraryToTop(); }} disabled={!promptKeyword && selectedPromptCategory === "全部"} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-3 text-xs text-[var(--ink-2)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-1)] disabled:cursor-not-allowed disabled:opacity-40">
                         <RotateCcw className="size-3.5" /> 清除
                     </button>
+                </div>
                 </div>
                     <ColumnMasonry
                         className="gap-1"
@@ -286,7 +293,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                     {promptTotal > 20 ? (
                         <div className="mt-5 flex items-center justify-end gap-3 border-t border-[var(--hairline)] pt-4">
                             <span className="text-xs tabular-nums text-[var(--ink-3)]">第 {promptPage} / {Math.max(1, Math.ceil(promptTotal / 20))} 页</span>
-                            <Pagination current={promptPage} pageSize={20} total={promptTotal} showSizeChanger={false} showLessItems responsive onChange={(page) => { setPromptPage(page); }} />
+                            <Pagination current={promptPage} pageSize={20} total={promptTotal} showSizeChanger={false} showLessItems responsive onChange={(page) => { setPromptPage(page); scrollPromptLibraryToTop(); }} />
                         </div>
                     ) : null}
             </div>
