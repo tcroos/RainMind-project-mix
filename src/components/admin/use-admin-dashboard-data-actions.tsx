@@ -406,6 +406,22 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
         }
     };
 
+    const updatePromptCategory = async (id: string, category: string) => {
+        try {
+            const response = await fetch(`/api/admin/prompts/${id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ category }),
+            });
+            const payload = (await response.json()) as { prompt?: Prompt; error?: string };
+            if (!response.ok || !payload.prompt) throw new Error(payload.error || "更新分类失败");
+            setPrompts((current) => current.map((item) => (item.id === id ? payload.prompt! : item)));
+            message.success("分类已更新");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "更新分类失败");
+        }
+    };
+
     const deletePrompt = async (id: string) => {
         setDeletingPromptId(id);
         try {
@@ -802,6 +818,7 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
         deleteUser,
         bulkDeleteUsers,
         createPrompt,
+        updatePromptCategory,
         deletePrompt,
         bulkDeletePrompts,
         loadPrompts,

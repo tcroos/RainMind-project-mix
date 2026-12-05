@@ -2,11 +2,12 @@
 
 import { Panel, PanelHeader } from "@/components/admin/admin-panel";
 import { LabeledControl, SectionTitle } from "@/components/admin/admin-settings-controls";
-import { Button, Checkbox, DatePicker, Input, Modal, Pagination, Popconfirm, Space, Switch, Table, Tag } from "antd";
+import { Button, Checkbox, DatePicker, Input, Modal, Pagination, Popconfirm, Select, Space, Switch, Table, Tag } from "antd";
 import dayjs from "dayjs";
-import { Database, ExternalLink, Plus, RefreshCw, Save, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Database, ExternalLink, Plus, RefreshCw, Save, Search, Trash2 } from "lucide-react";
 
 import { imagePreviewUrl } from "@/lib/media-image-url";
+import { useState } from "react";
 
 import type { AdminDashboardController } from "./use-admin-dashboard-controller";
 import { PROMPT_PAGE_SIZE } from "./use-admin-dashboard-controller";
@@ -184,9 +185,11 @@ export function AdminPromptsSection({ controller }: { controller: AdminDashboard
         promptListEnd,
         deletePrompt,
         bulkDeletePrompts,
+        updatePromptCategory,
         openPromptModal,
         promptColumns,
     } = controller;
+    const [expandedPromptId, setExpandedPromptId] = useState<string | null>(null);
     if (activeSection !== "prompts") return null;
     return (
         <Panel>
@@ -290,27 +293,74 @@ export function AdminPromptsSection({ controller }: { controller: AdminDashboard
                         ) : null}
                         {promptListTotal > PROMPT_PAGE_SIZE ? <Pagination className="pt-1" current={promptPage} pageSize={PROMPT_PAGE_SIZE} total={promptListTotal} showSizeChanger={false} size="small" onChange={(page) => setPromptPage(page)} /> : null}
                     </div>
-                    <div className="hidden md:block">
-                        <Table
-                            rowKey="id"
-                            columns={promptColumns}
-                            dataSource={prompts}
-                            loading={promptsLoading}
-                            pagination={{
-                                current: promptPage,
-                                pageSize: PROMPT_PAGE_SIZE,
-                                total: promptListTotal,
-                                showSizeChanger: false,
-                                showTotal: (total, range) => `${range[0]}-${range[1]} / ${total} 条`,
-                                onChange: (page) => setPromptPage(page),
-                            }}
-                            size="middle"
-                            scroll={{ x: 760 }}
-                            rowSelection={{
-                                selectedRowKeys: selectedPromptIds,
-                                onChange: (keys) => setSelectedPromptIds(keys.map(String)),
-                            }}
-                        />
+                    <div className="hidden px-4 pb-4 md:block sm:px-6">
+                        {promptsLoading ? (
+                            <div className="py-12 text-center text-sm text-stone-500">加载中…</div>
+                        ) : prompts.length ? (
+                            <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-4">
+                                {prompts.map((prompt) => {
+                                    const expanded = expandedPromptId === prompt.id;
+                                    return (
+                                        <div key={prompt.id} className="flex flex-col overflow-hidden rounded-xl border border-stone-200 bg-white transition hover:shadow-md dark:border-stone-800 dark:bg-stone-950">
+                                            <div
+                                                className="flex cursor-pointer items-start gap-3 p-3"
+                                                onClick={() => setExpandedPromptId(expanded ? null : prompt.id)}
+                                                role="button"
+                                                aria-expanded={expanded}
+                                            >
+                                                <Checkbox
+                                                    checked={selectedPromptIds.includes(prompt.id)}
+                                                    onChange={(event) => setSelectedPromptIds((ids) => (event.target.checked ? Array.from(new Set([...ids, prompt.id])) : ids.filter((id) => id !== prompt.id)))}
+                                                    onClick={(event) => event.stopPropagation()}
+                                                />
+                                                {prompt.coverUrl ? (
+                                                    <img src={imagePreviewUrl(prompt.coverUrl, 480)} alt={prompt.title} className="h-16 w-20 shrink-0 rounded-md border border-stone-200 object-cover dark:border-stone-800" loading="lazy" />
+                                                ) : (
+                                                    <div className="h-16 w-20 shrink-0 rounded-md border border-stone-200 bg-stone-100 dark:border-stone-800 dark:bg-stone-900" />
+                                                )}
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="truncate text-sm font-medium text-stone-950 dark:text-stone-100">{prompt.title}</div>
+                                                    <div className="mt-1 line-clamp-2 text-xs leading-5 text-stone-500 dark:text-stone-400">{prompt.prompt}</div>
+                                                    <div className="mt-1.5 flex flex-wrap gap-1">
+                                                        <Tag className="m-0 text-[11px]" color="blue">{prompt.category || "未分类"}</Tag>
+                                                    </div>
+                                                </div>
+                                                {expanded ? <ChevronUp className="size-4 shrink-0 text-stone-400" /> : <ChevronDown className="size-4 shrink-0 text-stone-400" />}
+                                            </div>
+                                            {expanded ? (
+                                                <div className="border-t border-stone-200/70 p-3 dark:border-white/10">
+                                                    <div className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-stone-50 p-2.5 text-xs leading-5 text-stone-600 dark:bg-white/5 dark:text-stone-300">{prompt.prompt}</div>
+                                                    {prompt.tags.length ? (
+                                                        <div className="mt-2 flex flex-wrap gap-1">
+                                                            {prompt.tags.map((tag) => <Tag key={tag} className="m-0 text-[11px]">{tag}</Tag>)}
+                                                        </div>
+                                                    ) : null}
+                                                    <div className="mt-3 flex items-center gap-2">
+                                                        <span className="shrink-0 text-xs text-stone-500">分类</span>
+                                                        <Select
+                                                            size="small"
+                                                            className="min-w-0 flex-1"
+                                                            value={prompt.category || undefined}
+                                                            placeholder="选择分类"
+                                                            onChange={(value) => void updatePromptCategory(prompt.id, String(value))}
+                                                            options={Array.from(new Set(prompts.map((p) => p.category).filter(Boolean))).map((c) => ({ value: c, label: c }))}
+                                                        />
+                                                    </div>
+                                                    <div className="mt-3 flex justify-end">
+                                                        <Popconfirm title="删除公共提示词？" okText="删除" cancelText="取消" onConfirm={() => void deletePrompt(prompt.id)}>
+                                                            <Button size="small" danger loading={deletingPromptId === prompt.id} icon={<Trash2 className="size-3.5" />}>删除</Button>
+                                                        </Popconfirm>
+                                                    </div>
+                                                </div>
+                                            ) : null}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <div className="py-12 text-center text-sm text-stone-500">暂无提示词</div>
+                        )}
+                        {promptListTotal > PROMPT_PAGE_SIZE ? <Pagination className="pt-4 text-right" current={promptPage} pageSize={PROMPT_PAGE_SIZE} total={promptListTotal} showSizeChanger={false} size="small" onChange={(page) => setPromptPage(page)} /> : null}
                     </div>
                 </section>
             </div>
