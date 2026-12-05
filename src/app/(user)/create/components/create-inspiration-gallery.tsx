@@ -15,6 +15,7 @@ import { LazyMediaImage } from "@/components/media/lazy-media-image";
 import { userAvatarFallback } from "@/lib/user-avatar";
 import { cn } from "@/lib/utils";
 import { listPublicGallery, type PublicGalleryItem } from "@/services/api/work-governance";
+import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 
 
 const PAGE_SIZE = 20;
@@ -77,6 +78,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
     const [keywordInput, setKeywordInput] = useState("");
     const [keyword, setKeyword] = useState("");
     const [items, setItems] = useState<PublicGalleryItem[]>([]);
+    const [promptItems, setPromptItems] = useState<Prompt[]>([]);
     const [nextCursor, setNextCursor] = useState<string>();
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -137,6 +139,10 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             .finally(() => {
                 if (active) setLoading(false);
             });
+        /* 提示词库：随机取一批，图片与信息一起并进瀑布流 */
+        void fetchPrompts({ random: true, page: 1, pageSize: 40, includeFacets: false })
+            .then((result) => { if (active) setPromptItems(result.items); })
+            .catch(() => { if (active) setPromptItems([]); });
         return () => {
             active = false;
         };
@@ -204,6 +210,17 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             }),
         [items, importingSlug, onUsePrompt, openWithZoom, setCreatorUsername],
     );
+    const promptMasonryItems = useMemo<ColumnMasonryItem[]>(
+        () =>
+            promptItems
+                .filter((prompt) => prompt.coverUrl)
+                .map((prompt) => ({
+                    key: `prompt-${prompt.id}`,
+                    ratio: 0.8,
+                    node: <PromptCard prompt={prompt} onUsePrompt={onUsePrompt} />,
+                })),
+        [promptItems, onUsePrompt],
+    );
     const presetItems = useMemo<ColumnMasonryItem[]>(
         () =>
             PRESET_MEDIA.map((media) => ({
@@ -250,7 +267,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             ) : items.length ? (
                 <>
                     {/* 列式瀑布流：外层 flex 均分列，卡片按最短列优先分配 */}
-                    <ColumnMasonry className="gap-1" ariaLabel="灵感作品列表" items={masonryItems} />
+                    <ColumnMasonry className="gap-1" ariaLabel="灵感作品列表" items={[...masonryItems, ...promptMasonryItems]} />
                     <div ref={sentinelRef} className="flex h-16 items-center justify-center text-xs text-[var(--ink-3)]">
                         {loadingMore ? (
                             <span className="inline-flex items-center gap-1.5">
@@ -270,7 +287,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                             去发布第一个作品 →
                         </Link>
                     </div>
-                    <ColumnMasonry className="gap-1" ariaLabel="预设示例瀑布流" items={presetItems} />
+                    <ColumnMasonry className="gap-1" ariaLabel="预设示例瀑布流" items={promptMasonryItems.length ? promptMasonryItems : presetItems} />
                 </>
             )}
             {zoom ? (
@@ -462,5 +479,24 @@ function AuthorAvatar({ item }: { item: PublicGalleryItem }) {
         <span className="grid size-5 shrink-0 place-items-center overflow-hidden rounded-full bg-[#20242a] text-[8px] font-semibold text-white dark:bg-[#f3f5f7] dark:text-[#20242a]">
             {item.authorAvatarUrl ? <img src={item.authorAvatarUrl} alt="" className="size-full object-cover" loading="lazy" /> : userAvatarFallback(item.authorName || "匿名作者")}
         </span>
+    );
+}
+
+
+/** 提示词库卡片：封面图 + 标题 + 分类，点击直接用这条提示词生成。 */
+function PromptCard({ prompt, onUsePrompt }: { prompt: Prompt; onUsePrompt: (prompt: string) => void }) {
+    return (
+        <article
+            className="group relative w-full cursor-pointer overflow-hidden rounded-[12px] bg-[var(--surface-inset)]"
+            onClick={() => onUsePrompt(prompt.prompt)}
+            title={`使用提示词：${prompt.title}`}
+        >
+            <img src={prompt.coverUrl} alt={prompt.title} loading="lazy" className="block aspect-[4/5] w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]" />
+            <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white backdrop-blur-sm">提示词</span>
+            <span className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 bg-gradient-to-t from-black/75 to-transparent px-2.5 pb-2 pt-8">
+                <span className="truncate text-[13px] font-medium text-white [text-shadow:0_1px_6px_rgba(0,0,0,.4)]">{prompt.title}</span>
+                {prompt.category ? <span className="truncate text-[10px] text-white/70">{prompt.category}</span> : null}
+            </span>
+        </article>
     );
 }
