@@ -883,6 +883,18 @@ export default function CreatePage() {
             estimatedVideoCost={videoReferenceActive ? estimatedVideoCost : estimatedImageCost}
             uploading={agent.uploading}
             compact={composerCompact || (!showConversation && homeDocked)}
+            topRightAction={
+                awayFromLatest && showConversation ? (
+                    <Button
+                        type="text"
+                        icon={<ChevronsDown className="size-4" />}
+                        className="!pointer-events-auto !h-8 !rounded-full !border !border-[var(--hairline)] !bg-[var(--surface-panel)] !px-3 !text-[12px] !font-medium !text-[var(--ink-2)] !shadow-md hover:!bg-[var(--surface-hover)] hover:!text-[var(--ink-1)]"
+                        onClick={scrollToLatest}
+                    >
+                        回到底部
+                    </Button>
+                ) : undefined
+            }
             floating={!showConversation && homeDocked}
             onExpand={() => {
                 setComposerExpanded(true);
@@ -1204,16 +1216,6 @@ export default function CreatePage() {
                             data-compact={composerCompact ? "true" : "false"}
                             className={cn("relative shrink-0 transition-all duration-200 ease-out", composerCompact && "pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-transparent")}
                         >
-                            {awayFromLatest ? (
-                                <Button
-                                    type="text"
-                                    icon={<ChevronsDown className="size-4" />}
-                                    className="!pointer-events-auto !absolute !-top-11 !right-4 !z-20 !h-8 !rounded-full !border !border-[var(--hairline)] !bg-[var(--surface-panel)] !px-3 !text-[12px] !font-medium !text-[var(--ink-2)] !shadow-md hover:!bg-[var(--surface-hover)] hover:!text-[var(--ink-1)]"
-                                    onClick={scrollToLatest}
-                                >
-                                    回到底部
-                                </Button>
-                            ) : null}
                             {composer}
                         </div>
                     ) : null}

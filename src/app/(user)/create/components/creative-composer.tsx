@@ -76,6 +76,7 @@ export function CreativeComposer({
     compact = false,
     floating = false,
     onExpand,
+    topRightAction,
 }: {
     inputRef: RefObject<TextAreaRef | null>;
     value: string;
@@ -121,6 +122,8 @@ export function CreativeComposer({
     compact?: boolean;
     floating?: boolean;
     onExpand?: () => void;
+    /** 贴在对话框右上角外侧的小操作（如「回到底部」），相对对话框定位 */
+    topRightAction?: React.ReactNode;
 }) {
     const [ready, setReady] = useState(false);
     const [skillPickerOpen, setSkillPickerOpen] = useState(false);
@@ -496,7 +499,7 @@ export function CreativeComposer({
                 data-compact={compact ? "true" : "false"}
                 data-floating={floating ? "true" : "false"}
                 className={cn(
-                    "creative-composer bg-[var(--surface-panel)] transition-[border-radius,padding,box-shadow] duration-200",
+                    "creative-composer relative bg-[var(--surface-panel)] transition-[border-radius,padding,box-shadow] duration-200",
                     floating
                         ? "shadow-[0_1px_2px_rgba(17,17,19,0.05),0_12px_28px_-12px_rgba(17,17,19,0.20),0_28px_48px_-26px_rgba(17,17,19,0.16)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_2px_6px_rgba(0,0,0,0.5),0_16px_32px_-12px_rgba(0,0,0,0.62)]"
                         : "shadow-[0_1px_2px_rgba(17,17,19,0.04),0_18px_40px_-30px_rgba(17,17,19,0.20)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_40px_-30px_rgba(0,0,0,0.65)]",
@@ -504,6 +507,7 @@ export function CreativeComposer({
                 )}
                 onClick={compact ? onExpand : undefined}
             >
+                {topRightAction ? <div className="absolute -top-11 right-3 z-20">{topRightAction}</div> : null}
                 {showMediaRow ? (
                     <div data-testid="creative-composer-reference-row" className="flex flex-wrap items-center gap-2 px-3 pb-0.5 pt-3 sm:gap-2.5 sm:px-4">
                         {otherAttachments.map((asset) => {
