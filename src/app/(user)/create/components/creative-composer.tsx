@@ -490,7 +490,7 @@ export function CreativeComposer({
         <div
             className={cn(
                 "pointer-events-auto mx-auto w-full",
-                floating ? "overflow-visible" : "overflow-hidden",
+                "overflow-visible",
                 compact ? "max-w-[720px] px-3 pb-3 sm:px-6 sm:pb-4" : centered ? "max-w-[900px]" : "mb-3 max-w-[1120px] px-3 sm:mb-5 sm:px-6",
             )}
         >
