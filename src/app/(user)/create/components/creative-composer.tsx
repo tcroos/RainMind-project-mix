@@ -561,12 +561,12 @@ export function CreativeComposer({
                             <Tooltip title={busy ? "停止生成" : "发送"}>
                                 <button
                                     type="button"
-                                    className="grid size-9 shrink-0 place-items-center rounded-full bg-[linear-gradient(135deg,var(--brand-500),var(--brand-600))] text-white transition-[filter] hover:brightness-95 disabled:bg-[var(--surface-inset)] disabled:text-[var(--ink-3)]"
+                                    className="h-9 shrink-0 rounded-full bg-[linear-gradient(135deg,var(--brand-500),var(--brand-600))] px-4 text-[13px] font-medium text-white transition-[filter] hover:brightness-95 disabled:bg-[var(--surface-inset)] disabled:text-[var(--ink-3)]"
                                     disabled={!busy && !value.trim()}
                                     onClick={busy ? onCancel : onSubmit}
                                     aria-label={busy ? "停止生成" : "发送"}
                                 >
-                                    {busy ? <Square className="size-3.5 fill-current" /> : <ArrowUp className="size-4" />}
+                                    {busy ? "停止" : "发送"}
                                 </button>
                             </Tooltip>
                         </div>
