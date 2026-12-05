@@ -67,7 +67,6 @@ export default function CreatePage() {
     const referenceInputRef = useRef<HTMLInputElement>(null);
     const frameInputRef = useRef<HTMLInputElement>(null);
     const frameUploadRoleRef = useRef<FrameRole | undefined>(undefined);
-    const initialConversationRestoredRef = useRef(false);
     const initialPromptRestoredRef = useRef(false);
     const conversationScrollRef = useRef<HTMLElement>(null);
     const composerHostRef = useRef<HTMLDivElement>(null);
@@ -208,16 +207,23 @@ export default function CreatePage() {
         if (target) setSelectedModelIds([target.id]);
     }, [creationMode, defaultImageModelId, defaultVideoModelId, modelOptions, selectedModelIds]);
 
+    /* 从 URL 恢复对话：不能只在首次挂载时做一次。
+     * 侧栏「最近对话」用的是 <Link>（只改 URL，同一路由下组件不重新挂载），
+     * 所以必须监听 URL 变化；同时用 ref 记住上一个从 URL 加载的 id，
+     * 避免和「agent.conversationId → URL」同步 effect 互相触发。 */
+    const urlConversationLoadedRef = useRef("");
     useEffect(() => {
-        if (initialConversationRestoredRef.current) return;
-        initialConversationRestoredRef.current = true;
-        const conversationId = createConversationIdFromSearch(window.location.search);
+        const conversationId = createConversationIdFromSearch(searchKey ? `?${searchKey}` : "");
         if (!conversationId) return;
+        if (conversationId === urlConversationLoadedRef.current) return;
+        if (conversationId === agent.conversationId) return;
+        urlConversationLoadedRef.current = conversationId;
         void openAgentConversation(conversationId).catch((error) => {
             message.error(error instanceof Error ? error.message : "恢复对话失败");
+            urlConversationLoadedRef.current = "";
             router.replace("/create");
         });
-    }, [message, openAgentConversation, router]);
+    }, [searchKey, agent.conversationId, message, openAgentConversation, router]);
 
     useEffect(() => {
         if (initialPromptRestoredRef.current) return;
