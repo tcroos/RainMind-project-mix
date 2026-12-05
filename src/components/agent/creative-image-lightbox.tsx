@@ -89,8 +89,8 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
 
             {/* 右上：下载 / 关闭 */}
             <div className="absolute right-5 top-4 z-30 flex gap-2" onClick={stop}>
-                <a href={item.url} download target="_blank" rel="noreferrer" className="grid size-9 place-items-center rounded-full border border-[var(--hairline)] bg-[var(--surface-panel)]/80 text-[var(--ink-1)] shadow-sm backdrop-blur-md transition hover:bg-[var(--surface-panel)]" aria-label="下载图片"><Download className="size-4.5" /></a>
-                <button type="button" onClick={onClose} className="grid size-9 place-items-center rounded-full border border-[var(--hairline)] bg-[var(--surface-panel)]/80 text-[var(--ink-1)] shadow-sm backdrop-blur-md transition hover:bg-[var(--surface-panel)]" aria-label="关闭预览"><X className="size-5" /></button>
+                <a href={item.url} download target="_blank" rel="noreferrer" className="grid size-9 place-items-center rounded-full border border-[var(--hairline)] bg-[var(--surface-panel)] text-[var(--ink-1)] shadow-sm transition hover:bg-[var(--surface-hover)]" aria-label="下载图片"><Download className="size-4.5" /></a>
+                <button type="button" onClick={onClose} className="grid size-9 place-items-center rounded-full border border-[var(--hairline)] bg-[var(--surface-panel)] text-[var(--ink-1)] shadow-sm transition hover:bg-[var(--surface-hover)]" aria-label="关闭预览"><X className="size-5" /></button>
             </div>
 
             {/* 左上信息浮层：跟随主题变量 */}
