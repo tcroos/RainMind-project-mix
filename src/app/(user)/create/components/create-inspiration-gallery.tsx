@@ -1,11 +1,12 @@
 "use client";
 
 import type { MenuProps } from "antd";
-import { App, Dropdown } from "antd";
-import { Copy, Ellipsis, Eye, FileText, ImagePlus, LoaderCircle, RefreshCw, Search, Video } from "lucide-react";
+import { App, Dropdown, Pagination, Tag } from "antd";
+import { Copy, Ellipsis, Eye, FileText, ImagePlus, LoaderCircle, RefreshCw, RotateCcw, Search, Video } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
 import { PublicWorkPreviewModal } from "@/components/works/public-work-preview-modal";
 import { ColumnMasonry, type ColumnMasonryItem } from "./column-masonry";
 import { PublicCreatorModal } from "@/components/works/public-creator-modal";
@@ -13,11 +14,10 @@ import { PublicWorkLikeButton } from "@/components/works/public-work-like-button
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { LazyMediaImage } from "@/components/media/lazy-media-image";
 import { userAvatarFallback } from "@/lib/user-avatar";
-import { WORK_CATEGORY_OPTIONS } from "@/lib/work-publication-options";
 import { cn } from "@/lib/utils";
 import { listPublicGallery, type PublicGalleryItem } from "@/services/api/work-governance";
+import { fetchPrompts, type Prompt } from "@/services/api/prompts";
 
-const categories = [{ value: "", label: "全部" }, ...WORK_CATEGORY_OPTIONS];
 
 const PAGE_SIZE = 20;
 const SKELETON_RATIOS = ["3 / 4", "16 / 9", "1 / 1", "4 / 5", "9 / 14", "4 / 3"];
@@ -75,10 +75,17 @@ function clampRatio(width: number, height: number) {
 }
 
 export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferences }: { onUsePrompt: (prompt: string) => void; onUseImage: (item: PublicGalleryItem) => Promise<void>; onUseReferences?: (files: File[]) => Promise<void> }) {
-    const [category, setCategory] = useState("");
+    const [category] = useState("");
     const [keywordInput, setKeywordInput] = useState("");
     const [keyword, setKeyword] = useState("");
     const [items, setItems] = useState<PublicGalleryItem[]>([]);
+    const [promptItems, setPromptItems] = useState<Prompt[]>([]);
+    const [promptCategories, setPromptCategories] = useState<string[]>([]);
+    const [selectedPromptCategory, setSelectedPromptCategory] = useState("全部");
+    const [promptKeyword, setPromptKeyword] = useState("");
+    const [promptPage, setPromptPage] = useState(1);
+    const [promptTotal, setPromptTotal] = useState(0);
+    const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
     const [nextCursor, setNextCursor] = useState<string>();
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -117,6 +124,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
     }, []);
     const [creatorUsername, setCreatorUsername] = useState("");
     const sentinelRef = useRef<HTMLDivElement>(null);
+    const promptLibraryRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setKeyword(keywordInput.trim()), 320);
@@ -143,6 +151,34 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             active = false;
         };
     }, [category, keyword, reloadToken]);
+
+    /* 换页 / 切分类 / 清除 / 搜索后滚回提示词库顶部，避免用户停在页面底部看不到新卡片 */
+    const scrollPromptLibraryToTop = useCallback(() => {
+        promptLibraryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, []);
+
+    /* 提示词库独立加载：换分类/搜索/翻页只重取提示词，不影响下面的灵感发现 */
+    useEffect(() => {
+        let active = true;
+        void fetchPrompts({
+            category: selectedPromptCategory === "全部" ? undefined : selectedPromptCategory,
+            keyword: promptKeyword.trim(),
+            page: promptPage,
+            pageSize: 20,
+            featured: true,
+            includeFacets: true,
+        })
+            .then((result) => {
+                if (!active) return;
+                setPromptItems(result.items);
+                setPromptCategories(result.categories || []);
+                setPromptTotal(result.total || 0);
+            })
+            .catch(() => { if (active) setPromptItems([]); });
+        return () => {
+            active = false;
+        };
+    }, [selectedPromptCategory, promptKeyword, promptPage, reloadToken]);
 
     /* 无限滚动：哨兵进入视口就续一页，没有分页器也没有「加载更多」按钮 */
     const loadMore = useCallback(() => {
@@ -218,19 +254,58 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
 
     return (
         <section className="mt-5 w-full" aria-labelledby="create-inspiration-heading" data-testid="create-inspiration-gallery">
+            {/* 提示词库：自带分类筛选，点卡片看详情 */}
+            <div ref={promptLibraryRef} className="mb-10 w-full scroll-mt-0" aria-labelledby="create-prompt-library-heading">
+                <div className="sticky top-0 z-30 -mx-2.5 bg-[var(--surface-canvas)]/95 px-2.5 pb-3 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                    <h2 id="create-prompt-library-heading" className="m-0 text-lg font-normal text-[var(--ink-1)]">提示词库</h2>
+                </div>
+                <div className="mb-3 flex items-center gap-3">
+                    <div className="thin-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                        {["全部", ...promptCategories].map((cat) => (
+                            <Tag.CheckableTag
+                                key={`prompt-cat-${cat}`}
+                                checked={selectedPromptCategory === cat}
+                                onChange={() => { setSelectedPromptCategory(cat); setPromptPage(1); scrollPromptLibraryToTop(); }}
+                                className="shrink-0 cursor-pointer !rounded-full !px-3 !py-1"
+                            >
+                                {cat}
+                            </Tag.CheckableTag>
+                        ))}
+                    </div>
+                    <label className="flex h-8 w-40 shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface-soft)] px-3 text-[var(--ink-3)] shadow-[inset_0_0_0_1px_var(--hairline)] transition focus-within:text-[var(--ink-1)] sm:w-52">
+                        <Search className="size-3.5 shrink-0" />
+                        <input value={promptKeyword} onChange={(e) => { setPromptKeyword(e.target.value); setPromptPage(1); }} placeholder="搜索标题或提示词内容" aria-label="搜索提示词" className="h-full min-w-0 flex-1 bg-transparent text-xs text-[var(--ink-1)] outline-none placeholder:text-[var(--ink-3)]" />
+                    </label>
+                    <button type="button" onClick={() => { setPromptKeyword(""); setSelectedPromptCategory("全部"); setPromptPage(1); scrollPromptLibraryToTop(); }} disabled={!promptKeyword && selectedPromptCategory === "全部"} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-[var(--hairline)] px-3 text-xs text-[var(--ink-2)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-1)] disabled:cursor-not-allowed disabled:opacity-40">
+                        <RotateCcw className="size-3.5" /> 清除
+                    </button>
+                </div>
+                </div>
+                    <ColumnMasonry
+                        className="gap-1"
+                        ariaLabel="提示词库列表"
+                        items={promptItems.filter((prompt) => prompt.coverUrl).map((prompt) => ({
+                            key: `prompt-${prompt.id}`,
+                            ratio: 0.8,
+                            node: <PromptCard prompt={prompt} onOpen={() => setSelectedPrompt(prompt)} />,
+                        }))}
+                    />
+                    {promptTotal > 20 ? (
+                        <div className="mt-5 flex items-center justify-end gap-3 border-t border-[var(--hairline)] pt-4">
+                            <span className="text-xs tabular-nums text-[var(--ink-3)]">第 {promptPage} / {Math.max(1, Math.ceil(promptTotal / 20))} 页</span>
+                            <Pagination current={promptPage} pageSize={20} total={promptTotal} showSizeChanger={false} showLessItems responsive onChange={(page) => { setPromptPage(page); scrollPromptLibraryToTop(); }} />
+                        </div>
+                    ) : null}
+            </div>
+
             {/* 标签、搜索与分类吸顶：瀑布流很长，滚下去也能直接切换 */}
-            <div data-testid="create-inspiration-sticky" className="sticky top-0 z-30 -mx-2.5 mb-3 bg-[var(--surface-canvas)]/88 px-2.5 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
+            <div data-testid="create-inspiration-sticky" className="sticky top-0 z-30 -mx-2.5 bg-[var(--surface-canvas)]/95 px-2.5 pb-3 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                <div role="tablist" className="inline-flex h-8 items-center gap-6">
-                    <h2 id="create-inspiration-heading" role="tab" aria-selected="true" className="m-0 text-base font-medium leading-8 text-[var(--ink-1)]">
+                <div role="tablist" className="inline-flex h-8 items-center">
+                    <h2 id="create-inspiration-heading" role="tab" aria-selected="true" className="m-0 text-lg font-normal leading-8 text-[var(--ink-1)]">
                         灵感发现
                     </h2>
-                    <Link href="/community" role="tab" aria-selected="false" className="leading-8 text-base text-[var(--ink-3)] transition hover:text-[var(--ink-1)]">
-                        作品广场
-                    </Link>
-                    <Link href="/assets?tab=public" role="tab" aria-selected="false" className="hidden leading-8 text-base text-[var(--ink-3)] transition hover:text-[var(--ink-1)] sm:inline">
-                        公共词库
-                    </Link>
                 </div>
                 <div className="ml-auto flex min-w-0 items-center gap-2">
                     <label className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-full bg-[var(--surface-soft)] px-3 text-[var(--ink-3)] shadow-[inset_0_0_0_1px_var(--hairline)] focus-within:text-[var(--ink-1)] sm:w-56">
@@ -240,19 +315,6 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                 </div>
             </div>
 
-            <nav className="hide-scrollbar flex h-10 min-w-0 items-center gap-5 overflow-x-auto" aria-label="灵感分类">
-                {categories.map((item) => (
-                    <button
-                        key={item.value || "all"}
-                        type="button"
-                        className={cn("h-full shrink-0 text-sm transition", category === item.value ? "font-medium text-[var(--ink-1)]" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]")}
-                        aria-pressed={category === item.value}
-                        onClick={() => setCategory(item.value)}
-                    >
-                        {item.label}
-                    </button>
-                ))}
-            </nav>
             </div>
 
             {loading ? (
@@ -328,6 +390,12 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                 }
             />
             <PublicCreatorModal username={creatorUsername || undefined} nextPath="/create" onClose={() => setCreatorUsername("")} />
+
+            <PromptDetailDialog
+                prompt={selectedPrompt}
+                onClose={() => setSelectedPrompt(null)}
+                onCopy={(prompt) => { void navigator.clipboard.writeText(prompt).catch(() => undefined); }}
+            />
         </section>
     );
 }
@@ -483,5 +551,23 @@ function AuthorAvatar({ item }: { item: PublicGalleryItem }) {
         <span className="grid size-5 shrink-0 place-items-center overflow-hidden rounded-full bg-[#20242a] text-[8px] font-semibold text-white dark:bg-[#f3f5f7] dark:text-[#20242a]">
             {item.authorAvatarUrl ? <img src={item.authorAvatarUrl} alt="" className="size-full object-cover" loading="lazy" /> : userAvatarFallback(item.authorName || "匿名作者")}
         </span>
+    );
+}
+
+
+/** 提示词库卡片：封面图 + 标题 + 分类，点击直接用这条提示词生成。 */
+function PromptCard({ prompt, onOpen }: { prompt: Prompt; onOpen: () => void }) {
+    return (
+        <article
+            className="group relative w-full cursor-pointer overflow-hidden rounded-[12px] bg-[var(--surface-inset)]"
+            onClick={onOpen}
+            title={`查看提示词：${prompt.title}`}
+        >
+            <img src={prompt.coverUrl} alt={prompt.title} loading="lazy" className="block aspect-[4/5] w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]" />
+            <span className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 bg-gradient-to-t from-black/75 to-transparent px-2.5 pb-2 pt-8">
+                <span className="truncate text-[13px] font-medium text-white [text-shadow:0_1px_6px_rgba(0,0,0,.4)]">{prompt.title}</span>
+                {prompt.category ? <span className="truncate text-[10px] text-white/70">{prompt.category}</span> : null}
+            </span>
+        </article>
     );
 }

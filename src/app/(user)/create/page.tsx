@@ -67,7 +67,6 @@ export default function CreatePage() {
     const referenceInputRef = useRef<HTMLInputElement>(null);
     const frameInputRef = useRef<HTMLInputElement>(null);
     const frameUploadRoleRef = useRef<FrameRole | undefined>(undefined);
-    const initialConversationRestoredRef = useRef(false);
     const initialPromptRestoredRef = useRef(false);
     const conversationScrollRef = useRef<HTMLElement>(null);
     const composerHostRef = useRef<HTMLDivElement>(null);
@@ -208,20 +207,34 @@ export default function CreatePage() {
         if (target) setSelectedModelIds([target.id]);
     }, [creationMode, defaultImageModelId, defaultVideoModelId, modelOptions, selectedModelIds]);
 
+    /* 从 URL 恢复对话：不能只在首次挂载时做一次。
+     * 侧栏「最近对话」用的是 <Link>（只改 URL，同一路由下组件不重新挂载），
+     * 所以必须监听 URL 变化；同时用 ref 记住上一个从 URL 加载的 id，
+     * 避免和「agent.conversationId → URL」同步 effect 互相触发。 */
+    const urlConversationLoadedRef = useRef("");
     useEffect(() => {
-        if (initialConversationRestoredRef.current) return;
-        initialConversationRestoredRef.current = true;
-        const conversationId = createConversationIdFromSearch(window.location.search);
+        const conversationId = createConversationIdFromSearch(searchKey ? `?${searchKey}` : "");
         if (!conversationId) return;
+        if (conversationId === urlConversationLoadedRef.current) return;
+        if (conversationId === agent.conversationId) return;
+        urlConversationLoadedRef.current = conversationId;
         void openAgentConversation(conversationId).catch((error) => {
             message.error(error instanceof Error ? error.message : "恢复对话失败");
+            urlConversationLoadedRef.current = "";
             router.replace("/create");
         });
-    }, [message, openAgentConversation, router]);
+    }, [searchKey, agent.conversationId, message, openAgentConversation, router]);
 
     useEffect(() => {
         if (initialPromptRestoredRef.current) return;
         initialPromptRestoredRef.current = true;
+        /* 从卡片「图片创作 / 视频生成」进来：/create?new=1[&mode=video]，直接选中对应创作模式。
+         * 图片是默认值不用设；视频要显式切。保留 ?new=1 以维持「新对话空状态」。 */
+        const requestedMode = new URLSearchParams(window.location.search).get("mode");
+        if (requestedMode === "video") {
+            setCreationMode("video");
+            setGenerationPreferences((current) => ({ ...current, mode: "video" }));
+        }
         const incomingDraft = createAgentDraftFromHash(window.location.hash);
         /* Skill 广场「用这个 Skill 开始」：#…&skill=id，切到 Agent 画布并选中该 Skill */
         const incomingSkillId = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("skill") || "";
@@ -870,6 +883,18 @@ export default function CreatePage() {
             estimatedVideoCost={videoReferenceActive ? estimatedVideoCost : estimatedImageCost}
             uploading={agent.uploading}
             compact={composerCompact || (!showConversation && homeDocked)}
+            topRightAction={
+                awayFromLatest && showConversation ? (
+                    <Button
+                        type="text"
+                        icon={<ChevronsDown className="size-4" />}
+                        className="!pointer-events-auto !h-8 !rounded-full !border !border-[var(--hairline)] !bg-[var(--surface-panel)] !px-3 !text-[12px] !font-medium !text-[var(--ink-2)] !shadow-md hover:!bg-[var(--surface-hover)] hover:!text-[var(--ink-1)]"
+                        onClick={scrollToLatest}
+                    >
+                        回到底部
+                    </Button>
+                ) : undefined
+            }
             floating={!showConversation && homeDocked}
             onExpand={() => {
                 setComposerExpanded(true);
@@ -953,8 +978,8 @@ export default function CreatePage() {
             ) : null}
             <CreateDotField />
             <div className="relative flex min-h-0 flex-1">
-                {/* 右侧浮层展开时给对话让出宽度，消息不会被面板压住 */}
-                <div className={cn("relative flex min-w-0 flex-1 flex-col transition-[padding] duration-200", (historyOpen || assetsOpen) && "lg:pr-[calc(var(--announcement-drawer-width,340px)+28px)]")}>
+                {/* 右侧浮层是覆盖层，不挤压对话区宽度 */}
+                <div className="relative flex min-w-0 flex-1 flex-col">
                     {/* 主页只留首屏内容：历史 / 资产是「对话里」的工具，进了对话才出现 */}
                     <div className={cn("pointer-events-none absolute right-3 top-3 z-30 flex items-center gap-0.5 sm:right-5", !showConversation && "hidden")} data-testid="creative-page-tools">
                         {hasConversation ? (
@@ -1189,18 +1214,8 @@ export default function CreatePage() {
                             ref={composerHostRef}
                             data-testid="creative-composer-dock"
                             data-compact={composerCompact ? "true" : "false"}
-                            className={cn("relative shrink-0", composerCompact && "pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-transparent")}
+                            className={cn("relative shrink-0 transition-all duration-200 ease-out", composerCompact && "pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-transparent")}
                         >
-                            {awayFromLatest ? (
-                                <Button
-                                    type="text"
-                                    icon={<ChevronsDown className="size-4" />}
-                                    className="!pointer-events-auto !absolute !-top-11 !left-1/2 !z-20 !h-9 !-translate-x-1/2 !rounded-lg !border !border-[#e1e5e9] !bg-white !px-3 !text-sm !font-medium !text-[#596572] !shadow-[0_6px_20px_rgba(32,36,42,0.08)] hover:!bg-[#f4f6f8] hover:!text-[#20242a] dark:!border-[#343a42] dark:!bg-[#1c2025] dark:!text-[#b7c0ca] dark:!shadow-black/25 dark:hover:!bg-[#272c33] dark:hover:!text-white"
-                                    onClick={scrollToLatest}
-                                >
-                                    回到底部
-                                </Button>
-                            ) : null}
                             {composer}
                         </div>
                     ) : null}

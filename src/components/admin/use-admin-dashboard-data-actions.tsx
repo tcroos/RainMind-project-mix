@@ -87,6 +87,8 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
         setDebouncedPromptSearch,
         promptPage,
         setPromptPage,
+        promptCategory,
+        setPromptCategory,
         selectedPromptIds,
         setSelectedPromptIds,
         setBulkDeletingPrompts,
@@ -163,6 +165,7 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
         try {
             const params = new URLSearchParams({ page: String(page), pageSize: String(USER_PAGE_SIZE) });
             if (keyword) params.set("keyword", keyword);
+            if (promptCategory) params.set("category", promptCategory);
             const response = await fetch(`/api/admin/users?${params.toString()}`, { cache: "no-store" });
             const payload = (await response.json().catch(() => null)) as { users?: PublicUser[]; total?: number; page?: number; summary?: PublicUserSummary; error?: string } | null;
             if (!response.ok || !payload?.users || !payload.summary) throw new Error(payload?.error || "加载用户失败");
@@ -403,6 +406,22 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
             message.error(error instanceof Error ? error.message : "新增提示词失败");
         } finally {
             setPromptSaving(false);
+        }
+    };
+
+    const updatePromptCategory = async (id: string, category: string) => {
+        try {
+            const response = await fetch(`/api/admin/prompts/${id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ category }),
+            });
+            const payload = (await response.json()) as { prompt?: Prompt; error?: string };
+            if (!response.ok || !payload.prompt) throw new Error(payload.error || "更新分类失败");
+            setPrompts((current) => current.map((item) => (item.id === id ? payload.prompt! : item)));
+            message.success("分类已更新");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "更新分类失败");
         }
     };
 
@@ -802,9 +821,11 @@ export function useAdminDashboardDataActions({ state }: { state: AdminDashboardS
         deleteUser,
         bulkDeleteUsers,
         createPrompt,
+        updatePromptCategory,
         deletePrompt,
         bulkDeletePrompts,
         loadPrompts,
+        setPromptCategory,
         loadGenerationLogs,
         loadPaymentConfig,
         deleteGenerationLogsByIds,

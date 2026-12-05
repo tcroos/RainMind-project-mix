@@ -70,7 +70,7 @@ export class AnnouncementsRepository {
 export class PromptsRepository {
     constructor(private readonly db: QueryExecutor) {}
 
-    async list(input: PageInput & { scope: PromptScope; ownerUserId?: string; keyword?: string; category?: string; tags?: string[]; random?: boolean }): Promise<PageResult<PromptRecord>> {
+    async list(input: PageInput & { scope: PromptScope; ownerUserId?: string; keyword?: string; category?: string; tags?: string[]; random?: boolean; featured?: boolean }): Promise<PageResult<PromptRecord>> {
         const page = normalizePage(input.page);
         const pageSize = normalizePageSize(input.pageSize);
         const keyword = input.keyword?.trim().toLowerCase() || "";
@@ -84,10 +84,11 @@ export class PromptsRepository {
               AND ($3 = '' OR lower(title) LIKE $4 OR lower(prompt) LIKE $4 OR lower(category) LIKE $4 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(tags) AS prompt_tag WHERE lower(prompt_tag) LIKE $4))
               AND ($5 = '' OR category = $5)
               AND ($6::text[] IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(tags) AS prompt_tag WHERE prompt_tag = ANY($6::text[])))
+              AND ($9::boolean IS NULL OR is_featured = $9::boolean)
             ORDER BY ${input.random ? "random()" : "updated_at DESC"}
             LIMIT $7 OFFSET $8
             `,
-            [input.scope, input.ownerUserId || null, keyword, `%${keyword}%`, input.category || "", tags.length ? tags : null, pageSize, (page - 1) * pageSize],
+            [input.scope, input.ownerUserId || null, keyword, `%${keyword}%`, input.category || "", tags.length ? tags : null, pageSize, (page - 1) * pageSize, input.featured ?? null],
         );
         return pageResult(result.rows.map(mapPrompt), Number(result.rows[0]?.total_count || 0), page, pageSize);
     }
@@ -169,6 +170,11 @@ export class PromptsRepository {
             [prompt.id, prompt.scope, prompt.ownerUserId || null, prompt.title, prompt.coverUrl, prompt.prompt, jsonParam(prompt.tags), prompt.category, prompt.preview, prompt.githubUrl || null, prompt.source || null, prompt.createdAt, prompt.updatedAt],
         );
         return mapPrompt(result.rows[0]);
+    }
+
+    async setFeatured(id: string, featured: boolean) {
+        const result = await this.db.query("UPDATE prompts SET is_featured = $1, updated_at = now() WHERE id = $2", [featured, id]);
+        return result.rowCount || 0;
     }
 
     async delete(id: string) {

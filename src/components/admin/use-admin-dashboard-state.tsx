@@ -93,6 +93,7 @@ export function useAdminDashboardState({ initialUsers, initialUserSummary, initi
     const [promptSearch, setPromptSearch] = useState("");
     const [debouncedPromptSearch, setDebouncedPromptSearch] = useState("");
     const [promptPage, setPromptPage] = useState(1);
+    const [promptCategory, setPromptCategory] = useState("");
     const [selectedPromptIds, setSelectedPromptIds] = useState<string[]>([]);
     const [bulkDeletingPrompts, setBulkDeletingPrompts] = useState(false);
     const [userSearch, setUserSearch] = useState("");
@@ -242,6 +243,8 @@ export function useAdminDashboardState({ initialUsers, initialUserSummary, initi
         setDebouncedPromptSearch,
         promptPage,
         setPromptPage,
+        promptCategory,
+        setPromptCategory,
         selectedPromptIds,
         setSelectedPromptIds,
         bulkDeletingPrompts,

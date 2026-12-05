@@ -9,6 +9,7 @@ export type Prompt = {
     prompt: string;
     tags: string[];
     category: string;
+    isFeatured?: boolean;
     githubUrl?: string;
     preview: string;
     createdAt: string;
@@ -39,14 +40,16 @@ export async function fetchPrompts({
     page,
     pageSize,
     random = false,
+    featured = false,
     includeFacets = true,
-}: { keyword?: string; tag?: string[]; category?: string; page?: number; pageSize?: number; random?: boolean; includeFacets?: boolean } = {}) {
+}: { keyword?: string; tag?: string[]; category?: string; page?: number; pageSize?: number; random?: boolean; featured?: boolean; includeFacets?: boolean } = {}) {
     const params = serializeApiParams(
         compactApiParams({
             ...(keyword ? { keyword } : {}),
             ...(tag.length ? { tag } : {}),
             ...(category !== ALL_PROMPTS_OPTION ? { category } : {}),
             ...(random ? { random: "1" } : {}),
+            ...(featured ? { featured: "1" } : {}),
             ...(page ? { page } : {}),
             ...(pageSize ? { pageSize } : {}),
             ...(!includeFacets ? { includeFacets: "0" } : {}),

@@ -3,19 +3,25 @@
 import { ChevronRight, Plus } from "lucide-react";
 import Link from "next/link";
 
+import { usePublicSessionStore } from "@/stores/use-public-session-store";
+
 /**
  * 特色功能（参照 Seko 首页）：一行五列。
  * 第一列是「新建空白画布」深色点阵卡（整卡可点，居中「+」胶囊 + 文案），
  * 后四列是 16:9 封面卡：底部磨砂渐隐字幕条 + 小箭头，hover 时内发光、封面微放大、右下角浮出「去创作」。
  */
+/* 首屏 fallback 直接用当前 TOS 图，避免 SSR 时先显示旧图、配置加载后再闪一下。
+ * 后台改图后仍以配置为准；这里只是配置未加载时的兜底。 */
+const TOS = "https://rainmind-reference-2106784439.tos-cn-beijing.volces.com/operator/";
 const FEATURES = [
-    { href: "/drama", title: "短剧工坊", description: "剧本分镜，一站成片", cover: "/quick-entry/drama.webp" },
-    { href: "/image", title: "图片创作", description: "商品图、海报、人像", cover: "/empty-cover-2.jpg" },
-    { href: "/video", title: "视频生成", description: "文生视频、图生视频", cover: "/empty-cover-3.jpg" },
-    { href: "/assets?tab=prompts", title: "素材与提示词", description: "收藏与复用优质提示词", cover: "/library/prompt-empty-banner.webp" },
+    { key: "drama" as const, href: "/drama", title: "短剧工坊", description: "剧本分镜，一站成片", fallback: `${TOS}card-drama.webp` },
+    { key: "image" as const, href: "/create?new=1", title: "图片创作", description: "商品图、海报、人像", fallback: `${TOS}card-library.webp` },
+    { key: "video" as const, href: "/create?new=1&mode=video", title: "视频生成", description: "文生视频、图生视频", fallback: `${TOS}card-image.webp` },
+    { key: "library" as const, href: "/assets?tab=prompts", title: "素材与提示词", description: "收藏与复用优质提示词", fallback: `${TOS}card-video.webp` },
 ] as const;
 
 export function CreateFeatureRow() {
+    const featureCardUrls = usePublicSessionStore((state) => state.payload?.settings?.site?.featureCardUrls);
     return (
         <section className="mt-8 w-full sm:mt-10" aria-labelledby="create-feature-heading" data-testid="create-feature-row">
             <h2 id="create-feature-heading" className="mb-2.5 text-lg font-normal text-[var(--ink-1)]">
@@ -30,7 +36,7 @@ export function CreateFeatureRow() {
                         className="group relative aspect-video w-[62vw] shrink-0 snap-start overflow-hidden rounded-[14px] bg-[var(--surface-inset)] transition-shadow duration-300 sm:w-auto"
                     >
                         <span className="create-feature-card__ring" aria-hidden />
-                        <img src={feature.cover} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]" />
+                        <img src={featureCardUrls?.[feature.key]?.trim() || feature.fallback} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]" />
                         <span className="pointer-events-none absolute inset-0 rounded-[14px] transition-shadow duration-300 group-hover:shadow-[inset_0_0_14px_0_rgba(255,255,255,0.22)]" aria-hidden />
                         <span className="absolute inset-x-0 bottom-0 flex min-h-13 items-center justify-between gap-2 px-3.5 py-2.5">
                             <span className="create-feature-card__scrim" aria-hidden />

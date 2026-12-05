@@ -47,15 +47,16 @@ describe("asset library shell", () => {
         await access("public/library/prompt-empty-banner-back.webp");
     });
 
-    it("exposes three tabs in the agreed order and defaults to the public library", async () => {
+    it("exposes two tabs in the agreed order and defaults to my prompts", async () => {
         const page = await read("src/app/(user)/assets/page.tsx");
 
-        const order = ['label: "公共词库"', 'label: "我的提示词"', 'label: "我的素材"'].map((label) => page.indexOf(label));
+        const order = ['label: "我的提示词"', 'label: "我的素材"'].map((label) => page.indexOf(label));
         expect(order.every((index) => index >= 0)).toBe(true);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
+        // 公共词库 tab 已移除
+        expect(page).not.toContain('label: "公共词库"');
 
-        expect(page).toContain('rawTab === "mine" || rawTab === "prompts"');
-        expect(page).toContain('rawTab === "assets" ? "assets" : "public"');
+        expect(page).toContain('rawTab === "assets" ? "assets" : "mine"');
     });
 
     it("keeps the toolbar clean: import/export gone, new asset button stays in the toolbar", async () => {

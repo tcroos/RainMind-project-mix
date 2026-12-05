@@ -7,6 +7,7 @@ import { Maximize2, PlayCircle } from "lucide-react";
 
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { cn } from "@/lib/utils";
+import { CreativeImageLightbox, type LightboxItem } from "@/components/agent/creative-image-lightbox";
 
 export const agentMediaPreviewPopupStyles = {
     popup: {
@@ -27,6 +28,8 @@ export function AgentMediaPreview({
     className,
     fit = "cover",
     onDimensions,
+    lightboxItems,
+    lightboxIndex = 0,
 }: {
     type: "text" | "image" | "video" | "audio";
     url: string;
@@ -34,8 +37,11 @@ export function AgentMediaPreview({
     className?: string;
     fit?: "cover" | "contain" | "intrinsic";
     onDimensions?: (width: number, height: number) => void;
+    lightboxItems?: LightboxItem[];
+    lightboxIndex?: number;
 }) {
     const [videoOpen, setVideoOpen] = useState(false);
+    const [lightboxOpen, setLightboxOpen] = useState(false);
     const mediaRootRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
@@ -58,6 +64,24 @@ export function AgentMediaPreview({
     if (type === "image") {
         const thumbnailUrl = imagePreviewUrl(url, 960);
         const largePreviewUrl = imagePreviewUrl(url, 1920);
+        if (lightboxItems?.length) {
+            return (
+                <div ref={mediaRootRef} className={cn("group/media relative overflow-hidden", className)}>
+                    <button type="button" onClick={() => setLightboxOpen(true)} className="block size-full cursor-zoom-in" aria-label={`查看大图：${title}`}>
+                        <img
+                            src={thumbnailUrl}
+                            alt={title}
+                            onLoad={(event) => {
+                                const image = event.currentTarget;
+                                onDimensions?.(image.naturalWidth, image.naturalHeight);
+                            }}
+                            className={cn("!block", fit === "intrinsic" ? "!h-auto !w-auto max-h-[280px] max-w-full object-contain" : fit === "contain" ? "!size-full object-contain" : "!h-full !w-full object-cover")}
+                        />
+                    </button>
+                    {lightboxOpen ? <CreativeImageLightbox items={lightboxItems} initialIndex={lightboxIndex} onClose={() => setLightboxOpen(false)} /> : null}
+                </div>
+            );
+        }
         return (
             <div ref={mediaRootRef} className={cn("group/media relative overflow-hidden", className)}>
                 <Image

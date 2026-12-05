@@ -1,7 +1,7 @@
 "use client";
 
-import { Copy, FolderPlus, Quote, X } from "lucide-react";
-import { Button, Modal } from "antd";
+import { Copy, FolderPlus, Quote, Trash2, X } from "lucide-react";
+import { Button, Modal, Select } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { imagePreviewUrl, originalImageSourceUrl } from "@/lib/media-image-url";
@@ -15,7 +15,7 @@ import { formatPromptDate, type Prompt } from "@/services/api/prompts";
  * 右侧靠留白组织标题、标签、正文和操作。正文不再折叠——长文本直接在定高区域内滚动，
  * 右侧只有一条很窄的滚动进度指示，内容不溢出时完全不显示，可拖动定位。
  */
-export function PromptDetailDialog({ prompt, previewUrl, onClose, onCopy, onSaveAsset }: { prompt: Prompt | null; previewUrl?: string; onClose: () => void; onCopy: (prompt: string) => void; onSaveAsset?: (prompt: Prompt) => void }) {
+export function PromptDetailDialog({ prompt, previewUrl, onClose, onCopy, onSaveAsset, adminMode = false, categoryOptions = [], onCategoryChange, onDelete }: { prompt: Prompt | null; previewUrl?: string; onClose: () => void; onCopy: (prompt: string) => void; onSaveAsset?: (prompt: Prompt) => void; adminMode?: boolean; categoryOptions?: string[]; onCategoryChange?: (id: string, category: string) => void; onDelete?: (id: string) => void }) {
     const [coverState, setCoverState] = useState<"loading" | "ready" | "error">("loading");
     const [coverAttempt, setCoverAttempt] = useState(0);
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -224,7 +224,21 @@ export function PromptDetailDialog({ prompt, previewUrl, onClose, onCopy, onSave
                         </div>
 
                         <footer className="mt-auto flex shrink-0 flex-wrap items-center justify-end gap-2 pt-3">
-                            {onSaveAsset ? (
+                            {adminMode ? (
+                                <>
+                                    <Select
+                                        size="large"
+                                        className="!w-40"
+                                        value={prompt.category || undefined}
+                                        placeholder="切换分类"
+                                        onChange={(value) => onCategoryChange?.(prompt.id, String(value))}
+                                        options={categoryOptions.map((c) => ({ value: c, label: c }))}
+                                    />
+                                    <Button danger size="large" className="!h-10 !rounded-xl" icon={<Trash2 className="size-4" />} onClick={() => onDelete?.(prompt.id)}>
+                                        删除
+                                    </Button>
+                                </>
+                            ) : onSaveAsset ? (
                                 <Button size="large" className="library-tool !h-10 !rounded-xl" icon={<FolderPlus className="size-4" />} onClick={() => onSaveAsset(prompt)}>
                                     加入我的素材
                                 </Button>

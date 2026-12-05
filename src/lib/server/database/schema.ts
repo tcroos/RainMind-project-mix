@@ -900,6 +900,7 @@ CREATE TABLE IF NOT EXISTS prompts (
     tags jsonb NOT NULL DEFAULT '[]'::jsonb,
     category text NOT NULL DEFAULT '',
     preview text NOT NULL DEFAULT '',
+    is_featured boolean NOT NULL DEFAULT false,
     github_url text,
     source text,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -910,6 +911,7 @@ CREATE TABLE IF NOT EXISTS prompts (
 CREATE INDEX IF NOT EXISTS prompts_scope_updated_idx ON prompts (scope, updated_at DESC);
 CREATE INDEX IF NOT EXISTS prompts_owner_updated_idx ON prompts (owner_user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS prompts_tags_gin_idx ON prompts USING gin (tags);
+CREATE INDEX IF NOT EXISTS vozeb_pro_prompts_featured_idx ON prompts (scope, is_featured) WHERE is_featured = true;
 
 CREATE TABLE IF NOT EXISTS prompt_seed_sources (
     source text PRIMARY KEY,

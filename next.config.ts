@@ -39,7 +39,7 @@ export default function nextConfig(phase: string): NextConfig {
         outputFileTracingRoot: webDir,
         turbopack: { root: webDir },
         typescript: { ignoreBuildErrors: skipBuildTypeCheck },
-        allowedDevOrigins: isDev ? ["*.*.*.*"] : [],
+        allowedDevOrigins: isDev ? ["*.*.*.*", "test.rainmind.net"] : [],
         env: {
             NEXT_PUBLIC_APP_VERSION: localVersion,
             NEXT_PUBLIC_APP_RELEASES: JSON.stringify(releases),

@@ -979,7 +979,7 @@ describe("split Postgres repositories", () => {
         expect(queryArgs(query, 0)[0]).toContain("count(*) OVER()");
         expect(queryArgs(query, 0)[0]).toContain("jsonb_array_elements_text(tags)");
         expect(queryArgs(query, 0)[0]).toContain("$1 = 'library' OR owner_user_id = $2");
-        expect(queryArgs(query, 0)[1]).toEqual(["user", "user-one", "角色", "%角色%", "人物", ["角色"], 10, 10]);
+        expect(queryArgs(query, 0)[1]).toEqual(["user", "user-one", "角色", "%角色%", "人物", ["角色"], 10, 10, null]);
     });
 
     it("requires an owner when listing user prompts", async () => {
@@ -987,7 +987,7 @@ describe("split Postgres repositories", () => {
 
         await createPostgresRepositories(executor).prompts.list({ scope: "user", page: 1, pageSize: 20 });
 
-        expect(queryArgs(query, 0)[1]).toEqual(["user", null, "", "%%", "", null, 20, 0]);
+        expect(queryArgs(query, 0)[1]).toEqual(["user", null, "", "%%", "", null, 20, 0, null]);
         expect(queryArgs(query, 0)[0]).toContain("$1 = 'library' OR owner_user_id = $2");
     });
 });

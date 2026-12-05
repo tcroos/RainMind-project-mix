@@ -1,11 +1,10 @@
 "use client";
 
-import { Image } from "antd";
 import { ChevronUp, Clapperboard, Download, Layers, Maximize2, PenLine, Sparkles, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 
 import { downloadAgentMedia } from "@/components/agent/agent-media-download";
-import { agentMediaPreviewPopupStyles, getAgentMediaPreviewContainer } from "@/components/agent/agent-media-preview";
+import { CreativeImageLightbox, type LightboxItem } from "@/components/agent/creative-image-lightbox";
 import type { CreativeAsset, CreativeGenerationPreferences, CreativeMessage } from "@/lib/creative-runtime-contract";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { cn } from "@/lib/utils";
@@ -232,20 +231,21 @@ export function CreativeResultStack({
                 </div>
             ) : null}
             {renderActions ? <div className="mt-2">{renderActions(readySlots[0]?.asset)}</div> : null}
-            {readySlots.length ? (
-                <Image.PreviewGroup
-                    items={readySlots.map((slot, index) => ({ src: imagePreviewUrl(slot.url, 1920), alt: slot.asset.title || `生成结果 ${index + 1}` }))}
-                    classNames={{ popup: { root: "agent-media-image-preview" } }}
-                    styles={agentMediaPreviewPopupStyles}
-                    preview={{
-                        open: previewIndex !== null,
-                        current: previewIndex ?? 0,
-                        getContainer: getAgentMediaPreviewContainer,
-                        onOpenChange: (open) => {
-                            if (!open) setPreviewIndex(null);
-                        },
-                        onChange: (current) => setPreviewIndex(current),
-                    }}
+            {readySlots.length && previewIndex !== null ? (
+                <CreativeImageLightbox
+                    items={readySlots.map((slot, index): LightboxItem => ({
+                        url: slot.url,
+                        title: slot.asset.title || `生成结果 ${index + 1}`,
+                        width: slot.asset.width,
+                        height: slot.asset.height,
+                        bytes: slot.asset.bytes,
+                        model: typeof slot.asset.metadata?.model === "string" ? slot.asset.metadata.model : undefined,
+                        createdAt: slot.asset.createdAt,
+                        prompt: slot.asset.title,
+                        mimeType: slot.asset.mimeType,
+                    }))}
+                    initialIndex={previewIndex}
+                    onClose={() => setPreviewIndex(null)}
                 />
             ) : null}
         </div>

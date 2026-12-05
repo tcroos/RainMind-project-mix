@@ -112,6 +112,7 @@ export function serializePublicSettings(settings: AuthSettings) {
             logoUrl: settings.site.logoUrl,
             iconUrl: settings.site.iconUrl,
             contactImageUrl: settings.site.contactImageUrl,
+            featureCardUrls: settings.site.featureCardUrls,
             seoDescription: settings.site.seoDescription,
             footerCopyright: settings.site.footerCopyright,
             termsUrl: settings.site.termsUrl,

@@ -494,6 +494,12 @@ export function normalizeSiteSettings(settings: Partial<SiteSettings> | undefine
         logoUrl: normalizeLogoUrl(settings?.logoUrl),
         iconUrl: normalizeSiteIconUrl(settings?.iconUrl),
         contactImageUrl: normalizeLinkUrl(settings?.contactImageUrl, ""),
+        featureCardUrls: {
+            drama: normalizeLinkUrl(settings?.featureCardUrls?.drama, DEFAULT_SITE_SETTINGS.featureCardUrls.drama),
+            image: normalizeLinkUrl(settings?.featureCardUrls?.image, DEFAULT_SITE_SETTINGS.featureCardUrls.image),
+            video: normalizeLinkUrl(settings?.featureCardUrls?.video, DEFAULT_SITE_SETTINGS.featureCardUrls.video),
+            library: normalizeLinkUrl(settings?.featureCardUrls?.library, DEFAULT_SITE_SETTINGS.featureCardUrls.library),
+        },
         seoTitle,
         seoDescription: normalizeText(settings?.seoDescription, DEFAULT_SITE_SETTINGS.seoDescription, 180),
         seoKeywords: normalizeBrandDefault(settings?.seoKeywords, DEFAULT_SITE_SETTINGS.seoKeywords, title, DEFAULT_SITE_SETTINGS.seoKeywords.replace(DEFAULT_SITE_SETTINGS.title, title), 240),

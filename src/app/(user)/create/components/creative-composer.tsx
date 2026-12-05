@@ -2,7 +2,7 @@
 
 import { Button, Input, Popover, Tooltip } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
-import { ArrowUp, AtSign, Boxes, Check, ChevronDown, ChevronLeft, ChevronRight, FileAudio, FileVideo, ImageIcon, Plus, Sparkles, Square, WandSparkles, X } from "lucide-react";
+import { ArrowUp, Boxes, Check, ChevronDown, ChevronLeft, ChevronRight, FileAudio, FileVideo, ImageIcon, Plus, Sparkles, Square, WandSparkles, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEventHandler, type PointerEventHandler, type RefObject, type WheelEvent } from "react";
 import { skillPresentation } from "@/lib/skill-presentation";
 
@@ -16,7 +16,7 @@ import type { VideoReferenceRole } from "@/lib/video-reference-contract";
 import { cn } from "@/lib/utils";
 
 import { creativeComposerPopoverOverflow } from "@/components/creative-composer-popover";
-import { creativeComposerToolButtonClass, creativeComposerCompactIconButtonClass, creativeComposerSendButtonClass, creativeComposerIconButtonClass } from "@/components/creative-composer-styles";
+import { creativeComposerToolButtonClass, creativeComposerSendButtonClass, creativeComposerIconButtonClass } from "@/components/creative-composer-styles";
 import { shouldShowVideoFrameControls } from "./creative-composer-video-mode";
 import { creativeAssetMentionAtCursor, creativeAssetMentionCandidates, creativeAssetMentionDeletionAtKey, creativeAssetMentionSegments, replaceCreativeAssetMention, type CreativeAssetMentionSegment } from "./creative-asset-mention";
 import { CreativeAssetMentionPicker } from "./creative-asset-mention-picker";
@@ -76,6 +76,7 @@ export function CreativeComposer({
     compact = false,
     floating = false,
     onExpand,
+    topRightAction,
 }: {
     inputRef: RefObject<TextAreaRef | null>;
     value: string;
@@ -121,6 +122,8 @@ export function CreativeComposer({
     compact?: boolean;
     floating?: boolean;
     onExpand?: () => void;
+    /** 贴在对话框右上角外侧的小操作（如「回到底部」），相对对话框定位 */
+    topRightAction?: React.ReactNode;
 }) {
     const [ready, setReady] = useState(false);
     const [skillPickerOpen, setSkillPickerOpen] = useState(false);
@@ -487,8 +490,8 @@ export function CreativeComposer({
         <div
             className={cn(
                 "pointer-events-auto mx-auto w-full",
-                floating ? "overflow-visible" : "overflow-hidden",
-                compact ? "max-w-[1036px] px-3 pb-3 sm:px-6 sm:pb-4" : centered ? "max-w-[900px]" : "mb-3 max-w-[1120px] px-3 sm:mb-5 sm:px-6",
+                "overflow-visible",
+                compact ? "max-w-[720px] px-3 pb-3 sm:px-6 sm:pb-4" : centered ? "max-w-[900px]" : "mb-3 max-w-[1120px] px-3 sm:mb-5 sm:px-6",
             )}
         >
             <div
@@ -496,7 +499,7 @@ export function CreativeComposer({
                 data-compact={compact ? "true" : "false"}
                 data-floating={floating ? "true" : "false"}
                 className={cn(
-                    "creative-composer bg-[var(--surface-panel)] transition-[border-radius,padding,box-shadow] duration-200",
+                    "creative-composer relative bg-[var(--surface-panel)] transition-[border-radius,padding,box-shadow] duration-200",
                     floating
                         ? "shadow-[0_1px_2px_rgba(17,17,19,0.05),0_12px_28px_-12px_rgba(17,17,19,0.20),0_28px_48px_-26px_rgba(17,17,19,0.16)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_2px_6px_rgba(0,0,0,0.5),0_16px_32px_-12px_rgba(0,0,0,0.62)]"
                         : "shadow-[0_1px_2px_rgba(17,17,19,0.04),0_18px_40px_-30px_rgba(17,17,19,0.20)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_40px_-30px_rgba(0,0,0,0.65)]",
@@ -504,6 +507,7 @@ export function CreativeComposer({
                 )}
                 onClick={compact ? onExpand : undefined}
             >
+                {topRightAction ? <div className="absolute -top-11 right-3 z-20">{topRightAction}</div> : null}
                 {showMediaRow ? (
                     <div data-testid="creative-composer-reference-row" className="flex flex-wrap items-center gap-2 px-3 pb-0.5 pt-3 sm:gap-2.5 sm:px-4">
                         {otherAttachments.map((asset) => {
@@ -556,32 +560,8 @@ export function CreativeComposer({
                 <div data-testid="creative-composer-input-row" className={cn("flex min-w-0 items-center gap-2 sm:gap-3", compact ? "h-11 min-h-11 max-h-11" : centered ? "min-h-[100px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4" : "min-h-[64px] items-start px-3 pt-3 pb-2 sm:px-4 sm:pt-4")}>
                     {composerInput(compact)}
                     {compact ? (
-                        <div className="flex shrink-0 items-center gap-1">
-                            <Tooltip title="引用当前对话资产">
-                                <Button
-                                    type="text"
-                                    className={creativeComposerCompactIconButtonClass(mentionQuery !== null)}
-                                    icon={<AtSign className="size-[18px]" />}
-                                    onMouseDown={(event) => event.preventDefault()}
-                                    onClick={(event) => {
-                                        event.stopPropagation();
-                                        openAssetMention();
-                                    }}
-                                    aria-label="引用当前对话资产"
-                                />
-                            </Tooltip>
+                        <div className="flex h-11 shrink-0 items-center gap-1">
                             {estimatedCostSummary}
-                            <Tooltip title={busy ? "停止生成" : "发送"}>
-                                <Button
-                                    type="primary"
-                                    shape="circle"
-                                    className={cn(creativeComposerSendButtonClass, "!size-11 !min-w-11 !border-0 disabled:!bg-none disabled:!bg-[#e2e5e8] disabled:!text-[#aeb5bd] disabled:!shadow-none sm:!size-11 sm:!min-w-11 dark:disabled:!bg-[#30353c] dark:disabled:!text-[#68717d]")}
-                                    icon={busy ? <Square className="size-3.5 fill-current" /> : <ArrowUp className="size-4" />}
-                                    disabled={!busy && !value.trim()}
-                                    onClick={busy ? onCancel : onSubmit}
-                                    aria-label={busy ? "停止生成" : "发送"}
-                                />
-                            </Tooltip>
                         </div>
                     ) : null}
                 </div>

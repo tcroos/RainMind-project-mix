@@ -100,7 +100,7 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
                             <UserStatusActions showAccountCluster={false} />
                         </div>
                     </div>
-                    <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+                    <div id="workspace-content" className="relative min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
                 </div>
             </div>
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={tool?.slug} onClose={() => setMobileNavOpen(false)} />

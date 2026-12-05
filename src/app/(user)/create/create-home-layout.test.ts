@@ -97,7 +97,7 @@ describe("create Agent home layout", () => {
         expect(composer).toContain("使用 Skill");
         // 「优化提示词」按钮已移除，不出现在 composer 里
         expect(composer).not.toContain('aria-label={optimizing ? "正在优化提示词" : "优化提示词"}');
-        expect(composer).toContain("disabled:!bg-none");
+        expect(composer).toContain("creativeComposerSendButtonClass");
         expect(page).toContain("optimizePrompt");
         expect(page).toContain("mode: creationMode");
         expect(composer).not.toContain("<ReferenceUploadButton");

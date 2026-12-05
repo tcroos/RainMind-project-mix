@@ -238,7 +238,9 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                 setConnections(project.connections);
                 setChatSessions(restoredSessions);
                 setActiveChatId(project.activeChatId || null);
-                setBackgroundMode(project.backgroundMode);
+                /* 进入画布默认点阵：旧项目存的 lines（方格线）统一按 dots 显示；blank（纯色）是明确选择，保留 */
+                const restoredBackgroundMode = project.backgroundMode === "lines" ? "dots" : project.backgroundMode;
+                setBackgroundMode(restoredBackgroundMode);
                 setShowImageInfo(project.showImageInfo || false);
                 /* 视口只存本地（按画布 id）；本地没有时回退到服务端里的旧值（兼容改造前保存的画布） */
                 const localViewport = readCanvasViewport(projectId);
@@ -255,7 +257,7 @@ export function useCanvasPersistenceEffects({ state, tasks }: { state: CanvasPag
                     connections: project.connections,
                     chatSessions: restoredSessions,
                     activeChatId: project.activeChatId || null,
-                    backgroundMode: project.backgroundMode,
+                    backgroundMode: restoredBackgroundMode,
                     showImageInfo: project.showImageInfo || false,
                 };
                 setHistoryState({ canUndo: false, canRedo: false });
