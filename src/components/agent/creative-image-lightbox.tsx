@@ -2,6 +2,7 @@
 
 import { ChevronLeft, ChevronRight, Download, X, ZoomIn, ZoomOut, Tag, Maximize2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { imagePreviewUrl } from "@/lib/media-image-url";
 
@@ -59,6 +60,12 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
         setZoom(1);
     }, [items.length]);
 
+    const [container, setContainer] = useState<HTMLElement | null>(null);
+    useEffect(() => {
+        const el = document.getElementById("workspace-content") || document.body;
+        setContainer(el);
+    }, []);
+
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
             if (e.key === "Escape") onClose();
@@ -66,12 +73,7 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
             if (e.key === "ArrowLeft" && items.length > 1) go(-1);
         };
         window.addEventListener("keydown", onKey);
-        const prev = document.body.style.overflow;
-        document.body.style.overflow = "hidden";
-        return () => {
-            window.removeEventListener("keydown", onKey);
-            document.body.style.overflow = prev;
-        };
+        return () => window.removeEventListener("keydown", onKey);
     }, [onClose, go, items.length]);
 
     const largeUrl = imagePreviewUrl(item.url, 1920);
@@ -79,20 +81,21 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
     const format = formatLabel(item.url, item.mimeType);
     const ratio = ratioLabel(item.width, item.height);
 
-    return (
-        <div className="fixed inset-0 z-[1000] overflow-hidden" role="dialog" aria-modal="true" aria-label="图片预览">
-            {/* 模糊聚焦背景：当前图放大虚化 + 半透明蒙层 */}
-            <div className="absolute inset-0 scale-110 bg-cover bg-center blur-3xl brightness-50" style={{ backgroundImage: `url("${blurUrl}")` }} aria-hidden />
-            <div className="absolute inset-0 bg-black/55" aria-hidden />
+    if (!container) return null;
+    return createPortal(
+        <div className="absolute inset-0 z-[1000] overflow-hidden" role="dialog" aria-modal="true" aria-label="图片预览" onClick={onClose}>
+            {/* 模糊聚焦背景：当前图放大虚化，覆盖浅色柔光，不压黑 */}
+            <div className="absolute inset-0 scale-110 bg-cover bg-center blur-2xl" style={{ backgroundImage: `url("${blurUrl}")` }} aria-hidden />
+            <div className="absolute inset-0 bg-white/45 dark:bg-black/50" aria-hidden />
 
             {/* 右上：下载 / 关闭 圆形按钮 */}
-            <div className="absolute right-5 top-4 z-30 flex gap-2">
+            <div className="absolute right-5 top-4 z-30 flex gap-2" onClick={(e) => e.stopPropagation()}>
                 <a href={item.url} download target="_blank" rel="noreferrer" className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md transition hover:bg-white/25" aria-label="下载图片"><Download className="size-4.5" /></a>
                 <button type="button" onClick={onClose} className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md transition hover:bg-white/25" aria-label="关闭预览"><X className="size-5" /></button>
             </div>
 
             {/* 左上信息浮层 */}
-            <div className={`absolute left-5 top-4 z-30 w-[268px] rounded-lg border border-white/10 bg-[#1c1c1e]/85 p-3 text-white shadow-2xl backdrop-blur-xl transition-all ${infoOpen ? "" : "w-auto"}`}>
+            <div className={`absolute left-5 top-4 z-30 w-[268px] rounded-lg border border-white/10 bg-[#1c1c1e]/85 p-3 text-white shadow-2xl backdrop-blur-xl transition-all ${infoOpen ? "" : "w-auto"}`} onClick={(e) => e.stopPropagation()}>
                 <button type="button" onClick={() => setInfoOpen((v) => !v)} className="flex w-full items-center justify-between text-[12px] font-medium" aria-label="折叠信息">
                     <span>更多</span>
                     <X className="size-3.5 text-white/50" />
@@ -134,7 +137,7 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
             </div>
 
             {/* 中间大图 */}
-            <div className="absolute inset-x-0 top-14 bottom-24 flex items-center justify-center px-6">
+            <div className="absolute inset-x-0 top-14 bottom-24 flex items-center justify-center px-6" onClick={(e) => e.stopPropagation()}>
                 {items.length > 1 ? (
                     <button type="button" onClick={() => go(-1)} className="absolute left-6 z-20 grid size-10 place-items-center rounded-full bg-black/35 text-white backdrop-blur-md transition hover:bg-black/55" aria-label="上一张"><ChevronLeft className="size-6" /></button>
                 ) : null}
@@ -146,7 +149,7 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
 
             {/* 底部胶片条 */}
             {items.length > 1 ? (
-                <div className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-1.5 pb-3">
+                <div className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-1.5 pb-3" onClick={(e) => e.stopPropagation()}>
                     <div className="rounded-lg bg-black/35 px-3 py-1 text-[11px] text-white/80 backdrop-blur-md">
                         {index + 1} / {items.length}
                     </div>
@@ -160,5 +163,6 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
                 </div>
             ) : null}
         </div>
-    );
+    , container
+);
 }
