@@ -35,7 +35,7 @@ import { exportCanvasProjectsWithFeedback } from "../utils/canvas-export";
 import { isAgentInternalNode } from "../utils/canvas-auto-layout";
 import type { PromptSuggestionOptions } from "../components/canvas-node-content";
 import { CanvasReferencePickerDialog } from "../components/canvas-reference-picker-dialog";
-import { CANVAS_EMPTY_GUIDE_EXAMPLES, CanvasEmptyGuide } from "../components/canvas-empty-guide";
+import { CanvasEmptyGuide } from "../components/canvas-empty-guide";
 import { useCanvasImageReferencePick } from "./use-canvas-image-reference-pick";
 
 const CanvasAssistantPanel = dynamic(() => import("../components/canvas-assistant-panel").then((mod) => mod.CanvasAssistantPanel), { ssr: false });
@@ -480,14 +480,6 @@ function VozebProCanvasPage() {
             if (options?.needsImageReference) requestImageReference(nodeId);
         },
         [handleNodePromptChange, requestImageReference],
-    );
-    /* 空画布引导：点示例提示词 = 建一个图片节点并填好提示词，面板打开后点「生成」即可出第一张图 */
-    const startFromExamplePrompt = useCallback(
-        (prompt: string) => {
-            const id = createNode(CanvasNodeType.Image);
-            if (id) handleNodePromptChange(id, prompt);
-        },
-        [createNode, handleNodePromptChange],
     );
     const canvasIsEmpty = useMemo(() => !nodes.some((node) => !isAgentInternalNode(node)), [nodes]);
     const handleNodeRetryAction = useCallback((node: CanvasNodeData) => (node.metadata?.uploadState ? retryFileUpload(node.id) : void handleRetryNode(node)), [handleRetryNode, retryFileUpload]);
@@ -1062,7 +1054,7 @@ function VozebProCanvasPage() {
                     }
                 />
 
-                {projectLoaded && entryReady && canvasIsEmpty ? <CanvasEmptyGuide examples={CANVAS_EMPTY_GUIDE_EXAMPLES} onPick={startFromExamplePrompt} onAddNode={(type) => createNode(type)} onOpenAgent={openAgent} /> : null}
+                {projectLoaded && entryReady && canvasIsEmpty ? <CanvasEmptyGuide onAddNode={(type) => createNode(type)} onOpenAgent={openAgent} /> : null}
                 <CanvasReferencePickerDialog
                     open={Boolean(imageReferencePick.picker)}
                     sources={(imageReferencePick.picker?.sourceIds || []).flatMap((id) => nodes.find((node) => node.id === id) || [])}
