@@ -9,7 +9,7 @@ import { ChevronDown, ChevronUp, Database, ExternalLink, Plus, RefreshCw, Save, 
 
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import type { Prompt } from "@/services/api/prompts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { AdminDashboardController } from "./use-admin-dashboard-controller";
 import { PROMPT_PAGE_SIZE } from "./use-admin-dashboard-controller";
@@ -169,43 +169,97 @@ export function AdminAnnouncementsSection({ controller }: { controller: AdminDas
 }
 
 export function AdminPromptsSection({ controller }: { controller: AdminDashboardController }) {
-    const {
-        prompts,
-        promptListTotal,
-        promptsLoading,
-        deletingPromptId,
-        promptSearch,
-        setPromptSearch,
-        promptCategory,
-        setPromptCategory,
-        promptPage,
-        setPromptPage,
-        selectedPromptIds,
-        setSelectedPromptIds,
-        bulkDeletingPrompts,
-        activeSection,
-        selectedPrompts,
-        promptListStart,
-        promptListEnd,
-        deletePrompt,
-        bulkDeletePrompts,
-        updatePromptCategory,
-        openPromptModal,
-        promptColumns,
-    } = controller;
+    const { activeSection, openPromptModal } = controller;
+
+    /* 与主页提示词库同款：分类/搜索/分页全在本组件管理，自己 fetch，不绕 controller 的加载链。 */
+    const [items, setItems] = useState<Prompt[]>([]);
+    const [total, setTotal] = useState(0);
+    const [loading, setLoading] = useState(false);
+    const [keyword, setKeyword] = useState("");
+    const [category, setCategory] = useState("");
+    const [page, setPage] = useState(1);
+    const [categories, setCategories] = useState<string[]>([]);
+    const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
-    const categoryOptions = Array.from(new Set(prompts.map((p) => p.category).filter(Boolean))).sort();
+    const [deletingId, setDeletingId] = useState("");
+    const [bulkDeleting, setBulkDeleting] = useState(false);
+    const [reloadToken, setReloadToken] = useState(0);
+
+    const PAGE_SIZE = 20;
+
+    useEffect(() => {
+        void fetch("/api/prompts?includeFacets=1&pageSize=1")
+            .then((r) => r.json())
+            .then((d) => setCategories((d.data || d).categories || []))
+            .catch(() => undefined);
+    }, []);
+
+    useEffect(() => {
+        if (activeSection !== "prompts") return;
+        let active = true;
+        setLoading(true);
+        const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
+        if (keyword.trim()) params.set("keyword", keyword.trim());
+        if (category) params.set("category", category);
+        void fetch(`/api/admin/prompts?${params.toString()}`)
+            .then((r) => r.json())
+            .then((d) => {
+                if (!active) return;
+                setItems(d.prompts || []);
+                setTotal(Number(d.total || 0));
+                setSelectedIds((ids) => ids.filter((id) => (d.prompts || []).some((p: Prompt) => p.id === id)));
+            })
+            .catch(() => { if (active) { setItems([]); setTotal(0); } })
+            .finally(() => { if (active) setLoading(false); });
+        return () => { active = false; };
+    }, [activeSection, keyword, category, page, reloadToken]);
+
+    const reload = () => setReloadToken((v) => v + 1);
+
+    const doDelete = async (id: string) => {
+        setDeletingId(id);
+        try {
+            const r = await fetch(`/api/admin/prompts/${id}`, { method: "DELETE" });
+            if (!r.ok) throw new Error("删除失败");
+            setSelectedPrompt(null);
+            reload();
+        } finally { setDeletingId(""); }
+    };
+
+    const doBulkDelete = async () => {
+        if (!selectedIds.length) return;
+        setBulkDeleting(true);
+        try {
+            for (const id of selectedIds) {
+                const r = await fetch(`/api/admin/prompts/${id}`, { method: "DELETE" });
+                if (!r.ok) throw new Error("批量删除失败");
+            }
+            setSelectedIds([]);
+            reload();
+        } finally { setBulkDeleting(false); }
+    };
+
+    const doCategoryChange = async (id: string, nextCategory: string) => {
+        try {
+            await fetch(`/api/admin/prompts/${id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ category: nextCategory }),
+            });
+            setSelectedPrompt((p) => (p && p.id === id ? { ...p, category: nextCategory } : p));
+            reload();
+        } catch { /* ignore */ }
+    };
+
     if (activeSection !== "prompts") return null;
+    const allCats = Array.from(new Set([...categories, ...items.map((p) => p.category).filter(Boolean)])).sort();
+
     return (
         <Panel>
             <PanelHeader
                 title="提示词运营"
                 description="维护用户端提示词库展示的公共提示词，沉淀可复用的内容资产。"
-                actions={
-                    <Button type="primary" icon={<Plus className="size-4" />} onClick={openPromptModal}>
-                        添加提示词
-                    </Button>
-                }
+                actions={<Button type="primary" icon={<Plus className="size-4" />} onClick={openPromptModal}>添加提示词</Button>}
             />
             <div className="space-y-6 p-4 sm:p-6">
                 <section className="admin-prompt-table rounded-xl">
@@ -215,134 +269,72 @@ export function AdminPromptsSection({ controller }: { controller: AdminDashboard
                             <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">已收录的公共提示词会同步展示到用户端提示词库。</p>
                         </div>
                         <div className="flex shrink-0 items-center gap-2">
-                            <span className="rounded-md bg-stone-100 px-2.5 py-1 text-xs font-medium text-stone-600 dark:bg-white/10 dark:text-stone-300">{promptListTotal ? `${promptListStart}-${promptListEnd} / ${promptListTotal} 条` : "0 条"}</span>
-                            <Button size="small" icon={<Plus className="size-3.5" />} onClick={openPromptModal}>
-                                添加
-                            </Button>
+                            <span className="rounded-md bg-stone-100 px-2.5 py-1 text-xs font-medium text-stone-600 dark:bg-white/10 dark:text-stone-300">{total ? `${(page - 1) * PAGE_SIZE + 1}-${Math.min(page * PAGE_SIZE, total)} / ${total} 条` : "0 条"}</span>
+                            <Button size="small" icon={<Plus className="size-3.5" />} onClick={openPromptModal}>添加</Button>
                         </div>
                     </div>
+
+                    {/* 分类标签（固定 7 类 + 当前数据里的类），点即筛选 */}
                     <div className="thin-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-stone-200/70 px-4 py-3 dark:border-white/10 sm:px-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                        <button type="button" onClick={() => { setPromptCategory(""); setPromptPage(1); }} className={`shrink-0 rounded-full px-3 py-1 text-xs transition ${!promptCategory ? "bg-[var(--brand-600)] text-white" : "text-stone-500 hover:bg-stone-100 dark:hover:bg-white/10"}`}>全部</button>
-                        {categoryOptions.map((c) => (
-                            <button key={c} type="button" onClick={() => { setPromptCategory(c); setPromptPage(1); }} className={`shrink-0 rounded-full px-3 py-1 text-xs transition ${promptCategory === c ? "bg-[var(--brand-600)] text-white" : "text-stone-500 hover:bg-stone-100 dark:hover:bg-white/10"}`}>{c}</button>
+                        <button type="button" onClick={() => { setCategory(""); setPage(1); }} className={`shrink-0 rounded-full px-3 py-1 text-xs transition ${!category ? "bg-[var(--brand-600)] text-white" : "text-stone-500 hover:bg-stone-100 dark:hover:bg-white/10"}`}>全部</button>
+                        {allCats.map((c) => (
+                            <button key={c} type="button" onClick={() => { setCategory(c); setPage(1); }} className={`shrink-0 rounded-full px-3 py-1 text-xs transition ${category === c ? "bg-[var(--brand-600)] text-white" : "text-stone-500 hover:bg-stone-100 dark:hover:bg-white/10"}`}>{c}</button>
                         ))}
                     </div>
+
                     <div className="flex flex-col gap-3 border-t border-stone-200/70 px-4 py-4 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                         <Input
                             className="w-full sm:max-w-md"
                             prefix={<Search className="size-4 text-stone-400" />}
                             allowClear
                             placeholder="搜索标题、分类、标签或提示词内容"
-                            value={promptSearch}
-                            onChange={(event) => {
-                                setPromptSearch(event.target.value);
-                                setPromptPage(1);
-                            }}
+                            value={keyword}
+                            onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
                         />
                         <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
-                            <span className="text-xs text-stone-500 dark:text-stone-400">已选 {selectedPrompts.length} 条</span>
-                            <Popconfirm title="批量删除选中提示词？" description="会从公共提示词库中移除，用户端将不再显示这些提示词。" okText="删除" cancelText="取消" onConfirm={() => void bulkDeletePrompts()}>
-                                <Button danger disabled={!selectedPrompts.length} loading={bulkDeletingPrompts} icon={<Trash2 className="size-4" />}>
-                                    批量删除
-                                </Button>
+                            <span className="text-xs text-stone-500 dark:text-stone-400">已选 {selectedIds.length} 条</span>
+                            <Popconfirm title="批量删除选中提示词？" description="会从公共提示词库中移除，用户端将不再显示这些提示词。" okText="删除" cancelText="取消" onConfirm={() => void doBulkDelete()}>
+                                <Button danger disabled={!selectedIds.length} loading={bulkDeleting} icon={<Trash2 className="size-4" />}>批量删除</Button>
                             </Popconfirm>
                         </div>
                     </div>
-                    <div className="space-y-3 px-4 pb-4 md:hidden">
-                        {prompts.map((prompt) => (
-                            <div key={prompt.id} className="rounded-lg border border-stone-200 bg-white p-3 dark:border-stone-800 dark:bg-stone-950">
-                                <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-3">
-                                    <Checkbox checked={selectedPromptIds.includes(prompt.id)} onChange={(event) => setSelectedPromptIds((ids) => (event.target.checked ? Array.from(new Set([...ids, prompt.id])) : ids.filter((id) => id !== prompt.id)))} />
-                                    <div className="min-w-0">
-                                        <div className="flex min-w-0 gap-3">
-                                            {prompt.coverUrl ? (
-                                                <img
-                                                    src={imagePreviewUrl(prompt.coverUrl, 480)}
-                                                    alt={prompt.title}
-                                                    className="h-16 w-24 shrink-0 rounded-md border border-stone-200 object-cover dark:border-stone-800"
-                                                    loading="lazy"
-                                                    referrerPolicy="no-referrer"
-                                                />
-                                            ) : (
-                                                <div className="h-16 w-24 shrink-0 rounded-md border border-stone-200 bg-stone-100 dark:border-stone-800 dark:bg-stone-900" />
-                                            )}
-                                            <div className="min-w-0">
-                                                <div className="truncate text-sm font-semibold text-stone-950 dark:text-stone-100">{prompt.title}</div>
-                                                <div className="mt-1 line-clamp-2 text-xs leading-5 text-stone-500 dark:text-stone-400">{prompt.prompt}</div>
-                                            </div>
-                                        </div>
-                                        <div className="mt-3 flex min-w-0 flex-wrap gap-1">
-                                            {prompt.category ? (
-                                                <Tag className="m-0 max-w-full truncate text-[11px]" color="blue">
-                                                    {prompt.category}
-                                                </Tag>
-                                            ) : null}
-                                            {prompt.tags.map((tag) => (
-                                                <Tag key={tag} className="m-0 max-w-full truncate text-[11px]">
-                                                    {tag}
-                                                </Tag>
-                                            ))}
-                                        </div>
-                                        <div className="mt-3 flex justify-end">
-                                            <Popconfirm title="删除公共提示词？" okText="删除" cancelText="取消" onConfirm={() => deletePrompt(prompt.id)}>
-                                                <Button size="small" danger loading={deletingPromptId === prompt.id} icon={<Trash2 className="size-3.5" />}>
-                                                    删除
-                                                </Button>
-                                            </Popconfirm>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        ))}
-                        {!prompts.length && !promptsLoading ? (
-                            <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-stone-300 py-12 text-center text-sm text-stone-500 dark:border-stone-700">
-                                <span>暂无提示词</span>
-                                <Button type="primary" icon={<Plus className="size-4" />} onClick={openPromptModal}>
-                                    添加第一条提示词
-                                </Button>
-                            </div>
-                        ) : null}
-                        {promptListTotal > PROMPT_PAGE_SIZE ? <Pagination className="pt-1" current={promptPage} pageSize={PROMPT_PAGE_SIZE} total={promptListTotal} showSizeChanger={false} size="small" onChange={(page) => setPromptPage(page)} /> : null}
-                    </div>
-                    <div className="hidden px-4 pb-4 md:block sm:px-6">
-                        {promptsLoading ? (
+
+                    <div className="px-4 pb-4 sm:px-6">
+                        {loading ? (
                             <div className="py-12 text-center text-sm text-stone-500">加载中…</div>
-                        ) : prompts.length ? (
+                        ) : items.length ? (
                             <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-4">
-                                {prompts.map((prompt) => (
-                                    <button
-                                        key={prompt.id}
-                                        type="button"
-                                        onClick={() => setSelectedPrompt(prompt)}
-                                        className="group overflow-hidden rounded-2xl border border-stone-200/80 bg-white text-left shadow-sm transition hover:-translate-y-0.5 hover:border-stone-300 hover:shadow-lg dark:border-white/10 dark:bg-stone-950 dark:hover:border-white/20"
-                                    >
-                                        <div className="relative aspect-[4/3] overflow-hidden bg-stone-100 dark:bg-stone-900">
-                                            {prompt.coverUrl ? (
-                                                <img src={imagePreviewUrl(prompt.coverUrl, 640)} alt={prompt.title} className="size-full object-cover transition duration-500 group-hover:scale-105" loading="lazy" />
-                                            ) : null}
+                                {items.map((prompt) => (
+                                    <div key={prompt.id} className="group overflow-hidden rounded-2xl border border-stone-200/80 bg-white shadow-sm transition hover:-translate-y-0.5 hover:border-stone-300 hover:shadow-lg dark:border-white/10 dark:bg-stone-950 dark:hover:border-white/20">
+                                        <div className="relative aspect-[4/3] cursor-pointer overflow-hidden bg-stone-100 dark:bg-stone-900" onClick={() => setSelectedPrompt(prompt)}>
+                                            {prompt.coverUrl ? <img src={imagePreviewUrl(prompt.coverUrl, 640)} alt={prompt.title} className="size-full object-cover transition duration-500 group-hover:scale-105" loading="lazy" /> : null}
+                                            <span className="absolute left-2 top-2" onClick={(e) => e.stopPropagation()}>
+                                                <Checkbox checked={selectedIds.includes(prompt.id)} onChange={(e) => setSelectedIds((ids) => (e.target.checked ? Array.from(new Set([...ids, prompt.id])) : ids.filter((id) => id !== prompt.id)))} />
+                                            </span>
                                             <span className="absolute bottom-2 left-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm">{prompt.category || "未分类"}</span>
                                         </div>
-                                        <div className="p-3">
+                                        <div className="cursor-pointer p-3" onClick={() => setSelectedPrompt(prompt)}>
                                             <div className="truncate text-sm font-medium text-stone-900 dark:text-stone-100">{prompt.title}</div>
                                             <div className="mt-1 line-clamp-2 text-xs leading-5 text-stone-500 dark:text-stone-400">{prompt.prompt}</div>
                                         </div>
-                                    </button>
+                                    </div>
                                 ))}
                             </div>
                         ) : (
                             <div className="py-12 text-center text-sm text-stone-500">暂无提示词</div>
                         )}
-                        {promptListTotal > PROMPT_PAGE_SIZE ? <Pagination className="pt-4 text-right" current={promptPage} pageSize={PROMPT_PAGE_SIZE} total={promptListTotal} showSizeChanger={false} size="small" onChange={(page) => setPromptPage(page)} /> : null}
+                        {total > PAGE_SIZE ? <Pagination className="pt-4 text-right" current={page} pageSize={PAGE_SIZE} total={total} showSizeChanger={false} size="small" onChange={(p) => setPage(p)} /> : null}
                     </div>
-                <PromptDetailDialog
-                    prompt={selectedPrompt}
-                    onClose={() => setSelectedPrompt(null)}
-                    onCopy={(text) => { void navigator.clipboard.writeText(text).catch(() => undefined); }}
-                    adminMode
-                    categoryOptions={categoryOptions}
-                    onCategoryChange={(id, category) => { void updatePromptCategory(id, category); setSelectedPrompt((p) => (p && p.id === id ? { ...p, category } : p)); }}
-                    onDelete={(id) => { void deletePrompt(id); setSelectedPrompt(null); }}
-                />
+
+                    <PromptDetailDialog
+                        prompt={selectedPrompt}
+                        onClose={() => setSelectedPrompt(null)}
+                        onCopy={(text) => { void navigator.clipboard.writeText(text).catch(() => undefined); }}
+                        adminMode
+                        categoryOptions={allCats}
+                        onCategoryChange={(id, c) => void doCategoryChange(id, c)}
+                        onDelete={(id) => void doDelete(id)}
+                    />
                 </section>
             </div>
         </Panel>
