@@ -103,8 +103,45 @@ describe("publicAgentRun", () => {
         expect(serialized).not.toContain("candidate-failure-secret");
     });
 
-    it("removes review details and internal Canvas planning nodes from SSE events", () => {
-        expect(publicAgentRunEvent({ id: "1", runId: "run", type: "run.review.needs_revision", data: { review: { summary: "secret" } }, createdAt: 1 }).data).toBeUndefined();
+    it("exposes only the review suggestion (summary + up to 3 issue messages) and never internal correction fields", () => {
+        const review = {
+            mode: "visual",
+            status: "needs_revision",
+            score: 62,
+            summary: "整体风格统一，但".repeat(40),
+            issues: [
+                { taskId: "task-secret", category: "brand", severity: "high", message: "第二张主色偏冷", correction: "correction-secret-1" },
+                { category: "text", severity: "medium", message: "标题字号偏小", correction: "correction-secret-2" },
+                { category: "layout", severity: "low", message: "留白不足" },
+                { category: "extra", severity: "low", message: "第四条不应下发" },
+            ],
+            retryTaskIds: ["task-secret"],
+        };
+        const event = publicAgentRunEvent({ id: "1", runId: "run", type: "run.review.needs_revision", data: { review }, createdAt: 1 });
+        const data = event.data as { summary: string; issues: Array<{ message: string }> };
+        const serialized = JSON.stringify(event.data);
+
+        expect(data.summary.length).toBeLessThanOrEqual(200);
+        expect(data.issues).toEqual([{ message: "第二张主色偏冷" }, { message: "标题字号偏小" }, { message: "留白不足" }]);
+        expect(serialized).not.toContain("correction");
+        expect(serialized).not.toContain("task-secret");
+        expect(serialized).not.toContain("score");
+        expect(publicAgentRunEvent({ id: "2", runId: "run", type: "run.review.passed", data: { review: { summary: "secret" } }, createdAt: 1 }).data).toBeUndefined();
+    });
+
+    it("passes plan decisions (at most 6, reason clipped to 80 chars) with canvas.ops", () => {
+        const decisions = Array.from({ length: 8 }, (_, index) => ({ label: `决策${index}`, value: `选择${index}`, reason: "理由".repeat(60), internal: "secret" }));
+        const event = publicAgentRunEvent({ id: "3", runId: "run", type: "canvas.ops", data: { reply: "开始", ops: [], decisions }, createdAt: 1 });
+        const data = event.data as { decisions: Array<{ label: string; value: string; reason?: string }> };
+
+        expect(data.decisions).toHaveLength(6);
+        expect(data.decisions[0]).toEqual({ label: "决策0", value: "选择0", reason: expect.any(String) });
+        expect(data.decisions.every((item) => (item.reason || "").length <= 80)).toBe(true);
+        expect(JSON.stringify(data)).not.toContain("secret");
+        expect(publicAgentRun({ ...baseRun(), decisions: decisions.slice(0, 2) } as never).decisions).toHaveLength(2);
+    });
+
+    it("removes internal Canvas planning nodes from SSE events", () => {
         const event = publicAgentRunEvent({
             id: "2",
             runId: "run",
@@ -127,3 +164,23 @@ describe("publicAgentRun", () => {
         expect(publicAgentRunEvent({ id: "event-one", runId: "run-one", type: "run.planning.context_ready", data: { promptJson: "secret" }, createdAt: 1 })).toMatchObject({ type: "run.planning.context_ready", data: undefined });
     });
 });
+
+function baseRun() {
+    return {
+        id: "run",
+        userId: "user",
+        conversationId: "c",
+        clientRequestId: "r",
+        surface: "canvas",
+        inputMessageId: "i",
+        assistantMessageId: "a",
+        prompt: "p",
+        referencedAssetIds: [],
+        assetIds: [],
+        status: "running",
+        tasks: [],
+        reviewed: false,
+        createdAt: 1,
+        updatedAt: 1,
+    };
+}

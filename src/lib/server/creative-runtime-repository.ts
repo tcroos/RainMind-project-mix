@@ -4,6 +4,7 @@ import { creativeConversationSourceForSurface, normalizeCreativeConversationSour
 import { readJsonDataFile, withJsonDataFileLock, writeJsonDataFile } from "@/lib/server/data-adapter";
 import { ensurePostgresSchema, withPostgresTransaction, type QueryExecutor } from "@/lib/server/database";
 import type { StoredGenerationTaskRecord } from "@/lib/server/generation-task-store";
+import { trimContextSummary } from "./creative-context-summary";
 
 export type RuntimeFileDatabase = {
     version: 1;
@@ -529,9 +530,7 @@ export function conversationSummaryLine(message: CreativeMessage) {
     return `${role}：${content}${assetIds.length ? `；产物：${assetIds.join("、")}` : ""}`;
 }
 
-export function trimContextSummary(value: string) {
-    return value.trim();
-}
+export { trimContextSummary } from "./creative-context-summary";
 
 export function cleanText(value: unknown, max: number) {
     return typeof value === "string" ? value.trim().slice(0, max) : "";

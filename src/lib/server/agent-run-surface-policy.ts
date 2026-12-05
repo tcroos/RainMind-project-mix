@@ -9,6 +9,7 @@ import { canvasSnapshotPlannerView, selectedCanvasNodeIds } from "./agent-run-ca
 import { canvasPlannerContext } from "./agent-canvas-tools";
 import { buildAgentPromptSources } from "./agent-prompt-sources";
 import { resolveDramaPlannerSnapshot } from "./agent-context-resolver";
+import { contextSummaryOmittedCount, trimContextSummary } from "./creative-context-summary";
 
 export function availableAgentSkills(settings: AuthSettings, surface: CreativeSurface) {
     const workspaces = surface === "canvas" ? new Set(["canvas"]) : surface === "drama" ? new Set(["drama"]) : new Set(["image", "video", "drama"]);
@@ -104,11 +105,14 @@ export function buildAgentPlannerInput(
     const orderedAssets = orderCreativeAssetsByIds(referencedAssets, run.referencedAssetIds || []);
     const referenceAliases = referenceSource === "current-turn-explicit" ? creativeAssetReferenceAliases(orderedAssets, run.referencedAssetIds || []) : new Map<string, string>();
     const canvasView = run.surface === "canvas" ? canvasPlannerContext(run.snapshot) : undefined;
+    // 存量会话的摘要可能是截断规则上线前写入的长文本：进规划前再按同一规则截一次（幂等）。
+    const contextSummary = trimContextSummary(conversationContext.summary || "");
+    const summaryMessageCount = contextSummaryOmittedCount(contextSummary);
     const payload = {
         requirement: run.prompt,
         promptSources: buildAgentPromptSources(run.prompt, conversationContext),
         conversationContext: {
-            summary: conversationContext.summary,
+            summary: contextSummary,
             recentMessages: conversationContext.recentMessages.map((item) => ({ role: item.role, content: item.content, sequence: item.sequence })),
         },
         surface: run.surface,
@@ -130,7 +134,7 @@ export function buildAgentPlannerInput(
         summary: {
             serializedChars: serializedLength(payload),
             kept,
-            omitted: { modelIds: [], skillIds: [], assetIds: [], recentMessageSequences: [] },
+            omitted: { modelIds: [], skillIds: [], assetIds: [], recentMessageSequences: [], ...(summaryMessageCount ? { summaryMessageCount } : {}) },
         },
     };
 }

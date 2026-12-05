@@ -88,7 +88,7 @@ describe("Agent Run SSE", () => {
             updatedAt: 3,
         });
         mocks.listCreativeRunEvents.mockResolvedValue([
-            { id: "2", runId: "run", type: "run.review.needs_revision", createdAt: 2, data: { review: { summary: "review-event-secret" } } },
+            { id: "2", runId: "run", type: "run.review.needs_revision", createdAt: 2, data: { review: { summary: "复盘建议摘要", score: 41, issues: [{ taskId: "task-secret", message: "主色偏冷", correction: "review-event-secret" }] } } },
             { id: "3", runId: "run", type: "run.completed", createdAt: 3, data: { reply: "完成" } },
         ]);
 
@@ -101,6 +101,11 @@ describe("Agent Run SSE", () => {
         expect(body).not.toContain("child-secret");
         expect(body).not.toContain("result-secret");
         expect(body).not.toContain("review-secret");
+        // 复盘公开层（B2 产品决策：展示复盘）：只放行 summary 与 issues[].message，correction / taskId / score 不下发。
+        expect(body).toContain("复盘建议摘要");
+        expect(body).toContain("主色偏冷");
         expect(body).not.toContain("review-event-secret");
+        expect(body).not.toContain("task-secret");
+        expect(body).not.toContain('"score"');
     });
 });

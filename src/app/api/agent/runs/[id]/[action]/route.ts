@@ -175,7 +175,7 @@ async function confirmAgentCanvasDelete(request: Request, run: AgentRun, ownerCr
     const hasTasks = run.tasks.some((task) => task.status !== "completed");
     const settings = await getAuthSettings();
     const limit = settings.generationConcurrency.agent;
-    const event = { type: "canvas.ops", data: { ops, reply: run.pendingCanvasPlan?.reply, deleteConfirmed: true } };
+    const event = { type: "canvas.ops", data: { ops, reply: run.pendingCanvasPlan?.reply, deleteConfirmed: true, ...(run.decisions?.length ? { decisions: run.decisions } : {}) } };
     const mutate = async () => ({
         updated: hasTasks
             ? await updateAgentRunById(run.id, { status: "planning", executionId: undefined, deleteConfirmation: undefined, pendingCanvasPlan: undefined }, event, ["awaiting_confirmation"])
@@ -241,7 +241,7 @@ async function confirmAgentVideoQuotes(request: Request, run: AgentRun, confirme
                 { status: "planning", executionId: undefined, tasks: refreshedTasks, videoQuoteDigest: nextDigest, pendingCanvasPlan: undefined },
                 // The plan's canvas ops were held back while waiting for this confirmation; deliver them now so the
                 // output nodes exist before the executor reports results into them.
-                run.surface === "canvas" && run.pendingCanvasPlan?.ops.length ? { type: "canvas.ops", data: { ops: run.pendingCanvasPlan.ops, reply: run.pendingCanvasPlan.reply, quoteConfirmed: true } } : { type: "run.quote.confirmed" },
+                run.surface === "canvas" && run.pendingCanvasPlan?.ops.length ? { type: "canvas.ops", data: { ops: run.pendingCanvasPlan.ops, reply: run.pendingCanvasPlan.reply, quoteConfirmed: true, ...(run.decisions?.length ? { decisions: run.decisions } : {}) } } : { type: "run.quote.confirmed" },
                 ["awaiting_confirmation"],
                 undefined,
                 run.videoQuoteDigest,
