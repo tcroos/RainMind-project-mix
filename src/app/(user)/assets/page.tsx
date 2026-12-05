@@ -8,7 +8,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 
 import { LibraryEmptyState, LibraryShowcaseEmptyState, LibraryTabs, type LibraryTabItem } from "@/components/library/library-ui";
 import { MyPromptsPage } from "@/components/my-prompts/my-prompts-page";
-import { PublicPromptsPanel } from "@/components/prompts/public-prompts-panel";
 
 import { useCopyText } from "@/hooks/use-copy-text";
 import { droppedFiles, leftDropTarget, preventFileDragEvent } from "@/lib/file-drop";
@@ -55,11 +54,11 @@ export default function AssetsPage() {
      * 默认落在公共词库（内容最丰富的一页）；旧参数 ?tab=prompts 仍认作我的提示词，
      * ?tab=assets 仍认作我的素材，旧链接不会跳错。 */
     const rawTab = searchParams.get("tab");
-    const tab: LibraryTabKey = rawTab === "mine" || rawTab === "prompts" ? "mine" : rawTab === "assets" ? "assets" : "public";
+    const tab: LibraryTabKey = rawTab === "assets" ? "assets" : "mine";
     /* 切换 tab 只改查询参数，不走 Next 的 Link/RSC 导航：后者会重新请求服务端组件，
      * 三个 tab 的内容被整块替换，肉眼能看到明显闪动。原生 history API 与 useSearchParams 同步。 */
     const selectTab = (key: string) => {
-        const next = key === "public" ? "/assets" : `/assets?tab=${key}`;
+        const next = key === "mine" ? "/assets" : `/assets?tab=${key}`;
         if (`${location.pathname}${location.search}` === next) return;
         window.history.pushState(null, "", next);
     };
@@ -257,9 +256,7 @@ export default function AssetsPage() {
                         <MyPromptsPage />
                     </div>
 
-                    {tab === "public" ? (
-                        <PublicPromptsPanel />
-                    ) : tab === "assets" ? (
+                    {tab === "assets" ? (
                         <>
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-5">
                                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
@@ -523,7 +520,6 @@ export default function AssetsPage() {
 type LibraryTabKey = "assets" | "mine" | "public";
 
 const LIBRARY_TABS: readonly LibraryTabItem[] = [
-    { key: "public", label: "公共词库", href: "/assets?tab=public" },
     { key: "mine", label: "我的提示词", href: "/assets?tab=mine" },
     { key: "assets", label: "我的素材", href: "/assets?tab=assets" },
 ];
