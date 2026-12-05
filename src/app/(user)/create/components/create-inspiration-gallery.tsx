@@ -13,11 +13,9 @@ import { PublicWorkLikeButton } from "@/components/works/public-work-like-button
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { LazyMediaImage } from "@/components/media/lazy-media-image";
 import { userAvatarFallback } from "@/lib/user-avatar";
-import { WORK_CATEGORY_OPTIONS } from "@/lib/work-publication-options";
 import { cn } from "@/lib/utils";
 import { listPublicGallery, type PublicGalleryItem } from "@/services/api/work-governance";
 
-const categories = [{ value: "", label: "全部" }, ...WORK_CATEGORY_OPTIONS];
 
 const PAGE_SIZE = 20;
 const SKELETON_RATIOS = ["3 / 4", "16 / 9", "1 / 1", "4 / 5", "9 / 14", "4 / 3"];
@@ -75,7 +73,7 @@ function clampRatio(width: number, height: number) {
 }
 
 export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferences }: { onUsePrompt: (prompt: string) => void; onUseImage: (item: PublicGalleryItem) => Promise<void>; onUseReferences?: (files: File[]) => Promise<void> }) {
-    const [category, setCategory] = useState("");
+    const [category] = useState("");
     const [keywordInput, setKeywordInput] = useState("");
     const [keyword, setKeyword] = useState("");
     const [items, setItems] = useState<PublicGalleryItem[]>([]);
@@ -221,16 +219,10 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             {/* 标签、搜索与分类吸顶：瀑布流很长，滚下去也能直接切换 */}
             <div data-testid="create-inspiration-sticky" className="sticky top-0 z-30 -mx-2.5 mb-3 bg-[var(--surface-canvas)]/88 px-2.5 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                <div role="tablist" className="inline-flex h-8 items-center gap-6">
+                <div role="tablist" className="inline-flex h-8 items-center">
                     <h2 id="create-inspiration-heading" role="tab" aria-selected="true" className="m-0 text-base font-medium leading-8 text-[var(--ink-1)]">
                         灵感发现
                     </h2>
-                    <Link href="/community" role="tab" aria-selected="false" className="leading-8 text-base text-[var(--ink-3)] transition hover:text-[var(--ink-1)]">
-                        作品广场
-                    </Link>
-                    <Link href="/assets?tab=public" role="tab" aria-selected="false" className="hidden leading-8 text-base text-[var(--ink-3)] transition hover:text-[var(--ink-1)] sm:inline">
-                        公共词库
-                    </Link>
                 </div>
                 <div className="ml-auto flex min-w-0 items-center gap-2">
                     <label className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-full bg-[var(--surface-soft)] px-3 text-[var(--ink-3)] shadow-[inset_0_0_0_1px_var(--hairline)] focus-within:text-[var(--ink-1)] sm:w-56">
@@ -240,19 +232,6 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                 </div>
             </div>
 
-            <nav className="hide-scrollbar flex h-10 min-w-0 items-center gap-5 overflow-x-auto" aria-label="灵感分类">
-                {categories.map((item) => (
-                    <button
-                        key={item.value || "all"}
-                        type="button"
-                        className={cn("h-full shrink-0 text-sm transition", category === item.value ? "font-medium text-[var(--ink-1)]" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]")}
-                        aria-pressed={category === item.value}
-                        onClick={() => setCategory(item.value)}
-                    >
-                        {item.label}
-                    </button>
-                ))}
-            </nav>
             </div>
 
             {loading ? (
