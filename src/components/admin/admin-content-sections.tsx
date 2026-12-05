@@ -308,8 +308,14 @@ export function AdminPromptsSection({ controller }: { controller: AdminDashboard
                                     <div key={prompt.id} className="group overflow-hidden rounded-2xl border border-stone-200/80 bg-white shadow-sm transition hover:-translate-y-0.5 hover:border-stone-300 hover:shadow-lg dark:border-white/10 dark:bg-stone-950 dark:hover:border-white/20">
                                         <div className="relative aspect-[4/3] cursor-pointer overflow-hidden bg-stone-100 dark:bg-stone-900" onClick={() => setSelectedPrompt(prompt)}>
                                             {prompt.coverUrl ? <img src={imagePreviewUrl(prompt.coverUrl, 640)} alt={prompt.title} className="size-full object-cover transition duration-500 group-hover:scale-105" loading="lazy" /> : null}
-                                            <span className="absolute left-2 top-2" onClick={(e) => e.stopPropagation()}>
-                                                <Checkbox checked={selectedIds.includes(prompt.id)} onChange={(e) => setSelectedIds((ids) => (e.target.checked ? Array.from(new Set([...ids, prompt.id])) : ids.filter((id) => id !== prompt.id)))} />
+                                            <span
+                                                className="absolute left-2 top-2 flex size-10 cursor-pointer items-center justify-center rounded-xl bg-white/95 shadow-md ring-1 ring-black/10 backdrop-blur-sm transition hover:scale-110 hover:bg-white dark:bg-stone-900/95 dark:ring-white/20"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setSelectedIds((ids) => (ids.includes(prompt.id) ? ids.filter((id) => id !== prompt.id) : [...ids, prompt.id]));
+                                                }}
+                                            >
+                                                <Checkbox checked={selectedIds.includes(prompt.id)} className="pointer-events-none [&_.ant-checkbox-inner]:!h-6 [&_.ant-checkbox-inner]:!w-6 [&_.ant-checkbox-inner]:!rounded-md" />
                                             </span>
                                             <span className="absolute bottom-2 left-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm">{prompt.category || "未分类"}</span>
                                         </div>
