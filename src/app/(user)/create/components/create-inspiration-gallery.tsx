@@ -6,6 +6,7 @@ import { Copy, Ellipsis, Eye, FileText, ImagePlus, LoaderCircle, RefreshCw, Sear
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { PromptDetailDialog } from "@/components/prompts/prompt-detail-dialog";
 import { PublicWorkPreviewModal } from "@/components/works/public-work-preview-modal";
 import { ColumnMasonry, type ColumnMasonryItem } from "./column-masonry";
 import { PublicCreatorModal } from "@/components/works/public-creator-modal";
@@ -79,6 +80,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
     const [keyword, setKeyword] = useState("");
     const [items, setItems] = useState<PublicGalleryItem[]>([]);
     const [promptItems, setPromptItems] = useState<Prompt[]>([]);
+    const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
     const [nextCursor, setNextCursor] = useState<string>();
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -210,17 +212,6 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             }),
         [items, importingSlug, onUsePrompt, openWithZoom, setCreatorUsername],
     );
-    const promptMasonryItems = useMemo<ColumnMasonryItem[]>(
-        () =>
-            promptItems
-                .filter((prompt) => prompt.coverUrl)
-                .map((prompt) => ({
-                    key: `prompt-${prompt.id}`,
-                    ratio: 0.8,
-                    node: <PromptCard prompt={prompt} onUsePrompt={onUsePrompt} />,
-                })),
-        [promptItems, onUsePrompt],
-    );
     const presetItems = useMemo<ColumnMasonryItem[]>(
         () =>
             PRESET_MEDIA.map((media) => ({
@@ -267,7 +258,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             ) : items.length ? (
                 <>
                     {/* 列式瀑布流：外层 flex 均分列，卡片按最短列优先分配 */}
-                    <ColumnMasonry className="gap-1" ariaLabel="灵感作品列表" items={[...masonryItems, ...promptMasonryItems]} />
+                    <ColumnMasonry className="gap-1" ariaLabel="灵感作品列表" items={masonryItems} />
                     <div ref={sentinelRef} className="flex h-16 items-center justify-center text-xs text-[var(--ink-3)]">
                         {loadingMore ? (
                             <span className="inline-flex items-center gap-1.5">
@@ -287,7 +278,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                             去发布第一个作品 →
                         </Link>
                     </div>
-                    <ColumnMasonry className="gap-1" ariaLabel="预设示例瀑布流" items={promptMasonryItems.length ? promptMasonryItems : presetItems} />
+                    <ColumnMasonry className="gap-1" ariaLabel="预设示例瀑布流" items={presetItems} />
                 </>
             )}
             {zoom ? (
@@ -324,6 +315,31 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
                 }
             />
             <PublicCreatorModal username={creatorUsername || undefined} nextPath="/create" onClose={() => setCreatorUsername("")} />
+
+            {/* 提示词库：独立区块，图片+信息，点卡片先看详情弹窗 */}
+            {promptItems.length ? (
+                <div className="mt-10 w-full" aria-labelledby="create-prompt-library-heading">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                        <h2 id="create-prompt-library-heading" className="m-0 text-base font-medium text-[var(--ink-1)]">提示词库</h2>
+                        <Link href="/prompts" className="text-xs text-[var(--ink-3)] transition hover:text-[var(--ink-1)]">查看全部 →</Link>
+                    </div>
+                    <ColumnMasonry
+                        className="gap-1"
+                        ariaLabel="提示词库列表"
+                        items={promptItems.filter((prompt) => prompt.coverUrl).map((prompt) => ({
+                            key: `prompt-${prompt.id}`,
+                            ratio: 0.8,
+                            node: <PromptCard prompt={prompt} onOpen={() => setSelectedPrompt(prompt)} />,
+                        }))}
+                    />
+                </div>
+            ) : null}
+
+            <PromptDetailDialog
+                prompt={selectedPrompt}
+                onClose={() => setSelectedPrompt(null)}
+                onCopy={(prompt) => { void navigator.clipboard.writeText(prompt).catch(() => undefined); }}
+            />
         </section>
     );
 }
@@ -484,12 +500,12 @@ function AuthorAvatar({ item }: { item: PublicGalleryItem }) {
 
 
 /** 提示词库卡片：封面图 + 标题 + 分类，点击直接用这条提示词生成。 */
-function PromptCard({ prompt, onUsePrompt }: { prompt: Prompt; onUsePrompt: (prompt: string) => void }) {
+function PromptCard({ prompt, onOpen }: { prompt: Prompt; onOpen: () => void }) {
     return (
         <article
             className="group relative w-full cursor-pointer overflow-hidden rounded-[12px] bg-[var(--surface-inset)]"
-            onClick={() => onUsePrompt(prompt.prompt)}
-            title={`使用提示词：${prompt.title}`}
+            onClick={onOpen}
+            title={`查看提示词：${prompt.title}`}
         >
             <img src={prompt.coverUrl} alt={prompt.title} loading="lazy" className="block aspect-[4/5] w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]" />
             <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white backdrop-blur-sm">提示词</span>
