@@ -563,7 +563,6 @@ function PromptCard({ prompt, onOpen }: { prompt: Prompt; onOpen: () => void }) 
             title={`查看提示词：${prompt.title}`}
         >
             <img src={prompt.coverUrl} alt={prompt.title} loading="lazy" className="block aspect-[4/5] w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]" />
-            <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white backdrop-blur-sm">提示词</span>
             <span className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-0.5 bg-gradient-to-t from-black/75 to-transparent px-2.5 pb-2 pt-8">
                 <span className="truncate text-[13px] font-medium text-white [text-shadow:0_1px_6px_rgba(0,0,0,.4)]">{prompt.title}</span>
                 {prompt.category ? <span className="truncate text-[10px] text-white/70">{prompt.category}</span> : null}
