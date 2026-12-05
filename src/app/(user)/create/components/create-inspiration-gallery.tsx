@@ -250,7 +250,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             {/* 提示词库：自带分类筛选，点卡片看详情 */}
             <div className="mb-10 w-full" aria-labelledby="create-prompt-library-heading">
                 <div className="mb-2 flex items-center justify-between gap-3">
-                    <h2 id="create-prompt-library-heading" className="m-0 text-base font-medium text-[var(--ink-1)]">提示词库</h2>
+                    <h2 id="create-prompt-library-heading" className="m-0 text-lg font-normal text-[var(--ink-1)]">提示词库</h2>
                     <span className="text-xs text-[var(--ink-3)]">共 {promptTotal} 条</span>
                 </div>
                 <div className="mb-3 flex items-center gap-3">
@@ -295,7 +295,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             <div data-testid="create-inspiration-sticky" className="sticky top-0 z-30 -mx-2.5 mb-3 bg-[var(--surface-canvas)]/88 px-2.5 pt-3 backdrop-blur-md sm:-mx-8 sm:px-8">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <div role="tablist" className="inline-flex h-8 items-center">
-                    <h2 id="create-inspiration-heading" role="tab" aria-selected="true" className="m-0 text-base font-medium leading-8 text-[var(--ink-1)]">
+                    <h2 id="create-inspiration-heading" role="tab" aria-selected="true" className="m-0 text-lg font-normal leading-8 text-[var(--ink-1)]">
                         灵感发现
                     </h2>
                 </div>
