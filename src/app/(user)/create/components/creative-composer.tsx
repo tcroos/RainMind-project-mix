@@ -558,17 +558,6 @@ export function CreativeComposer({
                     {compact ? (
                         <div className="flex h-11 shrink-0 items-center gap-1">
                             {estimatedCostSummary}
-                            <Tooltip title={busy ? "停止生成" : "发送"}>
-                                <button
-                                    type="button"
-                                    className="h-9 shrink-0 rounded-full bg-[linear-gradient(135deg,var(--brand-500),var(--brand-600))] px-4 text-[13px] font-medium text-white transition-[filter] hover:brightness-95 disabled:bg-[var(--surface-inset)] disabled:text-[var(--ink-3)]"
-                                    disabled={!busy && !value.trim()}
-                                    onClick={busy ? onCancel : onSubmit}
-                                    aria-label={busy ? "停止生成" : "发送"}
-                                >
-                                    {busy ? "停止" : "发送"}
-                                </button>
-                            </Tooltip>
                         </div>
                     ) : null}
                 </div>
