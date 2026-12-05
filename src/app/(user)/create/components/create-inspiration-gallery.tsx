@@ -165,6 +165,7 @@ export function CreateInspirationGallery({ onUsePrompt, onUseImage, onUseReferen
             keyword: promptKeyword.trim(),
             page: promptPage,
             pageSize: 20,
+            featured: true,
             includeFacets: true,
         })
             .then((result) => {

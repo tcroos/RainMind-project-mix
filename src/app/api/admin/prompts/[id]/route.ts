@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/session";
 import { isAuthInputError } from "@/lib/auth/store";
 import { readJsonBody } from "@/lib/auth/request";
-import { deletePrompt, updatePrompt, type PromptInput } from "@/lib/prompts/store";
+import { deletePrompt, setPromptFeatured, updatePrompt, type PromptInput } from "@/lib/prompts/store";
 
 export const runtime = "nodejs";
 
@@ -18,7 +18,11 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (!hasAdminPermission(currentUser, "content.manage")) return NextResponse.json({ error: "需要管理员权限" }, { status: 403 });
     try {
         const { id } = await context.params;
-        const body = await readJsonBody<PromptInput>(request);
+        const body = await readJsonBody<PromptInput & { isFeatured?: boolean }>(request);
+        if (typeof body.isFeatured === "boolean") {
+            const featuredResult = await setPromptFeatured(id, body.isFeatured, { scope: "library" });
+            return NextResponse.json({ prompt: featuredResult });
+        }
         const prompt = await updatePrompt(id, body, { scope: "library" });
         return NextResponse.json({ prompt });
     } catch (error) {

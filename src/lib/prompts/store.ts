@@ -17,6 +17,7 @@ type StoredPrompt = {
     tags: string[];
     category: string;
     preview: string;
+    isFeatured?: boolean;
     githubUrl?: string;
     source?: string;
     createdAt: string;
@@ -56,6 +57,7 @@ type PromptListOptions = {
     tags?: string[];
     category?: string;
     random?: boolean;
+    featured?: boolean;
     page?: number;
     pageSize?: number;
     includeFacets?: boolean;
@@ -84,7 +86,8 @@ export async function listPrompts(options: PromptListOptions) {
         .filter((item) => (options.scope === "user" ? item.ownerUserId === options.ownerUserId : true))
         .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     const withoutTagFilter = includeFacets ? filterPrompts(base, { keyword, category, tags: [] }) : [];
-    const filtered = options.random ? shufflePrompts(filterPrompts(base, { keyword, category, tags })) : filterPrompts(base, { keyword, category, tags });
+    const featuredBase = options.featured === undefined ? base : base.filter((item) => Boolean(item.isFeatured) === options.featured);
+    const filtered = options.random ? shufflePrompts(filterPrompts(featuredBase, { keyword, category, tags })) : filterPrompts(featuredBase, { keyword, category, tags });
 
     return {
         items: filtered.slice((page - 1) * pageSize, page * pageSize),
@@ -179,6 +182,24 @@ export async function updatePrompt(id: string, input: PromptInput, options: { sc
         item.category = next.category;
         item.preview = next.preview;
         item.updatedAt = new Date().toISOString();
+        return item;
+    });
+}
+
+export async function setPromptFeatured(id: string, featured: boolean, options: { scope: PromptScope; ownerUserId?: string }) {
+    if (isPostgresDatabaseEnabled()) {
+        await ensurePostgresSchema();
+        const repository = createPostgresRepositories().prompts;
+        const item = await repository.getById(id);
+        if (!item || !matchesPromptScope(item, options)) throw new AuthInputError("提示词不存在");
+        await repository.setFeatured(id, featured);
+        const updated = await repository.getById(id);
+        return updated ? toStoredPrompt(updated) : { ok: true };
+    }
+    return mutatePromptDb((db) => {
+        const item = db.prompts.find((prompt) => prompt.id === id && prompt.scope === options.scope);
+        if (!item) throw new AuthInputError("提示词不存在");
+        item.isFeatured = featured;
         return item;
     });
 }
@@ -295,7 +316,7 @@ async function listPostgresPrompts(options: PromptListOptions) {
     const page = Math.max(1, options.page || 1);
     const pageSize = Math.max(1, Math.min(100, options.pageSize || 20));
     const repository = createPostgresRepositories().prompts;
-    const resultPromise = repository.list({ ...options, page, pageSize });
+    const resultPromise = repository.list({ ...options, page, pageSize, featured: options.featured });
     const facetsPromise = options.includeFacets === false ? undefined : repository.facets({ scope: options.scope, ownerUserId: options.ownerUserId, keyword: options.keyword, category: options.category });
     const [result, facets] = await Promise.all([resultPromise, facetsPromise]);
     return {
@@ -333,6 +354,7 @@ function toPromptRecord(prompt: StoredPrompt): PromptRecord {
         tags: prompt.tags,
         category: prompt.category,
         preview: prompt.preview,
+        isFeatured: prompt.isFeatured,
         githubUrl: prompt.githubUrl,
         source: prompt.source,
         createdAt: prompt.createdAt,
@@ -351,6 +373,7 @@ function toStoredPrompt(prompt: PromptRecord): StoredPrompt {
         tags: Array.isArray(prompt.tags) ? prompt.tags.filter((tag): tag is string => typeof tag === "string") : [],
         category: prompt.category,
         preview: prompt.preview,
+        isFeatured: prompt.isFeatured === true,
         githubUrl: prompt.githubUrl,
         source: prompt.source,
         createdAt: prompt.createdAt,
@@ -524,6 +547,7 @@ function normalizeStoredPrompt(value: StoredPrompt): StoredPrompt {
         tags: normalizeTags(value.tags),
         category: repairMojibakeText(value.category || "") || "默认",
         preview: repairMojibakeText(value.preview || ""),
+        isFeatured: value.isFeatured === true,
         githubUrl: value.githubUrl,
         source: value.source,
         createdAt: value.createdAt || now,

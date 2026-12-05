@@ -225,6 +225,7 @@ export function mapPrompt(row: Record<string, unknown>): PromptRecord {
         tags: jsonValue(row.tags),
         category: stringValue(row.category),
         preview: stringValue(row.preview),
+        isFeatured: row.is_featured === true,
         githubUrl: optionalString(row.github_url),
         source: optionalString(row.source),
         createdAt: isoValue(row.created_at),

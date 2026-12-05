@@ -239,6 +239,19 @@ export function AdminPromptsSection({ controller }: { controller: AdminDashboard
         } finally { setBulkDeleting(false); }
     };
 
+    const doFeatured = async (id: string, featured: boolean) => {
+        try {
+            await fetch(`/api/admin/prompts/${id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ isFeatured: featured }),
+            });
+            setItems((list) => list.map((p) => (p.id === id ? { ...p, isFeatured: featured } : p)));
+            setSelectedPrompt((p) => (p && p.id === id ? { ...p, isFeatured: featured } : p));
+            reload();
+        } catch { /* ignore */ }
+    };
+
     const doCategoryChange = async (id: string, nextCategory: string) => {
         try {
             await fetch(`/api/admin/prompts/${id}`, {
@@ -318,10 +331,15 @@ export function AdminPromptsSection({ controller }: { controller: AdminDashboard
                                                 <Checkbox checked={selectedIds.includes(prompt.id)} className="pointer-events-none [&_.ant-checkbox-inner]:!h-6 [&_.ant-checkbox-inner]:!w-6 [&_.ant-checkbox-inner]:!rounded-md" />
                                             </span>
                                             <span className="absolute bottom-2 left-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm">{prompt.category || "未分类"}</span>
+                                            {prompt.isFeatured ? <span className="absolute bottom-2 right-2 rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-medium text-white">上首页</span> : null}
                                         </div>
                                         <div className="cursor-pointer p-3" onClick={() => setSelectedPrompt(prompt)}>
                                             <div className="truncate text-sm font-medium text-stone-900 dark:text-stone-100">{prompt.title}</div>
                                             <div className="mt-1 line-clamp-2 text-xs leading-5 text-stone-500 dark:text-stone-400">{prompt.prompt}</div>
+                                            <div className="mt-2 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                                                <Switch size="small" checked={Boolean(prompt.isFeatured)} onChange={(v) => void doFeatured(prompt.id, v)} />
+                                                <span className="text-[11px] text-stone-500 dark:text-stone-400">上首页</span>
+                                            </div>
                                         </div>
                                     </div>
                                 ))}

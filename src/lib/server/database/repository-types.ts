@@ -272,6 +272,7 @@ export type PromptRecord = {
     tags: JsonValue;
     category: string;
     preview: string;
+    isFeatured?: boolean;
     githubUrl?: string;
     source?: string;
     createdAt: string;
