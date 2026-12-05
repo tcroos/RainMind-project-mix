@@ -1208,7 +1208,7 @@ export default function CreatePage() {
                                 <Button
                                     type="text"
                                     icon={<ChevronsDown className="size-4" />}
-                                    className="!pointer-events-auto !absolute !-top-11 !left-1/2 !z-20 !h-9 !-translate-x-1/2 !rounded-lg !border !border-[#e1e5e9] !bg-white !px-3 !text-sm !font-medium !text-[#596572] !shadow-[0_6px_20px_rgba(32,36,42,0.08)] hover:!bg-[#f4f6f8] hover:!text-[#20242a] dark:!border-[#343a42] dark:!bg-[#1c2025] dark:!text-[#b7c0ca] dark:!shadow-black/25 dark:hover:!bg-[#272c33] dark:hover:!text-white"
+                                    className="!pointer-events-auto !absolute !-top-11 !right-4 !z-20 !h-8 !rounded-full !border !border-[var(--hairline)] !bg-[var(--surface-panel)] !px-3 !text-[12px] !font-medium !text-[var(--ink-2)] !shadow-md hover:!bg-[var(--surface-hover)] hover:!text-[var(--ink-1)]"
                                     onClick={scrollToLatest}
                                 >
                                     回到底部
