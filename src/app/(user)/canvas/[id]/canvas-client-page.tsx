@@ -375,7 +375,7 @@ function VozebProCanvasPage() {
             ]);
         }
         setAgentSeed(seed);
-        openAgent();
+        /* 不再自动展开 Agent：seed 只预填到空画布引导的输入框，用户主动点击才打开面板 */
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在画布加载完成时读取一次
     }, [projectId, projectLoaded]);
     useEffect(() => {
@@ -1062,7 +1062,7 @@ function VozebProCanvasPage() {
                     }
                 />
 
-                {projectLoaded && entryReady && canvasIsEmpty ? <CanvasEmptyGuide examples={CANVAS_EMPTY_GUIDE_EXAMPLES} onPick={startFromExamplePrompt} /> : null}
+                {projectLoaded && entryReady && canvasIsEmpty ? <CanvasEmptyGuide examples={CANVAS_EMPTY_GUIDE_EXAMPLES} onPick={startFromExamplePrompt} onAddNode={(type) => createNode(type)} onOpenAgent={openAgent} /> : null}
                 <CanvasReferencePickerDialog
                     open={Boolean(imageReferencePick.picker)}
                     sources={(imageReferencePick.picker?.sourceIds || []).flatMap((id) => nodes.find((node) => node.id === id) || [])}
