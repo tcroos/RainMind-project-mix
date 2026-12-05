@@ -27,4 +27,4 @@ export function creativeComposerCompactIconButtonClass(active = false) {
 /** 右下角发送键：32px 实心圆，用主题色（和营销页 CTA 同一支橙）；
  * 空态退成同色浅灰圆，不描边。深色态橙更亮，文字转成深色才够对比。 */
 export const creativeComposerSendButtonClass =
-    "shrink-0 !size-9 !min-w-9 !rounded-full !border-0 !p-0 !bg-[linear-gradient(135deg,var(--brand-500),var(--brand-600))] !text-white transition-[filter,box-shadow] hover:!brightness-95 !shadow-none disabled:!bg-none disabled:!bg-[rgba(17,17,19,0.07)] disabled:!text-[var(--ink-3)] disabled:!shadow-none dark:!text-[#1b1206] dark:!shadow-none dark:disabled:!bg-[rgba(255,255,255,0.09)] dark:disabled:!text-[#7a7a82] sm:!size-8 sm:!min-w-8";
+    "shrink-0 !inline-flex !items-center !justify-center !leading-none !size-9 !min-w-9 !rounded-full !border-0 !p-0 !bg-[linear-gradient(135deg,var(--brand-500),var(--brand-600))] !text-white transition-[filter,box-shadow] hover:!brightness-95 !shadow-none disabled:!bg-none disabled:!bg-[rgba(17,17,19,0.07)] disabled:!text-[var(--ink-3)] disabled:!shadow-none dark:!text-[#1b1206] dark:!shadow-none dark:disabled:!bg-[rgba(255,255,255,0.09)] dark:disabled:!text-[#7a7a82] sm:!size-8 sm:!min-w-8";

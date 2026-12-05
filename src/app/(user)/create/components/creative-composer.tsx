@@ -562,7 +562,7 @@ export function CreativeComposer({
                                 <Button
                                     type="primary"
                                     shape="circle"
-                                    className={cn(creativeComposerSendButtonClass, "!size-9 !min-w-9 !border-0 !p-0 [&>span]:!grid [&>span]:!place-items-center disabled:!bg-none disabled:!bg-[#e2e5e8] disabled:!text-[#aeb5bd] disabled:!shadow-none sm:!size-9 sm:!min-w-9 dark:disabled:!bg-[#30353c] dark:disabled:!text-[#68717d]")}
+                                    className={cn(creativeComposerSendButtonClass, "!size-9 !min-w-9 !border-0 !p-0 [&>span]:!flex [&>span]:!items-center [&>span]:!justify-center disabled:!bg-none disabled:!bg-[#e2e5e8] disabled:!text-[#aeb5bd] disabled:!shadow-none sm:!size-9 sm:!min-w-9 dark:disabled:!bg-[#30353c] dark:disabled:!text-[#68717d]")}
                                     icon={busy ? <Square className="size-3.5 fill-current" /> : <ArrowUp className="size-4" />}
                                     disabled={!busy && !value.trim()}
                                     onClick={busy ? onCancel : onSubmit}
