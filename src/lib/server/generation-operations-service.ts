@@ -117,14 +117,18 @@ function agentPlannerRuntime(payload: Record<string, unknown>): AdminGenerationT
     const planningCompletedAt = finiteNumber(timings.planningCompletedAt);
     const firstByteMs = stageDuration(planningStartedAt, plannerFirstByteAt);
     const planningMs = stageDuration(planningStartedAt, planningCompletedAt);
+    const queueMs = stageDuration(finiteNumber(timings.requestAcceptedAt), finiteNumber(timings.executorClaimedAt));
+    const taskQueueMs = stageDuration(planningCompletedAt, finiteNumber(timings.firstTaskDispatchedAt));
     const serializedChars = nonNegativeInteger(context.serializedChars);
     const transport = payload.plannerStreamMode === "stream" || payload.plannerStreamMode === "complete" ? payload.plannerStreamMode : undefined;
     const fallbackReason = text(payload.plannerStreamFallbackReason).slice(0, 500) || undefined;
-    if (!transport && firstByteMs === undefined && planningMs === undefined && serializedChars === undefined && !fallbackReason) return undefined;
+    if (!transport && firstByteMs === undefined && planningMs === undefined && queueMs === undefined && taskQueueMs === undefined && serializedChars === undefined && !fallbackReason) return undefined;
     return {
         ...(transport ? { transport } : {}),
         ...(firstByteMs !== undefined ? { firstByteMs } : {}),
         ...(planningMs !== undefined ? { planningMs } : {}),
+        ...(queueMs !== undefined ? { queueMs } : {}),
+        ...(taskQueueMs !== undefined ? { taskQueueMs } : {}),
         ...(serializedChars !== undefined ? { serializedChars } : {}),
         ...(fallbackReason ? { fallbackReason } : {}),
     };
@@ -140,7 +144,8 @@ function agentFailureSummary(payload: Record<string, unknown>): AdminGenerationT
               const channelId = text(candidate.channelId);
               const upstreamModel = text(candidate.upstreamModel);
               const error = text(candidate.error).slice(0, 500);
-              return channelId && upstreamModel && error ? [{ channelId, upstreamModel, error }] : [];
+              const rawExcerpt = text(candidate.rawExcerpt).slice(0, 600);
+              return channelId && upstreamModel && error ? [{ channelId, upstreamModel, error, ...(rawExcerpt ? { rawExcerpt } : {}) }] : [];
           })
         : [];
     return { stage, message, candidates };

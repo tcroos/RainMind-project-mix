@@ -52,7 +52,23 @@ export type CreativeAgentRun = {
     }>;
     cancellation?: { pendingCount: number };
     /** 服务端已返回的阶段时间戳（毫秒），用于估算生成耗时；旧数据可能没有 */
-    timings?: { requestAcceptedAt?: number; planningStartedAt?: number; planningCompletedAt?: number; firstTaskSubmittedAt?: number; firstResultReadyAt?: number; allResultsReadyAt?: number; runCompletedAt?: number };
+    timings?: {
+        requestAcceptedAt?: number;
+        /** 执行器第一次认领（排队段终点） */
+        executorClaimedAt?: number;
+        planningStartedAt?: number;
+        planningCompletedAt?: number;
+        /** 第一个子任务离开 Agent 并发队列开始提交 */
+        firstTaskDispatchedAt?: number;
+        firstTaskSubmittedAt?: number;
+        firstResultReadyAt?: number;
+        allResultsReadyAt?: number;
+        runCompletedAt?: number;
+    };
+    /** 画布图像工具在浏览器里的执行结果（失败也会回写到 run 上） */
+    imageToolResults?: Array<{ nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string; reportedAt: number }>;
+    /** 执行阶段自纠偏已经按复盘重做的轮数 */
+    correctionRound?: number;
 };
 
 type ApiResponse<T> = { code: number; data: T; msg: string };
@@ -112,6 +128,15 @@ export function confirmCreativeAgentRun(runId: string, digest: string | undefine
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...(digest ? { quoteDigest: digest } : {}), ...(deleteDigest ? { deleteDigest } : {}), ...(expectedConversationId ? { conversationId: expectedConversationId } : {}) }),
+    }).then((data) => data.run);
+}
+
+/** 画布图像工具（run_image_tool）执行结果回写到 Agent run；只做记录，失败不影响画布本地状态。 */
+export function reportCreativeAgentImageTool(runId: string, report: { nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string }) {
+    return request<{ run: CreativeAgentRun }>(`/api/agent/runs/${encodeURIComponent(runId)}/image-tool`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(report),
     }).then((data) => data.run);
 }
 

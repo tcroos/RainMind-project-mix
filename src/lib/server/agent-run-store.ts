@@ -16,7 +16,7 @@ import type { VideoGenerationQuote } from "@/lib/video-generation-quote";
 export type AgentRunStatus = "planning" | "running" | "awaiting_confirmation" | "paused" | "completed" | "failed" | "cancelled";
 export type AgentRunReviewStatus = "review_pending" | "reviewing" | "review_completed" | "review_unavailable";
 export type AgentRunFailureStage = "planning" | "task_execution" | "refund";
-export type AgentRunCandidateFailure = { channelId: string; upstreamModel: string; error: string };
+export type AgentRunCandidateFailure = { channelId: string; upstreamModel: string; error: string; /** 上游原文摘录（≤500 字，仅服务端 / 管理排查用，不进公开层） */ rawExcerpt?: string };
 export type AgentRunReference = {
     assetId?: string;
     nodeId?: string;
@@ -116,6 +116,10 @@ export type AgentRun = {
     reviewed: boolean;
     reviewStatus?: AgentRunReviewStatus;
     reviewAttempts?: number;
+    /** 执行阶段自纠偏：复盘 needs_revision 后按复盘修正重做了几轮（上限见 MAX_REVIEW_CORRECTION_ROUNDS）。 */
+    correctionRound?: number;
+    /** 画布图像工具（run_image_tool）在浏览器里的执行结果回写；最多保留最近 20 条。 */
+    imageToolResults?: AgentRunImageToolResult[];
     plannerContext?: AgentRunPlannerContextSummary;
     promptSchemaVersion?: typeof AGENT_REQUEST_SCHEMA;
     promptTransport?: "json" | "legacy";
@@ -132,6 +136,7 @@ export type AgentRun = {
     updatedAt: number;
 };
 export type AgentRunDecision = { label: string; value: string; reason: string };
+export type AgentRunImageToolResult = { nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string; reportedAt: number };
 export type AgentRunCancellation = {
     requestedAt: number;
     pendingChildTaskIds: string[];
@@ -144,9 +149,13 @@ export type AgentRunPlannerContextSummary = {
 };
 export type AgentRunTimings = {
     requestAcceptedAt: number;
+    /** 执行器第一次认领该 run 的时刻：requestAcceptedAt → executorClaimedAt 即排队段（并发上限 / worker 轮询等待）。 */
+    executorClaimedAt?: number;
     planningStartedAt?: number;
     plannerFirstByteAt?: number;
     planningCompletedAt?: number;
+    /** 第一个子任务离开 Agent 并发队列、开始向生成接口提交的时刻：planningCompletedAt → firstTaskDispatchedAt 为任务排队段。 */
+    firstTaskDispatchedAt?: number;
     firstTaskSubmittedAt?: number;
     firstResultReadyAt?: number;
     allResultsReadyAt?: number;
@@ -293,6 +302,8 @@ export async function updateAgentRunById(
             | "reviewed"
             | "reviewStatus"
             | "reviewAttempts"
+            | "correctionRound"
+            | "imageToolResults"
             | "plannerContext"
             | "promptSchemaVersion"
             | "promptTransport"
@@ -347,6 +358,7 @@ export async function updateAgentRunTaskById(id: string, taskId: string, patch: 
             const totalChildren = Math.max(resolveAgentTaskCountForEvent(task), task.childTasks?.length || 0);
             const timings: AgentRunTimings = {
                 ...(current.timings || { requestAcceptedAt: current.createdAt }),
+                ...(eventType === "task.running" && !current.timings?.firstTaskDispatchedAt ? { firstTaskDispatchedAt: now } : {}),
                 ...(eventType === "task.created" && !current.timings?.firstTaskSubmittedAt ? { firstTaskSubmittedAt: now } : {}),
                 ...((eventType === "task.completed" || eventType === "task.child.completed") && !current.timings?.firstResultReadyAt ? { firstResultReadyAt: now } : {}),
                 ...(eventType === "task.completed" && completed.length === tasks.length ? { allResultsReadyAt: now } : {}),

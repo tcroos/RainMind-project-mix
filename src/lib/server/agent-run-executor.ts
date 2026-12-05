@@ -2,7 +2,7 @@ import { getAuthSettings } from "@/lib/auth/store";
 import { nanoid } from "nanoid";
 import { resolveLogicalModelCandidates } from "@/lib/server/logical-model-router";
 import { systemAiIdempotencyKey } from "@/lib/server/system-ai-billing";
-import { getAgentRun, updateAgentRunById, type AgentRun } from "@/lib/server/agent-run-store";
+import { getAgentRun, listAgentRuns, updateAgentRunById, type AgentRun } from "@/lib/server/agent-run-store";
 import { agentPlannerSystemPrompt, agentPlanReply, assetAccessUrl, buildAgentPlannerInput, conversationFallbackReply, plannerAgentSkills, prioritizeAgentPlannerModels, selectAgentSkills, taskPlanSummary } from "@/lib/server/agent-run-surface-policy";
 import { getCreativeAssetsByIds, getCreativeConversationContext, listRecentCreativeMediaAssets } from "@/lib/server/creative-runtime-store";
 import { toSafeGenerationErrorMessage } from "@/lib/server/generation-errors";
@@ -26,6 +26,8 @@ import { orderCreativeAssetsByIds } from "@/lib/creative-asset-references";
 import { quoteAgentVideoTasks } from "./agent-run-video-quotes";
 import { scheduleGenerationTask } from "@/lib/server/generation-task-scheduler";
 import { ModelUnavailableError } from "@/lib/model-availability";
+import { agentUpstreamExcerpt, logAgentUpstreamRaw } from "./agent-run-upstream-log";
+import { previousReviewForPlanner } from "./agent-run-review-correction";
 
 const globalAgentExecutors = globalThis as typeof globalThis & { __vozebProAgentRunControllers?: Map<string, AbortController> };
 const controllers = (globalAgentExecutors.__vozebProAgentRunControllers ??= new Map<string, AbortController>());
@@ -51,7 +53,16 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
     try {
         const claimed = await updateAgentRunById(
             run.id,
-            { status: "running", executionId, timings: { ...(run.timings || { requestAcceptedAt: run.createdAt }), ...(run.tasks.length ? {} : { planningStartedAt: Date.now() }) } },
+            {
+                status: "running",
+                executionId,
+                timings: {
+                    ...(run.timings || { requestAcceptedAt: run.createdAt }),
+                    // 排队段：第一次被执行器认领的时刻（之后的重新认领不覆盖）。
+                    ...(run.timings?.executorClaimedAt ? {} : { executorClaimedAt: Date.now() }),
+                    ...(run.tasks.length ? {} : { planningStartedAt: Date.now() }),
+                },
+            },
             { type: run.tasks.length ? "run.resumed" : "run.planning" },
             ["planning", "running"],
         );
@@ -64,11 +75,13 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         }
         const directModelSelection = Boolean(claimed.requestedModelIds?.length);
         const usesMemoryCandidates = !directModelSelection && claimed.surface === "chat" && claimed.referencedAssetIds.length === 0;
-        const [settings, loadedExplicitAssets, conversationContext, memoryAssets] = await Promise.all([
+        const [settings, loadedExplicitAssets, conversationContext, memoryAssets, previousRuns] = await Promise.all([
             getAuthSettings(),
             getCreativeAssetsByIds(claimed.referencedAssetIds, claimed.userId),
             getCreativeConversationContext(claimed.conversationId, claimed.userId, claimed.id),
             usesMemoryCandidates ? listRecentCreativeMediaAssets(claimed.conversationId, claimed.userId, 6) : Promise.resolve([]),
+            // 复盘回织：同一会话上一轮复盘若仍有未解决问题，下一轮规划要看到它（只读最近几轮，失败不影响规划）。
+            directModelSelection ? Promise.resolve([] as AgentRun[]) : Promise.resolve().then(() => listAgentRuns({ userId: claimed.userId, conversationId: claimed.conversationId, statuses: ["completed"], limit: 3 })).catch(() => [] as AgentRun[]),
         ]);
         const explicitAssets = orderCreativeAssetsByIds(loadedExplicitAssets, claimed.referencedAssetIds);
         const allModels = agentModelOptions(settings);
@@ -119,7 +132,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         const candidates = resolveLogicalModelCandidates(settings, "text", model);
         if (!model || !candidates.length) throw new ModelUnavailableError("text", "后台尚未配置可用的默认文本模型（defaultModels.textModel 为空或没有可用渠道）");
         const fallbackExample = agentPlanFallbackExample(availableModels);
-        const plannerContext = buildAgentPlannerInput(claimed, conversationContext, referencedAssets, referenceSource, skillOptions, availableModels, settings);
+        const plannerContext = buildAgentPlannerInput(claimed, conversationContext, referencedAssets, referenceSource, skillOptions, availableModels, settings, previousReviewForPlanner(previousRuns, claimed.id));
         // 规划看图：本轮选中的画布图片 / 明确附件图片按顺序随消息发给规划模型（最多 4 张），visualInputs 写清顺序对应关系。
         // 看图只是增强：取图任何异常都退回纯文本规划，不能让整轮失败（第三轮回归：取图异常曾直接 run.failed）。
         const planningImages = await plannerVisualInputs(claimed, referencedAssets, referenceSource, origin, cookie).catch((error: unknown) => {
@@ -163,6 +176,10 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         let canvasPlan: AgentCanvasActionPlan = { ops: [], readSummaries: [], imageTools: [] };
         let latestPlanningError: unknown;
         for (const candidate of rankTextPlanningCandidates(candidates.map((candidate) => ({ ...candidate, channelId: candidate.channel.id })))) {
+            /** 本候选最近一次拿到的上游原文：失败时写进上游原文日志与 candidateFailures.rawExcerpt。 */
+            let lastRaw: { text: string; protocol?: string; elapsedMs?: number } | undefined;
+            const upstreamLog = (stage: Parameters<typeof logAgentUpstreamRaw>[0]["stage"], raw?: { text: string; protocol?: string; elapsedMs?: number }, error?: unknown) =>
+                logAgentUpstreamRaw({ runId: run.id, stage, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, protocol: raw?.protocol, elapsedMs: raw?.elapsedMs, raw: raw?.text, error: error === undefined ? undefined : error instanceof Error ? error.message : String(error) });
             try {
                 const requestPlan = (input: typeof planningInput, keyScope: string) => requestFunctionCall(
                     origin,
@@ -191,6 +208,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     console.warn("Agent planner rejected image input, retrying text-only", error instanceof Error ? error.message : error);
                     planCall = await requestPlan(textOnlyPlanningInput, "agent-plan-text-only");
                 }
+                lastRaw = { text: planCall.arguments, protocol: planCall.protocol, elapsedMs: planCall.elapsedMs };
                 await updateAgentRunById(
                     run.id,
                     {
@@ -209,6 +227,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 let parsed = await parseAgentPlanCall(planCall, () => refundFunctionCall(claimed.userId, model, planCall), undefined, parseOptions);
                 let checked = checkAgentPlanV2(parsed, planCall.arguments, semanticContext);
                 if (checked.issues.length) {
+                    upstreamLog("plan_invalid", lastRaw, checked.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; "));
                     // 修复一轮：把具体错误（路径 + 原因）回给模型。第一次调用的规划费用先退回；修复调用另取计费幂等键。
                     await refundFunctionCall(claimed.userId, model, planCall).catch((refundError: unknown) => console.error("Agent plan repair refund failed", refundError instanceof Error ? refundError.message : refundError));
                     await updateAgentRunById(run.id, {}, { type: "run.planning.repairing", data: { issues: checked.issues } }, ["running"], executionId);
@@ -225,9 +244,11 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         false,
                         systemAiIdempotencyKey("agent-plan-repair", run.userId, run.id, candidate.channel.id, candidate.upstreamModel),
                     );
+                    lastRaw = { text: repairCall.arguments, protocol: repairCall.protocol, elapsedMs: repairCall.elapsedMs };
                     parsed = await parseAgentPlanCall(repairCall, () => refundFunctionCall(claimed.userId, model, repairCall), undefined, parseOptions);
                     checked = checkAgentPlanV2(parsed, repairCall.arguments, semanticContext);
                     if (checked.issues.length) {
+                        upstreamLog("plan_repair_invalid", lastRaw, checked.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; "));
                         let refunded = true;
                         try {
                             await refundFunctionCall(claimed.userId, model, repairCall);
@@ -271,6 +292,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     } catch (observationError) {
                         if (controller.signal.aborted || observationError instanceof GenerationSubmissionUncertainError) throw observationError;
                         console.warn("Agent read_nodes observation round failed, keeping the original plan", observationError instanceof Error ? observationError.message : observationError);
+                        upstreamLog("observation_failed", observationCall ? { text: observationCall.arguments, protocol: observationCall.protocol, elapsedMs: observationCall.elapsedMs } : undefined, observationError);
                     }
                 }
                 plan = checked.plan;
@@ -281,7 +303,13 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 if (controller.signal.aborted) throw error;
                 if (error instanceof GenerationSubmissionUncertainError) throw error;
                 latestPlanningError = error;
-                candidateFailures.push({ channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, error: error instanceof AgentPlanInvalidError ? `${error.detail}${error.refunded ? "（规划费用已退回）" : "（规划费用退回失败）"}` : toSafeGenerationErrorMessage(error, "规划渠道调用失败") });
+                upstreamLog("candidate_failed", lastRaw, error);
+                candidateFailures.push({
+                    channelId: candidate.channel.id,
+                    upstreamModel: candidate.upstreamModel,
+                    error: error instanceof AgentPlanInvalidError ? `${error.detail}${error.refunded ? "（规划费用已退回）" : "（规划费用退回失败）"}` : toSafeGenerationErrorMessage(error, "规划渠道调用失败"),
+                    ...(lastRaw?.text ? { rawExcerpt: agentUpstreamExcerpt(lastRaw.text) } : {}),
+                });
             }
         }
         if (!plan) throw latestPlanningError instanceof Error ? latestPlanningError : new Error("没有可用的文本模型渠道");

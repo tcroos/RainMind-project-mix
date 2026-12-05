@@ -55,13 +55,17 @@ export type AdminGenerationTask = {
         transport?: "stream" | "complete";
         firstByteMs?: number;
         planningMs?: number;
+        /** 排队段：受理 → 执行器第一次认领 */
+        queueMs?: number;
+        /** 任务排队段：规划完成 → 第一个子任务开始提交 */
+        taskQueueMs?: number;
         serializedChars?: number;
         fallbackReason?: string;
     };
     agentFailure?: {
         stage: "planning" | "task_execution" | "refund";
         message: string;
-        candidates: Array<{ channelId: string; upstreamModel: string; error: string }>;
+        candidates: Array<{ channelId: string; upstreamModel: string; error: string; /** 上游原文摘录（仅管理后台） */ rawExcerpt?: string }>;
     };
     createdAt: number;
     updatedAt: number;

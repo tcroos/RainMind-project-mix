@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     updateAgentRunById: vi.fn(),
     fetchInternalApi: vi.fn(),
     quoteAgentVideoTasks: vi.fn(),
+    listCreativeRunEvents: vi.fn(async (): Promise<Array<{ type: string; data?: unknown }>> => []),
 }));
 
 vi.mock("next/server", async (importOriginal) => {
@@ -21,6 +22,7 @@ vi.mock("@/lib/auth/session", () => ({ getCurrentUser: mocks.currentUser }));
 vi.mock("@/lib/auth/store", () => ({ getAuthSettings: mocks.getAuthSettings }));
 vi.mock("@/lib/server/agent-run-executor", () => ({ abortAgentRun: vi.fn() }));
 vi.mock("@/lib/server/agent-run-store", () => ({ getAgentRun: mocks.getAgentRun, setAgentRunStatus: mocks.setAgentRunStatus, updateAgentRunById: mocks.updateAgentRunById }));
+vi.mock("@/lib/server/creative-runtime-store", () => ({ listCreativeRunEvents: mocks.listCreativeRunEvents }));
 vi.mock("@/lib/server/generation-task-recovery-service", () => ({ runGenerationTaskRecoveryBatch: mocks.runGenerationTaskRecoveryBatch }));
 vi.mock("@/lib/server/generation-task-scheduler", () => ({ scheduleGenerationTask: mocks.scheduleGenerationTask }));
 vi.mock("@/lib/server/generation-task-store", () => ({ withGenerationConcurrencyLimit: vi.fn(async (_userId, _type, _staleMs, limit, handler, excludeTaskId) => ((await mocks.countActive(excludeTaskId)) >= limit ? null : handler())) }));
@@ -451,3 +453,36 @@ function request() {
 function context() {
     return { params: Promise.resolve({ id: "run", action: "resume" }) };
 }
+
+describe("Agent Run image tool report", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.currentUser.mockResolvedValue({ id: "user", role: "user" });
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", tasks: [], assetIds: [] });
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ id: "run", userId: "user", surface: "canvas", status: "completed", tasks: [], assetIds: [], ...patch }));
+        mocks.listCreativeRunEvents.mockResolvedValue([{ type: "canvas.ops", data: { ops: [{ type: "run_image_tool", nodeId: "image-1", tool: "remove_background" }] } }]);
+    });
+
+    const report = (body: unknown) => POST(new Request("http://localhost/api/agent/runs/run/image-tool", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: "run", action: "image-tool" }) });
+
+    it("writes a failed browser-side image tool back onto a completed run", async () => {
+        const response = await report({ nodeId: "image-1", tool: "remove_background", status: "failed", error: "识别不到主体" });
+
+        expect(response.status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith(
+            "run",
+            { imageToolResults: [expect.objectContaining({ nodeId: "image-1", tool: "remove_background", status: "failed", error: "识别不到主体" })] },
+            { type: "run.image_tool.reported", data: { nodeId: "image-1", tool: "remove_background", status: "failed", error: "识别不到主体" } },
+            expect.arrayContaining(["completed", "failed"]),
+        );
+        const payload = (await response.json()) as { data: { run: { imageToolResults?: Array<{ status: string }> } } };
+        expect(payload.data.run.imageToolResults?.[0]?.status).toBe("failed");
+    });
+
+    it("rejects tools the run never planned and invalid payloads", async () => {
+        expect((await report({ nodeId: "image-2", tool: "remove_background", status: "completed" })).status).toBe(409);
+        expect((await report({ nodeId: "image-1", tool: "explode", status: "completed" })).status).toBe(400);
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+    });
+});
+

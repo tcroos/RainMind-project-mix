@@ -31,6 +31,7 @@ import { agentRunVideoQuoteDigest, quoteAgentVideoTasks } from "./agent-run-vide
 import { ModelUnavailableError } from "@/lib/model-availability";
 
 export { planToOps, taskResultOps } from "./agent-run-canvas-ops";
+import { planReviewCorrection } from "./agent-run-review-correction";
 export { acceptsMediaReference, mergeTaskReferences, requestedTextLimit, reviewCorrection, taskImageUrls, taskReferences, taskResultItems, textConstraintInstruction } from "./agent-run-execution-helpers";
 
 class AgentChildTaskTerminalError extends Error {}
@@ -391,6 +392,19 @@ export async function executeTasks(runId: string, origin: string, cookie: string
             if (run.tasks.every((task) => task.status === "completed")) {
                 if (!run.reviewed && shouldBlockOnReview(run)) {
                     const review = await reviewCompletedTasks(run, origin, cookie);
+                    // 执行阶段自纠偏：复盘要求重做的任务带上修正要求重新执行一次，之后再复盘；超过轮数上限就照常完成并展示建议。
+                    const correction = planReviewCorrection(run, review);
+                    if (correction) {
+                        const correcting = await updateAgentRunById(
+                            runId,
+                            { tasks: correction.tasks, review, reviewed: false, reviewStatus: "review_completed", correctionRound: correction.round },
+                            { type: "run.review.correcting", data: { review, taskIds: correction.taskIds, round: correction.round } },
+                            ["running"],
+                            executionId,
+                        );
+                        if (!correcting) return;
+                        continue;
+                    }
                     await updateAgentRunById(
                         runId,
                         { reviewed: true, review, reviewStatus: review.status === "unavailable" ? "review_unavailable" : "review_completed", timings: { ...(run.timings || { requestAcceptedAt: run.createdAt }), reviewCompletedAt: Date.now() } },

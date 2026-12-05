@@ -455,8 +455,13 @@ export function CanvasAssistantPanel({
                         },
                         onDecisions: (decisions) => attachRunNotes(sessionId, assistantId, runId, { decisions }),
                         onReview: (review) => attachRunNotes(sessionId, assistantId, runId, { review }),
+                        /* 断点续看：游标之前的事件只补齐画布上缺失的节点，不重复写对话、不覆盖已有节点 */
+                        onReplayOps: (ops) => {
+                            onApplyOps(ops);
+                        },
+                        hasNode: (id) => snapshotRef.current.nodes.some((node) => node.id === id),
                     },
-                    { signal: controller.signal },
+                    { signal: controller.signal, resumeFromCursor: true },
                 );
             } finally {
                 if (runWatchControllersRef.current.get(runId) === controller) runWatchControllersRef.current.delete(runId);

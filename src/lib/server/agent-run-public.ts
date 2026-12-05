@@ -34,6 +34,10 @@ export function publicAgentRun(run: AgentRun) {
         ...(run.decisions?.length ? { decisions: publicAgentRunDecisions(run.decisions) } : {}),
         tasks: (run.tasks || []).map(publicAgentRunTask),
         cancellation: run.cancellation ? { pendingCount: run.cancellation.pendingChildTaskIds.length } : undefined,
+        ...(run.imageToolResults?.length
+            ? { imageToolResults: run.imageToolResults.map(({ nodeId, tool, status, error, reportedAt }) => ({ nodeId, tool, status, ...(error ? { error: clip(toSafeGenerationErrorMessage(error, "图像工具执行失败"), 200) } : {}), reportedAt })) }
+            : {}),
+        ...(run.correctionRound ? { correctionRound: run.correctionRound } : {}),
         timings: run.timings,
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,
@@ -49,7 +53,19 @@ export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
     if (event.type.startsWith("run.planning.")) return { ...event, data: undefined };
     // 复盘只放行给用户看的结论：summary（≤200 字）+ 最多 3 条 issues[].message；correction、taskId、评分等内部字段不下发。
     if (event.type === "run.review.needs_revision") return { ...event, data: publicReviewSuggestion(recordValue(event.data).review) };
+    // 自纠偏：告诉用户「复盘发现问题、正在按建议重做 N 项」，同样只给结论，不下发修正提示词与任务内部字段。
+    if (event.type === "run.review.correcting") {
+        const data = recordValue(event.data);
+        const suggestion = publicReviewSuggestion(data.review);
+        const round = Number(data.round);
+        return { ...event, data: { ...(suggestion || { issues: [] }), taskCount: arrayValue(data.taskIds).length, ...(Number.isFinite(round) && round > 0 ? { round } : {}) } };
+    }
     if (event.type.startsWith("run.review.")) return { ...event, data: undefined };
+    if (event.type === "run.image_tool.reported") {
+        const data = recordValue(event.data);
+        const status = textValue(data.status);
+        return { ...event, data: { tool: textValue(data.tool), nodeId: textValue(data.nodeId), status, ...(status === "failed" && textValue(data.error) ? { error: clip(toSafeGenerationErrorMessage(textValue(data.error), "图像工具执行失败"), 200) } : {}) } };
+    }
     if (event.type === "run.cancel.pending") return { ...event, data: { pendingCount: arrayValue(recordValue(event.data).pendingTaskIds).length } };
     if (event.type === "canvas.ops") {
         const data = recordValue(event.data);
@@ -106,6 +122,8 @@ function publicPromptFromExecutionPrompt(prompt: string | undefined) {
         "\n\n基于画布已有节点进行局部修改：",
         "\n\n使用已引用创作资产：",
         "\n\n请保持与以下已完成产物一致，并将依赖媒体作为真实生成参考：",
+        // 执行阶段自纠偏追加的修正段落（REVIEW_CORRECTION_MARKER）。
+        "\n\n复盘修正要求：",
         // 历史记录兼容：直选模型模式在 2026-12-03 之前会拼该段内部上下文，新运行不再拼。
         "\n\n以下为内部执行上下文，只用于理解连续创作关系和指代；",
     ];

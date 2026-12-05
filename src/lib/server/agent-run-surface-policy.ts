@@ -1,4 +1,5 @@
 import type { AuthSettings } from "@/lib/auth/store";
+import type { PlannerPreviousReview } from "./agent-run-review-correction";
 import type { CreativeAsset, CreativeConversationContext, CreativeSurface } from "@/lib/creative-runtime-contract";
 import { creativeAssetReferenceAliases, orderCreativeAssetsByIds } from "@/lib/creative-asset-references";
 import { resolveSiteTitle } from "@/lib/site-brand";
@@ -99,6 +100,8 @@ export function buildAgentPlannerInput(
     availableSkills: AuthSettings["agentSkills"],
     availableModels: Array<{ id: string; name: string; capability: string }>,
     settings: AuthSettings,
+    /** 同会话上一轮复盘仍未解决的问题（执行阶段自纠偏的「下一轮回织」）；没有时不写入规划输入。 */
+    previousReview?: PlannerPreviousReview,
 ): { input: Record<string, unknown>; summary: AgentRunPlannerContextSummary } {
     const selectedNodeIds = run.surface === "canvas" ? selectedCanvasNodeIds(run.snapshot) : [];
     const prioritizedModels = prioritizeAgentPlannerModels(availableModels, run, settings);
@@ -119,6 +122,7 @@ export function buildAgentPlannerInput(
         ...(run.projectId ? { projectId: run.projectId } : {}),
         ...(canvasView ? { canvasSnapshot: canvasView } : run.surface === "drama" ? { projectSnapshot: compactProjectSnapshot(run.snapshot) } : {}),
         ...(selectedNodeIds.length ? { currentTurnSelection: { selectedNodeRefs: canvasView?.selectedNodeRefs || [], rule: "这些节点是本轮明确附件；编辑任务不得改用历史节点" } } : {}),
+        ...(previousReview ? { previousReview } : {}),
         referenceContext: { source: referenceSource },
         referencedAssets: orderedAssets.map((asset) => plannerAssetSummary(asset, referenceAliases.get(asset.id))),
         requestedSkillIds: run.selectedSkillIds || [],

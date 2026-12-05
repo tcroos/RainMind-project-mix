@@ -15,6 +15,13 @@ type RunHandlers = {
     onDecisions?: (decisions: CanvasAgentDecision[]) => void;
     /** 复盘建议（needs_revision）：summary + 最多 3 条问题说明，不含内部修正字段 */
     onReview?: (review: CanvasAgentReviewSuggestion) => void;
+    /**
+     * 断点续看时游标之前（已经处理过）的事件里的数据 ops：只用于补齐画布上缺失的节点 / 连线，
+     * 不写对话、不改选中与视口、不覆盖用户之后的编辑。没有该回调时游标之前的事件直接跳过。
+     */
+    onReplayOps?: (ops: CanvasAgentOp[]) => void;
+    /** 断点续看补齐时判断节点是否已在画布上（没有该回调时视为都不在，等同于按 id 幂等补齐） */
+    hasNode?: (id: string) => boolean;
 };
 
 export type CanvasAgentDecision = { label: string; value: string; reason?: string };
@@ -30,12 +37,20 @@ type WatchOptions = {
     imageTools?: "skip";
     /** 从事件游标 0 开始重放（不走服务端「从最近一次重试之后」的默认起点） */
     fromStart?: boolean;
+    /**
+     * 活跃 run 断点续看：本浏览器记录过该 run 已处理到的事件游标时，游标之前的事件不再重复应用
+     * （不重复写对话、不把已完成节点打回生成中、不复活用户删掉的节点），只经 onReplayOps 补齐缺失节点。
+     */
+    resumeFromCursor?: boolean;
 };
 
 export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, options: WatchOptions = {}) {
     if (options.signal?.aborted) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
-        const stream = new EventSource(`/api/agent/runs/${encodeURIComponent(runId)}/events${options.fromStart ? "?lastEventId=0" : ""}`);
+        const resumeCursor = !options.fromStart && options.resumeFromCursor ? readCanvasAgentRunCursor(runId) : 0;
+        const replayRepair: CanvasAgentReplayRepairState = { hasNode: handlers.hasNode || (() => false), repairedNodeIds: new Set() };
+        /* 有游标时从 0 连上来：游标之前的事件只做数据补齐，之后的照常处理 */
+        const stream = new EventSource(`/api/agent/runs/${encodeURIComponent(runId)}/events${options.fromStart || resumeCursor ? "?lastEventId=0" : ""}`);
         const filterOps = (ops: CanvasAgentOp[]) => filterCanvasAgentImageToolOps(runId, ops, options.imageTools);
         let appliedPlan = false;
         let connectionInterrupted = false;
@@ -51,18 +66,34 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         const finish = (error?: Error) => {
             if (settled) return;
             settled = true;
+            /* 只在 run 真正走到终态时清游标；调用方中止（切页 / 卸载）或连接异常都保留，下次续看接着用 */
+            if (options.resumeFromCursor && !abortedByCaller && !error) clearCanvasAgentRunCursor(runId);
             stream.close();
             options.signal?.removeEventListener("abort", abort);
             if (error) reject(error);
             else resolve();
         };
-        const abort = () => finish();
+        let abortedByCaller = false;
+        const abort = () => {
+            abortedByCaller = true;
+            finish();
+        };
         options.signal?.addEventListener("abort", abort, { once: true });
+        const read = <T>(event: Event) => JSON.parse((event as MessageEvent<string>).data) as T;
         const listen = (type: string, listener: (event: Event) => void) =>
             stream.addEventListener(type, (event) => {
-                if (!settled) listener(event);
+                if (settled) return;
+                /* run.snapshot 不带事件 id（lastEventId 沿用上一条），永远按实时处理 */
+                const eventId = type === "run.snapshot" ? 0 : canvasAgentEventId(event);
+                if (resumeCursor && eventId && eventId <= resumeCursor) {
+                    if (type === "canvas.ops") appliedPlan = true;
+                    const ops = canvasAgentReplayRepairOps(read<{ data?: { ops?: CanvasAgentOp[] } }>(event).data?.ops, replayRepair);
+                    if (ops.length) handlers.onReplayOps?.(ops);
+                    return;
+                }
+                listener(event);
+                if (eventId && options.resumeFromCursor && !settled) writeCanvasAgentRunCursor(runId, eventId);
             });
-        const read = <T>(event: Event) => JSON.parse((event as MessageEvent<string>).data) as T;
         const setPaused = (value: boolean) => {
             if (paused === value) return;
             paused = value;
@@ -75,6 +106,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         const reconcileRun = async () => {
             if (await stopIfClientSessionExpired()) {
                 reportStage({ key: "reconnecting", resumeKey: latestStageKey, text: "登录状态已失效，任务仍可能在后台运行；重新登录后可继续查看" });
+                abortedByCaller = true;
                 finish();
                 return;
             }
@@ -110,6 +142,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
                 if (settled) return;
                 if (error instanceof ClientSessionExpiredError) {
                     reportStage({ key: "reconnecting", resumeKey: latestStageKey, text: "登录状态已失效，任务仍可能在后台运行；重新登录后可继续查看" });
+                    abortedByCaller = true;
                     finish();
                     return;
                 }
@@ -191,6 +224,14 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             const review = normalizeReviewSuggestion(read<{ data?: unknown }>(event).data);
             if (review) handlers.onReview?.(review);
             reportStage({ key: "finalizing", text: "检查发现可以改进的地方，正在整理结果和建议" });
+        });
+        /* 执行阶段自纠偏：复盘发现问题，按建议重做部分任务后会再复盘一次 */
+        listen("run.review.correcting", (event) => {
+            const data = read<{ data?: { taskCount?: number } & Record<string, unknown> }>(event).data;
+            const review = normalizeReviewSuggestion(data);
+            if (review) handlers.onReview?.(review);
+            const count = nonNegativeCount(data?.taskCount);
+            reportStage({ key: "executing", text: count ? `检查发现 ${count} 项需要改进，正在按建议重新生成…` : "检查发现可以改进的地方，正在按建议重新生成…" });
         });
         listen("run.delete_confirmation_required", () => {
             void reconcileRun();
@@ -286,7 +327,68 @@ export function filterCanvasAgentImageToolOps(runId: string, ops: CanvasAgentOp[
     if (!ops.some((op) => op?.type === "run_image_tool")) return ops;
     if (mode === "skip" || imageToolsExecuted(runId)) return ops.filter((op) => op?.type !== "run_image_tool");
     markImageToolsExecuted(runId);
-    return ops;
+    /* 带上来源 run，画布执行完图像工具后把结果回写到这个 run */
+    return ops.map((op) => (op?.type === "run_image_tool" ? { ...op, runId } : op));
+}
+
+const RUN_CURSOR_STORAGE_PREFIX = "rainmind:canvas-agent-cursor:";
+const memoryRunCursors = new Map<string, number>();
+
+function canvasAgentEventId(event: Event) {
+    const value = Number((event as MessageEvent).lastEventId || 0);
+    return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+export function readCanvasAgentRunCursor(runId: string) {
+    let stored = 0;
+    try {
+        stored = Number(globalThis.localStorage?.getItem(`${RUN_CURSOR_STORAGE_PREFIX}${runId}`) || 0);
+    } catch {
+        stored = 0;
+    }
+    const value = Math.max(Number.isFinite(stored) ? stored : 0, memoryRunCursors.get(runId) || 0);
+    return value > 0 ? value : 0;
+}
+
+export function writeCanvasAgentRunCursor(runId: string, eventId: number) {
+    if (!(eventId > (memoryRunCursors.get(runId) || 0))) return;
+    memoryRunCursors.set(runId, eventId);
+    try {
+        globalThis.localStorage?.setItem(`${RUN_CURSOR_STORAGE_PREFIX}${runId}`, String(eventId));
+    } catch {
+        // 隐私模式 / 配额满：只保留本页内存游标
+    }
+}
+
+export function clearCanvasAgentRunCursor(runId: string) {
+    memoryRunCursors.delete(runId);
+    try {
+        globalThis.localStorage?.removeItem(`${RUN_CURSOR_STORAGE_PREFIX}${runId}`);
+    } catch {
+        // ignore
+    }
+}
+
+export type CanvasAgentReplayRepairState = { hasNode: (id: string) => boolean; repairedNodeIds: Set<string> };
+
+/**
+ * 游标之前的事件只拿来补齐缺失（例如关页前画布还没自动保存）：
+ * - add_node：只有节点不在画布上时才保留，并记下这些「补回来的」节点；
+ * - update_node：只作用于本次补回来的节点（让补回的占位能走到最终结果），已在画布上的节点一律不动，
+ *   避免把已完成节点打回 loading、覆盖用户之后的编辑；
+ * - connect_nodes 保留（画布侧按端点去重）；delete / 选中 / 视口 / 生成 / 图像工具全部丢弃。
+ */
+export function canvasAgentReplayRepairOps(ops: CanvasAgentOp[] | undefined, state: CanvasAgentReplayRepairState) {
+    return (Array.isArray(ops) ? ops : []).filter((op) => {
+        if (op?.type === "add_node") {
+            if (!op.id || state.repairedNodeIds.has(op.id)) return Boolean(op.id);
+            if (state.hasNode(op.id)) return false;
+            state.repairedNodeIds.add(op.id);
+            return true;
+        }
+        if (op?.type === "update_node") return state.repairedNodeIds.has(op.id);
+        return op?.type === "connect_nodes";
+    });
 }
 
 function normalizeDecisions(value: unknown): CanvasAgentDecision[] {

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
     updateAgentRunById: vi.fn(),
     updateAgentRunTaskById: vi.fn(),
     scheduleGenerationTask: vi.fn(async () => undefined),
+    listAgentRuns: vi.fn(async (): Promise<AgentRun[]> => []),
 }));
 
 vi.mock("@/lib/auth/store", () => ({
@@ -44,6 +45,7 @@ vi.mock("@/lib/server/agent-run-store", async (importOriginal) => {
     return {
         ...actual,
         getAgentRun: vi.fn(async () => mocks.run),
+        listAgentRuns: mocks.listAgentRuns,
         updateAgentRunById: mocks.updateAgentRunById,
         updateAgentRunTaskById: mocks.updateAgentRunTaskById,
     };
@@ -178,7 +180,7 @@ describe("executeAgentRun backend settings", () => {
         expect(mocks.run?.status).toBe("completed");
     });
 
-    it("keeps completed media identities when review suggests revisions", async () => {
+    it("redoes review-flagged image tasks once with the correction, then completes on the second review", async () => {
         mocks.run = { ...runWithTasks([imageTask("image-one"), imageTask("image-two")]), reviewed: false };
         mocks.getAuthSettings.mockResolvedValue(settings("image-model", "image-channel"));
         mocks.reviewCreativeOutputs.mockResolvedValue({
@@ -191,13 +193,19 @@ describe("executeAgentRun backend settings", () => {
 
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
 
-        expect(mocks.fetchInternalApi.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
-        expect(mocks.run).toMatchObject({ status: "completed", reviewed: true, reviewStatus: "review_completed", review: { status: "needs_revision", retryTaskIds: ["image-one"] } });
+        // 两张首轮 + 被复盘点名的一张重做；第二次复盘仍不通过时不再重做（轮数上限 1）。
+        const posts = mocks.fetchInternalApi.mock.calls.filter(([, init]) => init?.method === "POST");
+        expect(posts).toHaveLength(3);
+        expect(String((posts[2]?.[1] as RequestInit | undefined)?.body)).toContain("复盘修正要求：composition：主体居中");
+        expect(mocks.reviewCreativeOutputs).toHaveBeenCalledTimes(2);
+        expect(mocks.run).toMatchObject({ status: "completed", reviewed: true, reviewStatus: "review_completed", correctionRound: 1, review: { status: "needs_revision", retryTaskIds: ["image-one"] } });
         expect(mocks.run?.tasks).toEqual([
             expect.objectContaining({ id: "image-one", status: "completed", taskId: expect.any(String), assetIds: expect.any(Array), result: expect.any(Object) }),
             expect.objectContaining({ id: "image-two", status: "completed", taskId: expect.any(String), assetIds: expect.any(Array), result: expect.any(Object) }),
         ]);
-        expect(mocks.events.some((event) => event.type === "run.review.needs_revision")).toBe(true);
+        const types = mocks.events.map((event) => event.type);
+        expect(types.filter((type) => type === "run.review.correcting")).toHaveLength(1);
+        expect(types.indexOf("run.review.correcting")).toBeLessThan(types.lastIndexOf("run.review.needs_revision"));
     });
 
     it("runs an explicitly selected generation model without a default text model", async () => {

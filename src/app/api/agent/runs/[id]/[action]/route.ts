@@ -12,6 +12,8 @@ import { publicAgentRun } from "@/lib/server/agent-run-public";
 import { agentRunVideoQuoteDigest, agentRunVideoQuotePriceDigest, agentVideoQuotesExpired, quoteAgentVideoTasks } from "@/lib/server/agent-run-video-quotes";
 import { agentTaskExecutionAttempt, agentTaskUnsubmittedVideoQuoteCopyIndexes } from "@/lib/server/agent-run-execution-helpers";
 import { maintenanceWorkerContext, maintenanceWorkerContextHeaders, requestRuntimeCredential } from "@/lib/server/maintenance-auth";
+import { agentRunPlannedImageTool, mergeAgentImageToolResult, normalizeAgentImageToolReport } from "@/lib/server/agent-run-image-tool-report";
+import { listCreativeRunEvents } from "@/lib/server/creative-runtime-store";
 
 export const maxDuration = 2400;
 
@@ -29,9 +31,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const quoteDigest = typeof body?.quoteDigest === "string" ? body.quoteDigest.trim() : "";
     const deleteDigest = typeof body?.deleteDigest === "string" ? body.deleteDigest.trim() : "";
     const status = actions[action];
-    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
+    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
     const run = await getAgentRun(id);
     if (!run || (run.userId !== user.id && user.role !== "admin")) return NextResponse.json({ code: 404, data: null, msg: "Agent 任务不存在" }, { status: 404 });
+    if (action === "image-tool") return reportAgentImageTool(run, body);
     const needsOwnerCredential = action === "confirm" || action === "resume" || action === "retry" || action === "cancel";
     const ownerCredential = needsOwnerCredential ? resolveAgentRunCredential(request, run, user) : "";
     if (ownerCredential === null) return NextResponse.json({ code: 503, data: null, msg: "管理员代操作需要配置独立 Worker 令牌" }, { status: 503 });
@@ -325,4 +328,20 @@ function mergeAgentVideoQuotes(originalTasks: AgentRun["tasks"], refreshedTasks:
         const preserved = task.videoQuotes.filter((item) => !refreshedIndexes.has(item.copyIndex));
         return { ...refreshed, videoQuotes: [...preserved, ...refreshed.videoQuotes].sort((left, right) => left.copyIndex - right.copyIndex) };
     });
+}
+
+/** 浏览器回报画布图像工具（run_image_tool）的执行结果：写进 run.imageToolResults 并发 run.image_tool.reported 事件。 */
+async function reportAgentImageTool(run: AgentRun, body: unknown) {
+    const report = normalizeAgentImageToolReport(body);
+    if (typeof report === "string") return NextResponse.json({ code: 400, data: null, msg: report }, { status: 400 });
+    if (run.status === "cancelled") return NextResponse.json({ code: 409, data: null, msg: "任务已取消" }, { status: 409 });
+    if (!agentRunPlannedImageTool(run, await listCreativeRunEvents(run.id), report)) return NextResponse.json({ code: 409, data: null, msg: "该任务没有对这个节点安排此图像工具" }, { status: 409 });
+    const updated = await updateAgentRunById(
+        run.id,
+        { imageToolResults: mergeAgentImageToolResult(run.imageToolResults, report) },
+        { type: "run.image_tool.reported", data: report },
+        ["planning", "running", "awaiting_confirmation", "paused", "completed", "failed"],
+    );
+    if (!updated) return NextResponse.json({ code: 409, data: null, msg: "Agent 状态已变化，请刷新后重试" }, { status: 409 });
+    return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "OK" });
 }
