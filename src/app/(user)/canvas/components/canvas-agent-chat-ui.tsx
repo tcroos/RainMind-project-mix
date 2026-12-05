@@ -30,6 +30,7 @@ import {
 import { CanvasAgentMentionPicker, CanvasAgentMentionPreview } from "./canvas-agent-mention-picker";
 import { canvasAgentProgressSteps, type CanvasAgentRunStage } from "./canvas-agent-progress";
 import type { CanvasAssistantDecision, CanvasAssistantReviewSuggestion } from "../types";
+import { canvasAgentPlanItemLabel, canvasAgentThinkingSeconds, type CanvasAgentProcess } from "./canvas-agent-process";
 
 export type CanvasAgentChatAttachment = {
     id: string;
@@ -50,6 +51,7 @@ export type CanvasAgentChatMessage = {
     attachments?: CanvasAgentChatAttachment[];
     decisions?: CanvasAssistantDecision[];
     review?: CanvasAssistantReviewSuggestion;
+    process?: CanvasAgentProcess;
 };
 
 export type CanvasAgentResultMedia = { url: string; type: "image" | "video"; title?: string };
@@ -124,8 +126,9 @@ export function AgentChatMessage({
     return (
         <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
             <div className="min-w-0 max-w-[92%] text-left text-[14.5px] leading-6" style={{ color }}>
+                {item.process ? <AgentProcessPanel process={item.process} theme={theme} /> : null}
                 <div className="flex min-w-0 items-start gap-1">
-                    <AgentMarkdown className="min-w-0 flex-1 text-left">{modelUnavailable ? userFacingModelMessage(item.text) : item.text}</AgentMarkdown>
+                    {item.text.trim() || !item.process ? <AgentMarkdown className="min-w-0 flex-1 text-left">{modelUnavailable ? userFacingModelMessage(item.text) : item.text}</AgentMarkdown> : <div className="flex-1" />}
                     {resultNodeIds.length ? (
                         <div className="flex shrink-0 items-center gap-0.5">
                             {resultNodeIds.map((nodeId, index, nodeIds) => {
@@ -193,6 +196,70 @@ export function AgentChatMessage({
                     style={{ color: theme.node.muted }}
                 />
             </div>
+        </div>
+    );
+}
+
+/**
+ * Agent 消息的过程区：思考（流式中展开、结束后自动折叠并显示用时）、读取画布等步骤（一行一条）、计划条目逐条出现。
+ * 只展示服务端事件里真实存在的内容：模型没有返回思考时不显示思考区。颜色全部取画布主题（深浅色一致）。
+ */
+export function AgentProcessPanel({ process, theme }: { process: CanvasAgentProcess; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+    const [open, setOpen] = useState(process.active);
+    const wasActive = useRef(process.active);
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        if (wasActive.current !== process.active) setOpen(process.active);
+        wasActive.current = process.active;
+    }, [process.active]);
+    const thinking = Boolean(process.thinking);
+    useEffect(() => {
+        if (!process.active || !thinking) return;
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [process.active, thinking]);
+    const seconds = canvasAgentThinkingSeconds(process, now);
+    const muted = theme.node.muted;
+    /* 正式计划里的决策另有「方案要点」折叠展示，这里只列产物与画布操作 */
+    const planItems = process.planFinal ? process.planItems.filter((item) => item.kind !== "decision") : process.planItems;
+    return (
+        <div data-agent-process className="mb-2 flex flex-col gap-1.5 text-[12.5px] leading-5">
+            {process.thinking ? (
+                <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} data-agent-thinking data-active={process.active ? "true" : "false"}>
+                    <summary className="flex cursor-pointer select-none items-center gap-1.5" style={{ color: muted }}>
+                        {process.active ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden="true" /> : null}
+                        <span>{process.active ? `思考中${seconds ? ` · ${seconds} 秒` : ""}` : `已思考${seconds ? ` ${seconds} 秒` : ""}`}</span>
+                    </summary>
+                    <div className="thin-scrollbar mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-2.5" style={{ color: muted, borderColor: theme.node.stroke }}>
+                        {process.thinking}
+                    </div>
+                </details>
+            ) : null}
+            {process.steps.length ? (
+                <div className="flex flex-col gap-1" data-agent-process-steps>
+                    {process.steps.map((step) => (
+                        <div key={step.key} className="flex min-w-0 items-center gap-1.5" data-agent-process-step={step.status} style={{ color: step.status === "failed" ? "#dc2626" : muted }}>
+                            {step.status === "running" ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden="true" /> : step.status === "done" ? <Check className="size-3.5 shrink-0" aria-hidden="true" /> : <XCircle className="size-3.5 shrink-0" aria-hidden="true" />}
+                            <span className="min-w-0 truncate">
+                                {step.summary}
+                                {step.result ? <span className="opacity-70"> · {step.result}</span> : null}
+                            </span>
+                        </div>
+                    ))}
+                </div>
+            ) : null}
+            {planItems.length ? (
+                <div data-agent-plan-items={process.planFinal ? "final" : "draft"}>
+                    <div style={{ color: muted }}>{process.planFinal ? "计划" : process.active ? "正在生成计划…" : "计划草稿"}</div>
+                    <ol className="mt-0.5 list-decimal space-y-0.5 pl-5" style={{ color: theme.node.text }}>
+                        {planItems.map((item) => (
+                            <li key={`${item.kind}-${item.index}`} data-agent-plan-item={item.kind} className="break-words">
+                                {canvasAgentPlanItemLabel(item)}
+                            </li>
+                        ))}
+                    </ol>
+                </div>
+            ) : null}
         </div>
     );
 }

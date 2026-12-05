@@ -2,6 +2,7 @@ import type { CanvasNodeData } from "../types";
 import type { CanvasAgentOp } from "../utils/canvas-agent-ops";
 import type { CanvasAgentRunStage, CanvasAgentStableStageKey } from "./canvas-agent-progress";
 import { getCreativeAgentRun, type CreativeAgentRun } from "@/services/api/creative";
+import { CANVAS_AGENT_PROCESS_EVENT_TYPES, emptyCanvasAgentProcess, hasCanvasAgentProcessContent, reduceCanvasAgentProcess, type CanvasAgentProcess } from "./canvas-agent-process";
 import { ClientSessionExpiredError, stopIfClientSessionExpired } from "@/services/api/session-expiration";
 
 type RunHandlers = {
@@ -15,6 +16,11 @@ type RunHandlers = {
     onDecisions?: (decisions: CanvasAgentDecision[]) => void;
     /** 复盘建议（needs_revision）：summary + 最多 3 条问题说明，不含内部修正字段 */
     onReview?: (review: CanvasAgentReviewSuggestion) => void;
+    /**
+     * 过程区（流式思考 / 读取步骤 / 计划草稿）的完整当前状态，每次变化整体给出，调用方整体替换即可（重放不会重复）。
+     * 只在确有过程内容时调用；不传则不处理这些事件（如关页期间已结束 run 的结果重放）。
+     */
+    onProcess?: (process: CanvasAgentProcess) => void;
 };
 
 export type CanvasAgentDecision = { label: string; value: string; reason?: string };
@@ -63,6 +69,25 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
                 if (!settled) listener(event);
             });
         const read = <T>(event: Event) => JSON.parse((event as MessageEvent<string>).data) as T;
+        /* 过程区监听必须先于其它监听注册：run.completed 等终态监听会 finish()，之后注册的监听不再执行 */
+        let process = emptyCanvasAgentProcess();
+        if (handlers.onProcess) {
+            for (const type of CANVAS_AGENT_PROCESS_EVENT_TYPES) {
+                listen(type, (event) => {
+                    let payload: { data?: unknown; createdAt?: number };
+                    try {
+                        payload = read<{ data?: unknown; createdAt?: number }>(event);
+                    } catch {
+                        return;
+                    }
+                    const nextProcess = reduceCanvasAgentProcess(process, { id: (event as MessageEvent).lastEventId, type, data: payload.data, createdAt: payload.createdAt });
+                    if (nextProcess === process) return;
+                    const hadContent = hasCanvasAgentProcessContent(process);
+                    process = nextProcess;
+                    if (hadContent || hasCanvasAgentProcessContent(process)) handlers.onProcess?.(process);
+                });
+            }
+        }
         const setPaused = (value: boolean) => {
             if (paused === value) return;
             paused = value;

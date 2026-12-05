@@ -220,6 +220,22 @@ describe("Canvas Agent current-turn references", () => {
         expect(snapshot.nodes.map((node) => node.id)).not.toContain("task");
     });
 
+    it("attaches unselected nodes' text for the planner read tools, and falls back to bare outlines when the snapshot would be too large", () => {
+        const text = (id: string, content: string) => ({ id, type: CanvasNodeType.Text, title: id, position: { x: 0, y: 0 }, width: 300, height: 100, metadata: { content } });
+        const small = compactSnapshot({ projectId: "p", title: "画布", nodes: [text("a", "选区外文案"), text("b", "选中文案")], connections: [], selectedNodeIds: ["b"], viewport: { x: 0, y: 0, k: 1 } });
+        expect(small.nodes[0]).toMatchObject({ id: "a", metadata: { content: "选区外文案" } });
+        const huge = compactSnapshot({ projectId: "p", title: "画布", nodes: [text("a", "长".repeat(300_000)), text("b", "选中文案")], connections: [], selectedNodeIds: ["b"], viewport: { x: 0, y: 0, k: 1 } });
+        expect(huge.nodes[0]!.metadata).toEqual({ url: undefined });
+        expect(huge.nodes[1]!.metadata).toMatchObject({ content: "选中文案" });
+    });
+
+    it("shows a stored planning process as finished unless its run is still live on this page", () => {
+        const process = { thinking: "想", steps: [], planItems: [], active: true };
+        expect(assistantMessageToChatMessage({ id: "m", role: "assistant", text: "", process }).process).toMatchObject({ active: false, thinking: "想" });
+        expect(assistantMessageToChatMessage({ id: "m", role: "assistant", text: "", process }, { liveProcess: true }).process).toMatchObject({ active: true });
+        expect(assistantMessageToChatMessage({ id: "m", role: "assistant", text: "", process: { ...process, thinking: "" } }).process).toBeUndefined();
+    });
+
     it("keeps the current custom image dimensions in the backend Run snapshot", () => {
         expect(
             compactSnapshot({
