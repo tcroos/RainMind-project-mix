@@ -45,6 +45,7 @@ export function useAdminDashboardEffects({ state, data, settingsActions }: { sta
         debouncedPromptSearch,
         setDebouncedPromptSearch,
         promptPage,
+        promptCategory,
         generationLogPage,
         generationLogSearch,
         generationLogKind,
@@ -102,7 +103,7 @@ export function useAdminDashboardEffects({ state, data, settingsActions }: { sta
     useEffect(() => {
         if (activeSection !== "prompts") return;
         void loadPrompts(promptPage, debouncedPromptSearch);
-    }, [activeSection, promptPage, debouncedPromptSearch]);
+    }, [activeSection, promptPage, debouncedPromptSearch, promptCategory]);
 
     useEffect(() => {
         if (activeSection !== "users") return;
