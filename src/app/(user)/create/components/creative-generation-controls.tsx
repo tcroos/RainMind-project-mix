@@ -505,20 +505,28 @@ function BrandIcon({ path }: { path: string }) {
 }
 
 
-/* 模型状态三栏：状态(24根柱子) / 成功率 / 延迟 —— 数据全部来自 new-api，颜色规则：>=95绿 / 85~95黄 / <85红 */
+/* 模型状态胶囊：状态文字 / 成功率+12根柱子 / 耗时 —— 数据来自 new-api，规则：>=95正常绿 / 85~95拥挤黄 / <85异常红 */
 function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
     if (!health || !health.hourlyRates?.length) return null;
-    const barColor = (rate: number) => (rate >= 95 ? "bg-emerald-500" : rate >= 85 ? "bg-amber-500" : "bg-red-500");
-    const rateText = `${health.successRate.toFixed(2)}%`;
+    const rate = health.successRate;
+    const label = rate >= 95 ? "正常" : rate >= 85 ? "拥挤" : "异常";
+    const textColor = rate >= 95 ? "text-emerald-500" : rate >= 85 ? "text-amber-500" : "text-red-500";
+    const barFor = (r: number) => (r >= 95 ? "bg-emerald-500" : r >= 85 ? "bg-amber-500" : "bg-red-500");
+    const rateText = `${rate.toFixed(2)}%`;
     const sec = health.avgLatencyMs > 0 ? `${(health.avgLatencyMs / 1000).toFixed(2)}s` : "—";
-    const rateColor = health.successRate >= 95 ? "text-emerald-500" : health.successRate >= 85 ? "text-amber-500" : "text-red-500";
     return (
-        <span className="ml-1.5 inline-flex shrink-0 items-center gap-2" title={`成功率 ${rateText} · 平均耗时 ${sec}`}>
+        <span
+            className="ml-1.5 inline-flex shrink-0 items-center gap-2 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5"
+            title={`${label} · 成功率 ${rateText} · 平均耗时 ${sec}`}
+        >
             <span className="inline-flex flex-col gap-0.5">
-                <span className={`text-[11px] font-medium leading-none tabular-nums ${rateColor}`}>{rateText}</span>
-                <span className="flex h-3 w-12 items-center gap-px" role="img" aria-label="成功率">
-                    {health.hourlyRates.map((rate, i) => (
-                        <span key={i} className={`h-full w-[3px] shrink-0 rounded-xs ${barColor(rate)}`} aria-hidden="true" />
+                <span className={`inline-flex items-baseline gap-1 text-[11px] font-medium leading-none ${textColor}`}>
+                    <span>{label}</span>
+                    <span className="tabular-nums">{rateText}</span>
+                </span>
+                <span className="flex h-3 w-12 items-end gap-px" role="img" aria-label="成功率">
+                    {health.hourlyRates.map((r, i) => (
+                        <span key={i} className={`h-3 w-[3px] shrink-0 rounded-[1px] ${barFor(r)}`} aria-hidden="true" />
                     ))}
                 </span>
             </span>
