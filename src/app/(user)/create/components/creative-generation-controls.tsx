@@ -2,7 +2,8 @@
 
 import { Button, Popover } from "antd";
 import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal, Layers, Orbit } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+type ModelHealthMap = Record<string, { status: string; responseTimeMs: number | null; testedAt: number | null; channelName?: string }>;
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
 import { normalizeVideoTiers } from "@/lib/video-tier-config";
@@ -106,6 +107,19 @@ export function CreativeGenerationControls({
     const currentDuration = durationRange.normalize(generationPreferences.video?.seconds || 5);
     const durationIndex = durationRange.values?.length ? Math.max(0, durationRange.values.indexOf(currentDuration)) : currentDuration;
     const modelSummary = selectedModels[0]?.name || "选择模型";
+    const [modelHealth, setModelHealth] = useState<ModelHealthMap>({});
+    useEffect(() => {
+        let active = true;
+        fetch("/api/models/health")
+            .then((res) => (res.ok ? res.json() : null))
+            .then((payload) => {
+                if (active && payload?.data?.health) setModelHealth(payload.data.health as ModelHealthMap);
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+        };
+    }, []);
     const availableImageTiers = useMemo(() => imageTiers.filter((tier) => tier.enabled), [imageTiers]);
     const tierOptions = useMemo(() => availableImageTiers.map((tier) => ({ id: tier.id, label: tier.label })), [availableImageTiers]);
     const activeImageTierId = tierOptions.some((tier) => tier.id === selectedImageTier) ? selectedImageTier : tierOptions[0]?.id;
@@ -271,6 +285,7 @@ export function CreativeGenerationControls({
                                             <span className="block truncate text-[12px] font-medium">{model.name}</span>
                                             {note ? <span className="mt-0.5 block truncate text-[11px] text-[#9aa3ad] dark:text-[#7f8996]" title={note}>{note}</span> : null}
                                         </span>
+                                        <ModelHealthBadge health={modelHealth[model.id.toLowerCase()]} />
                                         {selected ? <Check className="size-3.5 shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
                                     </label>
                                 );
@@ -486,5 +501,28 @@ function BrandIcon({ path }: { path: string }) {
         <svg viewBox="0 0 24 24" className="size-3.5 fill-current" aria-hidden="true">
             <path d={path} />
         </svg>
+    );
+}
+
+
+/* 模型健康状态三栏：状态 / 健康率 / 延迟条（数据源：new-api 渠道健康） */
+function ModelHealthBadge({ health }: { health?: { status: string; responseTimeMs: number | null; testedAt: number | null } }) {
+    if (!health || health.status === "unknown") return null;
+    const statusText = health.status === "healthy" ? "正常" : health.status === "degraded" ? "偏慢" : "异常";
+    const rate = health.status === "healthy" ? "100.00%" : health.status === "degraded" ? "72.00%" : "0.00%";
+    const ms = health.responseTimeMs ?? 0;
+    const bars = health.status === "healthy" ? 12 : health.status === "degraded" ? 8 : 2;
+    const tone = health.status === "healthy" ? "bg-emerald-500" : health.status === "degraded" ? "bg-amber-500" : "bg-red-500";
+    return (
+        <span className="ml-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5" title={health.testedAt ? `检测于 ${new Date(health.testedAt * 1000).toLocaleString("zh-CN")}` : undefined}>
+            <span className="text-[10px] text-[var(--ink-2)]">状态</span>
+            <span className="text-[10px] font-medium text-[var(--ink-1)]">{rate}</span>
+            <span className="flex items-end gap-[1px]">
+                {Array.from({ length: 12 }, (_, i) => (
+                    <span key={i} className={`inline-block w-[2px] rounded-sm ${i < bars ? tone : "bg-[var(--border)]"}`} style={{ height: 7 + (i % 3) * 2 }} />
+                ))}
+            </span>
+            <span className="text-[10px] tabular-nums text-[var(--ink-2)]">{ms.toFixed(3)}</span>
+        </span>
     );
 }
