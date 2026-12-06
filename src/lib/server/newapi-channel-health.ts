@@ -27,7 +27,7 @@ type PerfModel = {
     recent_success_series?: Array<{ ts: number; success_rate: number }>;
 };
 
-const CACHE_TTL_MS = 5 * 60 * 1000; // 对齐 new-api 的 flush 间隔
+const CACHE_TTL_MS = 60 * 1000; // 1分钟，新模型数据更快出现
 const HOURS = 24;
 
 let cache: { at: number; data: ModelHealthMap } | null = null;
