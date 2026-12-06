@@ -107,7 +107,12 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             // 直选模型 = 用户绕过规划、指定模型直接生成：生成模型只收到用户原话（+ 明确引用素材），
             // 不再把会话摘要 / 画布快照 / 短剧快照的内部 JSON 拼进提示词（会污染画面、挤占视频模型提示词长度、与原话 keep 语义冲突）。
             const tasks = normalizeTasks(plan, skills, settings, claimed.snapshot, claimed.prompt, claimed.surface, explicitAssets, claimed.requestedImageSize, directGenerationPreferences(claimed.generationPreferences));
-            const quotePlan = await quoteAgentVideoTasks({ run: claimed, tasks, origin, cookie, settings, deferDependencyTasks: true });
+            // 创作页直接生图/生视频（用户已明确选模式并点生成）不走报价确认：
+            // 报价确认只用于 agent 自主规划，避免 agent 自动操作超支；用户主动点生成的直接执行。
+            const directMode = Boolean(claimed.generationPreferences?.mode);
+            const quotePlan = directMode
+                ? { tasks, videoQuoteDigest: undefined }
+                : await quoteAgentVideoTasks({ run: claimed, tasks, origin, cookie, settings, deferDependencyTasks: true });
             if (!(await canContinue(run.id, executionId))) {
                 await refundAcceptedPlan();
                 return;
