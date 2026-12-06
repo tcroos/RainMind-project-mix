@@ -2,7 +2,7 @@
 
 import { Button, Popover } from "antd";
 import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal, Layers, Orbit } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
 import { normalizeVideoTiers } from "@/lib/video-tier-config";
@@ -20,6 +20,37 @@ import { CreativeGenerationPreferences as GenerationPreferencesControl, generati
 import { creativeSelectedModelProfile, type CreativeModelCapabilityOption } from "@/lib/creative-model-capabilities";
 
 export const OPEN_MODEL_PICKER_EVENT = "creative:open-model-picker";
+
+/* Lobe Icons 静态图标 CDN（国内用 npmmirror 镜像）；模型标识 -> 图标名 */
+const LOBE_ICON_CDN = "https://registry.npmmirror.com/@lobehub/icons-static-svg/1.107.0/files/icons";
+const MODEL_ICON_RULES: ReadonlyArray<[RegExp, string]> = [
+    [/gpt-image|\bgpt\b|openai|sora|dall-e/i, "openai"],
+    [/nano-banana|gemini|imagen|veo|google/i, "gemini"],
+    [/claude|anthropic/i, "claude"],
+    [/deepseek/i, "deepseek"],
+    [/seedance|doubao|bytedance/i, "doubao"],
+    [/wan|qwen|tongyi|wanx/i, "qwen"],
+    [/minimax|hailuo|海螺/i, "minimax"],
+    [/kling|kuaishou|可灵/i, "bytedance"],
+    [/midjourney/i, "midjourney"],
+    [/flux/i, "flux"],
+    [/stable|diffusion|sdxl/i, "stability"],
+    [/ideogram/i, "ideogram"],
+    [/runway/i, "runway"],
+    [/luma/i, "luma"],
+    [/pika/i, "pika"],
+    [/nvidia/i, "nvidia"],
+    [/huggingface/i, "huggingface"],
+    [/replicate/i, "replicate"],
+    [/meta|llama/i, "meta"],
+    [/mistral/i, "mistral"],
+    [/grok|xai/i, "xai"],
+];
+function lobeIconFor(model: { id: string; name: string; capability?: string }): string {
+    const identity = `${model.id} ${model.name}`;
+    const hit = MODEL_ICON_RULES.find(([pattern]) => pattern.test(identity));
+    return hit ? hit[1] : "";
+}
 
 /* 参考方式图标：按模式给语义化图标（智能参考=组合，首帧=画框，首尾帧=双画框） */
 function referenceModeIcon(value: string) {
@@ -109,18 +140,52 @@ export function CreativeGenerationControls({
     const availableImageTiers = useMemo(() => imageTiers.filter((tier) => tier.enabled), [imageTiers]);
     const tierOptions = useMemo(() => availableImageTiers.map((tier) => ({ id: tier.id, label: tier.label })), [availableImageTiers]);
     const activeImageTierId = tierOptions.some((tier) => tier.id === selectedImageTier) ? selectedImageTier : tierOptions[0]?.id;
-    const videoTierOptions = useMemo(() => videoTiers.map((tier) => ({ id: tier.id, label: tier.label })), [videoTiers]);
-    const activeVideoTierId = videoTierOptions.some((tier) => tier.id === selectedVideoTier) ? selectedVideoTier : videoTierOptions[0]?.id;
     const imageTierLabels = useMemo<Record<string, string>>(() => Object.fromEntries(availableImageTiers.map((tier) => [tier.id, tier.label])), [availableImageTiers]);
+    /* 视频模型分组：优先用后台逻辑模型的 group / tier，其次按模型家族推断，
+     * 保证 tier 为空的模型（如 seedance-2.5、wan3.0）也能落到某个分组，不被过滤掉。 */
+    const videoGroupOf = useCallback(
+        (model: CreativeModelOption): string => {
+            const logical = config.logicalModels.find((item) => item.id.toLowerCase() === model.id.toLowerCase());
+            if (logical?.group?.trim()) return logical.group.trim();
+            if (model.tier) return model.tier;
+            const family = videoModelFamily(model.id || model.name);
+            if (!family) return "other";
+            if (/seedance/i.test(family.id)) return "stable";
+            if (/minimax/i.test(family.id)) return "official";
+            if (/wan|kling|hailuo/i.test(family.id)) return "stable";
+            return "other";
+        },
+        [config],
+    );
+    const videoGroupSummaries = useMemo(() => {
+        const base = models.filter((model) => model.capability === "video");
+        const groups = new Map<string, number>();
+        for (const model of base) {
+            const key = videoGroupOf(model);
+            groups.set(key, (groups.get(key) || 0) + 1);
+        }
+        // 按 videoTiers 的 order 排，未配置的组排最后
+        const order = new Map(videoTiers.map((tier, index) => [tier.id, tier.order ?? index * 10]));
+        return Array.from(groups.entries())
+            .filter(([key]) => key !== "other" || groups.size === 1)
+            .sort((a, b) => (order.get(a[0]) ?? 9999) - (order.get(b[0]) ?? 9999))
+            .map(([key, count]) => {
+                const configured = videoTiers.find((tier) => tier.id === key);
+                return { id: key, label: configured?.label || (key === "other" ? "其他模型" : key), count };
+            });
+    }, [models, videoTiers, videoGroupOf]);
+    const videoTierOptions = videoGroupSummaries;
+    const activeVideoTierId = videoTierOptions.some((tier) => tier.id === selectedVideoTier) ? selectedVideoTier : videoTierOptions[0]?.id;
     const visibleModels = useMemo(() => {
         const base = models.filter((model) => model.capability === activeCapability);
         if (activeCapability === "image" && activeImageTierId) return base.filter((model) => model.tier === activeImageTierId);
-        if (activeCapability === "video" && activeVideoTierId) {
-            const tiered = base.filter((model) => model.tier === activeVideoTierId);
-            if (tiered.length) return tiered;
+        if (activeCapability === "video") {
+            const active = activeVideoTierId || videoGroupSummaries[0]?.id;
+            if (active) return base.filter((model) => videoGroupOf(model) === active);
+            return base;
         }
         return base;
-    }, [models, activeCapability, activeImageTierId, activeVideoTierId]);
+    }, [models, activeCapability, activeImageTierId, activeVideoTierId, videoGroupSummaries, videoGroupOf]);
 
     return (
         <>
@@ -416,46 +481,24 @@ export function CreativeGenerationControls({
 }
 
 function ModelPlatformIcon({ model }: { model: CreativeModelOption }) {
-    const identity = `${model.id} ${model.name}`.toLowerCase();
-    const family = model.capability === "image" ? imageModelFamily(model.id || model.name)?.id : videoModelFamily(model.id || model.name)?.id;
-    const key = `${identity} ${family || ""}`;
-    // OpenAI / GPT Image
-    if (/gpt-image|openai|\bgpt\b|sora/.test(key))
-        return <BrandIcon path="M22.28 12.26c0-1.13-.1-2.22-.32-3.26H12v6.17h5.8a4.96 4.96 0 0 1-2.15 3.25v2.7h3.48c2.04-1.87 3.15-4.64 3.15-7.86zM12 22.5c2.9 0 5.33-.96 7.11-2.6l-3.48-2.7c-.96.64-2.19 1.02-3.63 1.02-2.8 0-5.17-1.89-6.02-4.44H2.4v2.79A10.5 10.5 0 0 0 12 22.5zM5.98 13.78a6.3 6.3 0 0 1 0-4.02V6.97H2.4a10.5 10.5 0 0 0 0 9.46l3.58-2.65zM12 5.76c1.58 0 3 .54 4.12 1.62l3.09-3.09C17.32 2.72 14.9 1.5 12 1.5A10.5 10.5 0 0 0 2.4 6.97l3.58 2.79C6.83 7.21 9.2 5.76 12 5.76z" />;
-    // Google Gemini / Veo / Imagen / Nano Banana
-    if (/gemini|veo|imagen|nano-banana/.test(key))
-        return (
-            <BrandIcon path="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81" />
-        );
-    // 字节 Seedance / 豆包
-    if (/seedance|doubao|bytedance|minimax-h3|minimaxh3/.test(key))
-        return <BrandIcon path="M19.8772 1.4685L24 2.5326v18.9426l-4.1228 1.0563V1.4685zm-13.3481 9.428l4.115 1.0641v8.9786l-4.115 1.0642v-11.107zM0 2.572l4.115 1.0642v16.7354L0 21.428V2.572zm17.4553 5.6205v11.107l-4.1228-1.0642V9.2568l4.1228-1.0642z" />;
-    // 阿里 Wan / Qwen / 通义
-    if (/wan|qwen|tongyi|wanx/.test(key))
-        return (
-            <BrandIcon path="M3.996 4.517h5.291L8.01 6.324 4.153 7.506a1.668 1.668 0 0 0-1.165 1.601v5.786a1.668 1.668 0 0 0 1.165 1.6l3.857 1.183 1.277 1.807H3.996A3.996 3.996 0 0 1 0 15.487V8.513a3.996 3.996 0 0 1 3.996-3.996m16.008 0h-5.291l1.277 1.807 3.857 1.182c.715.227 1.17.889 1.165 1.601v5.786a1.668 1.668 0 0 1-1.165 1.6l-3.857 1.183-1.277 1.807h5.291A3.996 3.996 0 0 0 24 15.487V8.513a3.996 3.996 0 0 0-3.996-3.996m-4.007 8.345H8.002v-1.804h7.995Z" />
-        );
-    // 快手 Kling / 可灵
-    if (/kling|kuaishou/.test(key))
-        return (
-            <BrandIcon path="M18.315 12.264c2.33 0 4.218 1.88 4.218 4.2V19.8c0 2.32-1.888 4.2-4.218 4.2h-6.202a4.218 4.218 0 0 1-4.023-2.938l-3.676 1.833a2.04 2.04 0 0 1-2.731-.903 2.015 2.015 0 0 1-.216-.907v-5.94a2.03 2.03 0 0 1 2.035-2.024 2.044 2.044 0 0 1 .919.218l3.673 1.85a4.218 4.218 0 0 1 4.02-2.925zm-.062 2.162h-6.078c-1.153 0-2.09.921-2.108 2.065v3.247c0 1.148.925 2.081 2.073 2.1h6.113c1.153 0 2.09-.922 2.109-2.065v-3.247a2.104 2.104 0 0 0-2.074-2.1zM4.18 15.72a.554.554 0 0 0-.555.542v3.734a.556.556 0 0 0 .798.496l.01-.004 3.463-1.756V17.51l-3.467-1.73a.557.557 0 0 0-.249-.06zM9.28 0a5.667 5.667 0 0 1 4.98 2.965 4.921 4.921 0 0 1 3.36-1.317c2.714 0 4.913 2.177 4.913 4.863 0 2.686-2.2 4.863-4.912 4.863a4.921 4.921 0 0 1-3.996-2.034 5.651 5.651 0 0 1-4.345 2.034c-3.131 0-5.67-2.546-5.67-5.687C3.61 2.546 6.149 0 9.28 0Zm8.34 3.926c-1.441 0-2.61 1.157-2.61 2.585s1.169 2.585 2.61 2.585c1.443 0 2.612-1.157 2.612-2.585s-1.169-2.585-2.611-2.585zM9.28 2.287a3.395 3.395 0 0 0-3.39 3.4c0 1.877 1.518 3.4 3.39 3.4a3.395 3.395 0 0 0 3.39-3.4c0-1.878-1.518-3.4-3.39-3.4z" />
-        );
-    // Midjourney
-    if (/midjourney|mj|imagine/.test(key))
-        return <BrandIcon path="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm0 3a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z" />;
-    // Stable Diffusion / Flux / SD
-    if (/stable|diffusion|flux|sdxl/.test(key))
-        return <BrandIcon path="M12 1.5 2.5 6.9v10.2L12 22.5l9.5-5.4V6.9L12 1.5zm0 3.2 6 3.4-6 3.4-6-3.4 6-3.4zm-6.5 6.1 5.5 3.1v6.1l-5.5-3.1v-6.1zm13 0v6.1L13 16.9v-6.1l5.5-3.1z" />;
-    // Runway / Pika / Luma / Hailuo / 海螺
-    if (/runway|pika|luma|hailuo|海螺/.test(key))
-        return <BrandIcon path="M4 4h16v4H8v3h9v4H8v5H4V4z" />;
-    return <Orbit className="size-3.5" />;
-}
-
-function BrandIcon({ path }: { path: string }) {
+    const icon = lobeIconFor(model);
+    if (!icon) return <Orbit className="size-3.5" />;
+    // Lobe 静态 SVG 是单色 currentColor 版本不生效（外部 SVG 无法继承 currentColor），
+    // 用 CSS mask 方式让图标跟随文字色，自动适配深色模式。
     return (
-        <svg viewBox="0 0 24 24" className="size-3.5 fill-current" aria-hidden="true">
-            <path d={path} />
-        </svg>
+        <span
+            aria-hidden="true"
+            className="inline-block size-3.5 shrink-0 bg-current"
+            style={{
+                maskImage: `url(${LOBE_ICON_CDN}/${icon}.svg)`,
+                WebkitMaskImage: `url(${LOBE_ICON_CDN}/${icon}.svg)`,
+                maskRepeat: "no-repeat",
+                WebkitMaskRepeat: "no-repeat",
+                maskPosition: "center",
+                WebkitMaskPosition: "center",
+                maskSize: "contain",
+                WebkitMaskSize: "contain",
+            }}
+        />
     );
 }
