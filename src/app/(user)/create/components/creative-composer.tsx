@@ -652,8 +652,9 @@ export function CreativeComposer({
                             onOpenChange={setModePickerOpen}
                             styles={{ container: { padding: 12, borderRadius: 16 } }}
                             content={
-                                <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-160px)] w-[360px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
-                                    <div className="grid grid-cols-2 gap-1.5">
+                                <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-160px)] w-[300px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
+                                    <p className="mb-2 px-1 text-[11px] font-medium text-[#9aa3ad] dark:text-[#7f8996]">创作类型</p>
+                                    <div className="space-y-0.5">
                                         {visibleModeOptions.map((option) => {
                                             const selected = option.value === creationMode;
                                             return (
@@ -661,7 +662,7 @@ export function CreativeComposer({
                                                     key={option.value}
                                                     type="button"
                                                     className={cn(
-                                                        "flex h-10 items-center justify-center gap-2 rounded-[10px] text-[12px] font-medium transition",
+                                                        "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition",
                                                         selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                                     )}
                                                     onClick={() => {
@@ -669,8 +670,14 @@ export function CreativeComposer({
                                                         setModePickerOpen(false);
                                                     }}
                                                 >
-                                                    <CreativeModeIcon mode={option.value} />
-                                                    {option.label}
+                                                    <span className="grid size-7 shrink-0 place-items-center text-[var(--ink-2)]">
+                                                        <CreativeModeIcon mode={option.value} />
+                                                    </span>
+                                                    <span className="min-w-0 flex-1">
+                                                        <span className="block text-[12px] font-medium">{option.label}</span>
+                                                        <span className="mt-0.5 block truncate text-[11px] text-[#9aa3ad] dark:text-[#7f8996]">{option.description}</span>
+                                                    </span>
+                                                    {selected ? <Check className="size-3.5 shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
                                                 </button>
                                             );
                                         })}

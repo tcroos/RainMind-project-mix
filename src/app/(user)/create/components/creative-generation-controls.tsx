@@ -115,6 +115,7 @@ export function CreativeGenerationControls({
                 styles={{ container: { padding: 12, borderRadius: 16 } }}
                 content={
                     <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[360px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
+                        <p className="mb-2 px-1 text-[11px] font-medium text-[#9aa3ad] dark:text-[#7f8996]">选择模型</p>
                         {modelCapabilities.length > 1 ? (
                             <div className={cn("mb-2 grid gap-0.5 rounded-lg bg-[#f1f3f5] p-0.5 dark:bg-[#252a31]", modelCapabilities.length === 2 ? "grid-cols-2" : "grid-cols-3")}>
                                 {modelCapabilities.map((capability) => (
@@ -191,7 +192,12 @@ export function CreativeGenerationControls({
                                         <span className="grid size-6 shrink-0 place-items-center text-[var(--ink-2)]">
                                             <ModelPlatformIcon model={model} />
                                         </span>
-                                        <span className="min-w-0 flex-1 truncate text-[12px]">{model.name}</span>
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block truncate text-[12px] font-medium">{model.name}</span>
+                                            <span className="mt-0.5 block text-[11px] text-[#9aa3ad] dark:text-[#7f8996]">
+                                                {model.capability === "image" && model.tier && imageTierLabels[model.tier] ? imageTierLabels[model.tier] : mediaCapabilityLabel(model.capability)}模型
+                                            </span>
+                                        </span>
                                         {selected ? <Check className="size-3.5 shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
                                     </label>
                                 );
