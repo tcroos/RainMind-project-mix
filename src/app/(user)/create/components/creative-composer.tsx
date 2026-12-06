@@ -499,6 +499,8 @@ export function CreativeComposer({
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
         setDragOver(true);
+        // 收起态：图片刚拖到对话框上方就展开，不用等松手
+        if (compact) onExpand?.();
     };
     const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
         if (event.currentTarget.contains(event.relatedTarget as Node)) return;
@@ -510,7 +512,6 @@ export function CreativeComposer({
         if (!files.length) return;
         event.preventDefault();
         event.stopPropagation();
-        if (compact) onExpand?.();
         onPasteImages(files);
     };
 
@@ -649,10 +650,10 @@ export function CreativeComposer({
                             arrow={false}
                             open={modePickerOpen}
                             onOpenChange={setModePickerOpen}
+                            styles={{ container: { padding: 12, borderRadius: 16 } }}
                             content={
-                                <div className="hide-scrollbar max-h-[calc(100vh-160px)] w-[240px] overflow-y-auto p-1.5">
-                                    <p className="px-2.5 pb-2 pt-1.5 text-xs font-medium text-[#8b949f] dark:text-[#7f8996]">创作类型</p>
-                                    <div className="space-y-1">
+                                <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-160px)] w-[360px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
+                                    <div className="grid grid-cols-2 gap-1.5">
                                         {visibleModeOptions.map((option) => {
                                             const selected = option.value === creationMode;
                                             return (
@@ -660,19 +661,16 @@ export function CreativeComposer({
                                                     key={option.value}
                                                     type="button"
                                                     className={cn(
-                                                        "flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left text-sm font-medium transition",
-                                                        selected ? "bg-[#eef1f4] text-[#20242a] dark:bg-[#343b44] dark:text-white" : "text-[#4f5a67] hover:bg-[#f4f6f8] dark:text-[#bec6cf] dark:hover:bg-[#242930]",
+                                                        "flex h-10 items-center justify-center gap-2 rounded-[10px] text-[12px] font-medium transition",
+                                                        selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                                     )}
                                                     onClick={() => {
                                                         onChangeCreationMode(option.value);
                                                         setModePickerOpen(false);
                                                     }}
                                                 >
-                                                    <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg", selected ? "bg-white text-[#28738e] shadow-sm dark:bg-[#3d4752] dark:text-[#8ec7da]" : "bg-[#f0f3f6] text-[#7b8692] dark:bg-[#2e353d] dark:text-[#a0aab5]")}>
-                                                        <CreativeModeIcon mode={option.value} />
-                                                    </span>
-                                                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                                                    {selected ? <Check className="size-[18px] shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
+                                                    <CreativeModeIcon mode={option.value} />
+                                                    {option.label}
                                                 </button>
                                             );
                                         })}

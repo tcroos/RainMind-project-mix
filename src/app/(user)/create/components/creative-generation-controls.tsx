@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Popover } from "antd";
-import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal, Layers, Orbit, Search } from "lucide-react";
+import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal, Layers, Orbit } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
@@ -96,13 +96,11 @@ export function CreativeGenerationControls({
     const tierOptions = useMemo(() => availableImageTiers.map((tier) => ({ id: tier.id, label: tier.label })), [availableImageTiers]);
     const activeImageTierId = tierOptions.some((tier) => tier.id === selectedImageTier) ? selectedImageTier : tierOptions[0]?.id;
     const imageTierLabels = useMemo<Record<string, string>>(() => Object.fromEntries(availableImageTiers.map((tier) => [tier.id, tier.label])), [availableImageTiers]);
-    const [modelQuery, setModelQuery] = useState("");
     const visibleModels = useMemo(() => {
         const base = models.filter((model) => model.capability === activeCapability);
-        const tiered = activeCapability === "image" && activeImageTierId ? base.filter((model) => model.tier === activeImageTierId) : base;
-        const q = modelQuery.trim().toLowerCase();
-        return q ? tiered.filter((model) => model.name.toLowerCase().includes(q)) : tiered;
-    }, [models, activeCapability, activeImageTierId, modelQuery]);
+        if (activeCapability !== "image" || !activeImageTierId) return base;
+        return base.filter((model) => model.tier === activeImageTierId);
+    }, [models, activeCapability, activeImageTierId]);
 
     return (
         <>
@@ -114,54 +112,37 @@ export function CreativeGenerationControls({
                 arrow={false}
                 open={modelPickerOpen}
                 onOpenChange={setModelPickerOpen}
+                styles={{ container: { padding: 12, borderRadius: 16 } }}
                 content={
-                    <div className="hide-scrollbar max-h-[calc(100vh-96px)] w-[calc(100vw-32px)] max-w-[440px] overflow-y-auto p-2">
-                        <div className="pb-3">
-                            <div className="relative">
-                                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#8b949f] dark:text-[#7f8996]" />
-                                <input
-                                    type="text"
-                                    value={modelQuery}
-                                    onChange={(event) => setModelQuery(event.target.value)}
-                                    placeholder="搜索模型"
-                                    aria-label="搜索模型"
-                                    className="h-10 w-full rounded-xl border border-transparent bg-[#f0f3f6] pl-9 pr-3 text-sm text-[#20242a] outline-none transition placeholder:text-[#9aa3ad] focus:border-[var(--brand-500)] dark:bg-[#242930] dark:text-white"
-                                />
-                            </div>
-                        </div>
+                    <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[360px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
                         {modelCapabilities.length > 1 ? (
-                            <div className={cn("mb-3 flex gap-1.5 border-b border-[#e8ebef] pb-2 dark:border-white/10", "overflow-x-auto")}>
-                                {modelCapabilities.map((capability) => {
-                                    const count = models.filter((model) => model.capability === capability).length;
-                                    return (
-                                        <button
-                                            key={capability}
-                                            type="button"
-                                            className={cn(
-                                                "shrink-0 rounded-full px-3.5 py-1.5 text-[13px] font-medium transition",
-                                                activeCapability === capability ? "bg-[#20242a] text-white dark:bg-white dark:text-[#20242a]" : "text-[#7b8591] hover:bg-[#f0f3f6] dark:text-[#8f99a5] dark:hover:bg-white/5",
-                                            )}
-                                            onClick={() => setPreferredCapability(capability)}
-                                            aria-pressed={activeCapability === capability}
-                                        >
-                                            {mediaCapabilityLabel(capability)}
-                                        </button>
-                                    );
-                                })}
+                            <div className={cn("mb-2 grid gap-0.5 rounded-lg bg-[#f1f3f5] p-0.5 dark:bg-[#252a31]", modelCapabilities.length === 2 ? "grid-cols-2" : "grid-cols-3")}>
+                                {modelCapabilities.map((capability) => (
+                                    <button
+                                        key={capability}
+                                        type="button"
+                                        className={cn(
+                                            "h-7 rounded-[7px] text-[11px] font-medium transition",
+                                            activeCapability === capability ? "bg-white text-[#20242a] shadow-sm dark:bg-[#343b44] dark:text-white" : "text-[#7b8591] hover:bg-white/60 dark:text-[#8f99a5]",
+                                        )}
+                                        onClick={() => setPreferredCapability(capability)}
+                                        aria-pressed={activeCapability === capability}
+                                    >
+                                        {mediaCapabilityLabel(capability)}
+                                    </button>
+                                ))}
                             </div>
                         ) : null}
                         {activeCapability === "image" && tierOptions.length ? (
-                            <div className="mb-2 flex flex-wrap gap-1" role="radiogroup" aria-label="图片档位">
+                            <div className="mb-2 grid grid-cols-2 gap-1.5">
                                 {tierOptions.map((tier) => (
                                     <button
                                         key={tier.id}
                                         type="button"
                                         aria-pressed={tier.id === activeImageTierId}
                                         className={cn(
-                                            "rounded-lg px-2.5 py-1 text-xs font-medium transition",
-                                            tier.id === activeImageTierId
-                                                ? "bg-[#eef1f4] text-[#20242a] dark:bg-[#343b44] dark:text-white"
-                                                : "text-[#7b8591] hover:bg-[#f2f4f6] dark:text-[#8f99a5] dark:hover:bg-[#292f37]",
+                                            "h-9 rounded-[10px] text-[12px] font-medium transition",
+                                            tier.id === activeImageTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]",
                                         )}
                                         onClick={() => {
                                             setSelectedImageTier(tier.id);
@@ -177,8 +158,7 @@ export function CreativeGenerationControls({
                                 ))}
                             </div>
                         ) : null}
-                        <p className="mb-2 px-1 text-[11px] font-medium uppercase tracking-wide text-[#9aa3ad] dark:text-[#7f8996]">推荐模型</p>
-                        <div className="hide-scrollbar max-h-[340px] space-y-1 overflow-y-auto overscroll-contain" role="radiogroup" aria-label="选择生成模型">
+                        <div className="hide-scrollbar max-h-64 space-y-0.5 overflow-y-auto overscroll-contain" role="radiogroup" aria-label="选择生成模型">
                             {!visibleModels.length ? (
                                 <p className="px-2 py-5 text-center text-xs text-[#8b949f] dark:text-[#7f8996]">
                                     {activeCapability === "image" && activeImageTierId
@@ -186,42 +166,36 @@ export function CreativeGenerationControls({
                                         : `当前未配置可用的${mediaCapabilityLabel(activeCapability)}模型`}
                                 </p>
                             ) : null}
-                            {visibleModels
-                                .map((model) => {
-                                            const selected = selectedModels[0]?.id === model.id;
-                                    return (
-                                        <label
-                                            key={model.id}
-                                            className={cn(
-                                                "flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition focus-within:ring-2 focus-within:ring-[#738899]",
-                                                selected ? "bg-[#eef1f4] text-[#20242a] dark:bg-[#343b44] dark:text-white" : "text-[#4d5662] hover:bg-[#f4f6f8] dark:text-[#c2c9d1] dark:hover:bg-[#242930]",
-                                            )}
-                                            onClick={() => setModelPickerOpen(false)}
-                                        >
-                                            <input
-                                                type="radio"
-                                                name="creative-generation-model"
-                                                className="sr-only"
-                                                checked={selected}
-                                                onChange={() => {
-                                                    setPreferredCapability(model.capability);
-                                                    onSelectModel(model);
-                                                }}
-                                                aria-label={`${model.name}，${mediaCapabilityLabel(model.capability)}模型`}
-                                            />
-                                            <span className="grid size-9 shrink-0 place-items-center text-[#465365] dark:text-[#e6eaf0]">
-                                                <ModelPlatformIcon model={model} />
-                                            </span>
-                                            <span className="min-w-0 flex-1">
-                                                <span className="block truncate text-sm font-medium">{model.name}</span>
-                                                <span className="mt-0.5 block text-xs leading-4 text-[#8b949f] dark:text-[#7f8996]">
-                                                    {model.capability === "image" && model.tier && imageTierLabels[model.tier] ? imageTierLabels[model.tier] : mediaCapabilityLabel(model.capability)}模型
-                                                </span>
-                                            </span>
-                                            {selected ? <Check className="size-[18px] shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
-                                        </label>
-                                    );
-                                })}
+                            {visibleModels.map((model) => {
+                                const selected = selectedModels[0]?.id === model.id;
+                                return (
+                                    <label
+                                        key={model.id}
+                                        className={cn(
+                                            "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition",
+                                            selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                        )}
+                                        onClick={() => setModelPickerOpen(false)}
+                                    >
+                                        <input
+                                            type="radio"
+                                            name="creative-generation-model"
+                                            className="sr-only"
+                                            checked={selected}
+                                            onChange={() => {
+                                                setPreferredCapability(model.capability);
+                                                onSelectModel(model);
+                                            }}
+                                            aria-label={`${model.name}，${mediaCapabilityLabel(model.capability)}模型`}
+                                        />
+                                        <span className="grid size-6 shrink-0 place-items-center text-[var(--ink-2)]">
+                                            <ModelPlatformIcon model={model} />
+                                        </span>
+                                        <span className="min-w-0 flex-1 truncate text-[12px]">{model.name}</span>
+                                        {selected ? <Check className="size-3.5 shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
+                                    </label>
+                                );
+                            })}
                         </div>
                     </div>
                 }
