@@ -1,5 +1,6 @@
 "use client";
 
+import { reportCreativeAgentImageTool } from "@/services/api/creative";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -310,15 +311,46 @@ function VozebProCanvasPage() {
             if (toolOps.length)
                 queueMicrotask(() =>
                     toolOps.forEach((op) => {
+                        /* 图像工具结果回写到 run：失败不再只停留在浏览器的一条提示里（回写本身失败不影响画布） */
+                        const report = (status: "completed" | "failed" | "awaiting_user", error?: string) => {
+                            if (op.runId) void reportCreativeAgentImageTool(op.runId, { nodeId: op.nodeId, tool: op.tool, status, ...(error ? { error } : {}) }).catch(() => undefined);
+                        };
                         const node = nodesRef.current.find((item) => item.id === op.nodeId);
-                        if (!node) return message.warning("要处理的图片节点已不在画布上");
-                        const fail = (label: string) => (error: unknown) => message.error(error instanceof Error ? error.message : `${label}失败`);
-                        if (op.tool === "mask_edit") setMaskEditNodeId(node.id);
-                        else if (op.tool === "upscale") setUpscaleNodeId(node.id);
-                        else if (op.tool === "multi_angle") setAngleNodeId(node.id);
-                        else if (op.tool === "remove_background") void removeBackgroundImageNode(node).catch(fail("消除背景"));
-                        else if (op.tool === "split_layers") void splitImageLayers(node).catch(fail("智能分层"));
-                        else if (op.tool === "reverse_prompt") createImageReversePromptNodes(node);
+                        if (!node) {
+                            report("failed", "要处理的图片节点已不在画布上");
+                            return message.warning("要处理的图片节点已不在画布上");
+                        }
+                        if ((op.tool === "remove_background" || op.tool === "split_layers") && !node.metadata?.content) {
+                            report("failed", "图片节点还没有可处理的图片内容");
+                            return message.warning("图片节点还没有可处理的图片内容");
+                        }
+                        const fail = (label: string) => (error: unknown) => {
+                            const text = error instanceof Error ? error.message : `${label}失败`;
+                            report("failed", text);
+                            message.error(text);
+                        };
+                        if (op.tool === "mask_edit") {
+                            setMaskEditNodeId(node.id);
+                            report("awaiting_user");
+                        }
+                        else if (op.tool === "upscale") {
+                            setUpscaleNodeId(node.id);
+                            report("awaiting_user");
+                        }
+                        else if (op.tool === "multi_angle") {
+                            setAngleNodeId(node.id);
+                            report("awaiting_user");
+                        }
+                        else if (op.tool === "remove_background") void Promise.resolve(removeBackgroundImageNode(node)).then(() => report("completed"), fail("消除背景"));
+                        else if (op.tool === "split_layers") void Promise.resolve(splitImageLayers(node)).then(() => report("completed"), fail("智能分层"));
+                        else if (op.tool === "reverse_prompt") {
+                            try {
+                                createImageReversePromptNodes(node);
+                                report("completed");
+                            } catch (error) {
+                                fail("反推提示词")(error);
+                            }
+                        }
                     }),
                 );
             return result;

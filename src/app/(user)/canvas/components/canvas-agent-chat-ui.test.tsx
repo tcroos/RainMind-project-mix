@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { AgentChatComposer, AgentPlanNotes } from "./canvas-agent-chat-ui";
+import { AgentChatComposer, AgentChatMessage, AgentPlanNotes, AgentProcessPanel } from "./canvas-agent-chat-ui";
+import type { CanvasAgentProcess } from "./canvas-agent-process";
 
 const baseProps = {
     prompt: "换成紫毛",
@@ -113,5 +114,55 @@ describe("Canvas Agent plan notes", () => {
 
     it("renders nothing when there is nothing to show", () => {
         expect(renderToStaticMarkup(<AgentPlanNotes muted="#999" />)).toBe("");
+    });
+});
+
+describe("Agent 过程区", () => {
+    const finished: CanvasAgentProcess = {
+        thinking: "先读一下第三个文案的原文。",
+        startedAt: 1_000,
+        thinkingEndedAt: 4_200,
+        steps: [
+            { key: "0:c1", name: "read_nodes", summary: "读取画布 3 个节点", status: "done", result: "已读取 3 个节点" },
+            { key: "0:c2", name: "view_images", summary: "查看 1 张节点图片", status: "failed", result: "没有可查看的图片" },
+        ],
+        planItems: [
+            { kind: "decision", index: 0, title: "语气：口语化" },
+            { kind: "deliverable", index: 0, type: "image", title: "主视觉" },
+            { kind: "canvasAction", index: 0, type: "update_node", title: "新品八折啦" },
+        ],
+        planFinal: true,
+        active: false,
+    };
+
+    it("规划结束后思考折叠并显示用时，步骤一行一条，正式计划只列产物与画布操作", () => {
+        const markup = renderToStaticMarkup(<AgentProcessPanel process={finished} theme={canvasThemes.dark} />);
+        expect(markup).toContain("data-agent-thinking");
+        expect(markup).not.toMatch(/<details[^>]*open/);
+        expect(markup).toContain("已思考 3 秒");
+        expect(markup.match(/data-agent-process-step=/g)).toHaveLength(2);
+        expect(markup).toContain('data-agent-process-step="failed"');
+        expect(markup).toContain("读取画布 3 个节点");
+        expect(markup).toContain('data-agent-plan-items="final"');
+        expect(markup).toContain("图片 · 主视觉");
+        expect(markup).toContain("修改节点 · 新品八折啦");
+        expect(markup).not.toContain("语气：口语化");
+    });
+
+    it("规划进行中思考展开；模型没有返回思考时不显示思考区，草稿条目逐条显示", () => {
+        const live = renderToStaticMarkup(<AgentProcessPanel process={{ ...finished, active: true, planFinal: false }} theme={canvasThemes.light} />);
+        expect(live).toMatch(/<details[^>]*open=""/);
+        expect(live).toContain("思考中");
+        expect(live).toContain('data-agent-plan-items="draft"');
+        expect(live).toContain("语气：口语化");
+        const noThinking = renderToStaticMarkup(<AgentProcessPanel process={{ ...finished, thinking: "", active: true, planFinal: false }} theme={canvasThemes.light} />);
+        expect(noThinking).not.toContain("data-agent-thinking");
+        expect(noThinking).not.toContain("思考");
+    });
+
+    it("Agent 消息正文为空时只渲染过程区", () => {
+        const markup = renderToStaticMarkup(<AgentChatMessage item={{ id: "m", role: "assistant", text: "", process: finished }} theme={canvasThemes.light} user={null} />);
+        expect(markup).toContain("data-agent-process");
+        expect(markup.indexOf("data-agent-process")).toBeLessThan(markup.indexOf("data-agent-plan-items"));
     });
 });

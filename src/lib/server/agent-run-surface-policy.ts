@@ -1,4 +1,5 @@
 import type { AuthSettings } from "@/lib/auth/store";
+import type { PlannerPreviousReview } from "./agent-run-review-correction";
 import type { CreativeAsset, CreativeConversationContext, CreativeSurface } from "@/lib/creative-runtime-contract";
 import { creativeAssetReferenceAliases, orderCreativeAssetsByIds } from "@/lib/creative-asset-references";
 import { resolveSiteTitle } from "@/lib/site-brand";
@@ -58,7 +59,7 @@ export function agentPlannerSystemPrompt(surface: CreativeSurface, fallbackExamp
               : `你是 ${brand} 统一创作 Agent，负责通过一个对话入口规划并生成文本、图片、视频和音频产物，也能进行普通对话。`;
     const surfaceRules =
         surface === "canvas"
-            ? "明确要求创建、修改、删除、移动、连接、编组画布节点，对图片做抠图/放大/局部重绘等画布图像处理，或生成媒体产物时为 generation。画布节点一律用短 ID 指代（canvasSnapshot.nodes[].ref，如 n3），用户正文中的 @图片N 对应节点的 label。用户要求修改已有画布产物时 targetNodeId 填该节点短 ID。选中文本/提示词节点并要求修改、优化或改写时，只规划一个 type=text 的原位编辑任务，targetNodeId 必须是该文本节点；除非用户同时明确要求生成媒体，否则禁止规划图片、视频或音频任务。canvasSnapshot.selectedNodeRefs 是用户本轮明确选中并展示在输入框中的附件（选中即上下文）：非空时，当前编辑任务必须优先且只能从这些节点选择 targetNodeId，禁止被 conversationContext 的上一张、旧主体或其他未选中画布节点覆盖；只有本轮没有选中节点时，才允许结合会话记忆选择旧节点。不需要调用生成模型的画布结构操作（新建空白/文本节点、改名、改文本、移动、连线、编组、删除、读取节点、画布图像工具）写进 canvasActions，不要写进 deliverables：delete_nodes 必须在 confirmNodeTitles 里逐个写出节点在画布上显示的名称，服务端会请用户二次确认后才删除；move_nodes/create_node 的 position 参考节点 x/y/width/height 摆放，避免与已有节点重叠；同一批 create_node 新建的节点可在后续操作中写作 new-<该操作在 canvasActions 中的下标>。canvasSnapshot.budget.omittedNodes>0 表示还有节点因上下文预算未列出，需要时用 read_nodes 读取。有选区时未选中的节点带 outline=true，只列短 ID、类型、标题和位置（不带文本内容）：用户在正文里点名它们（如「第二张图」「n2」）做画布操作时照常按短 ID 写进 canvasActions，需要内容时先 read_nodes。"
+            ? "明确要求创建、修改、删除、移动、连接、编组画布节点，对图片做抠图/放大/局部重绘等画布图像处理，或生成媒体产物时为 generation。画布节点一律用短 ID 指代（canvasSnapshot.nodes[].ref，如 n3），用户正文中的 @图片N 对应节点的 label。用户要求修改已有画布产物时 targetNodeId 填该节点短 ID。选中文本/提示词节点并要求修改、优化或改写时，只规划一个 type=text 的原位编辑任务，targetNodeId 必须是该文本节点；除非用户同时明确要求生成媒体，否则禁止规划图片、视频或音频任务。canvasSnapshot.selectedNodeRefs 是用户本轮明确选中并展示在输入框中的附件（选中即上下文）：非空时，当前编辑任务必须优先且只能从这些节点选择 targetNodeId，禁止被 conversationContext 的上一张、旧主体或其他未选中画布节点覆盖；只有本轮没有选中节点时，才允许结合会话记忆选择旧节点。不需要调用生成模型的画布结构操作（新建空白/文本节点、改名、改文本、移动、连线、编组、删除、读取节点、画布图像工具）写进 canvasActions，不要写进 deliverables：delete_nodes 必须在 confirmNodeTitles 里逐个写出节点在画布上显示的名称，服务端会请用户二次确认后才删除；move_nodes/create_node 的 position 参考节点 x/y/width/height 摆放，避免与已有节点重叠；同一批 create_node 新建的节点可在后续操作中写作 new-<该操作在 canvasActions 中的下标>。canvasSnapshot.budget.omittedNodes>0 表示还有节点因上下文预算未列出；有选区时未选中的节点带 outline=true，只列短 ID、类型、标题和位置（不带文本内容）。需要这些节点的内容时：能调用只读工具时先用 read_canvas / read_nodes / view_images 观察后再出计划；不能调用工具时在 canvasActions 写 read_nodes，服务端会把原文回给你再规划。用户在正文里点名它们（如「第二张图」「n2」）做画布操作时照常按短 ID 写进 canvasActions。"
             : "明确要求生成或修改文本、图片、视频、音频产物时为 generation。禁止创建、更新、删除或连接任何 Canvas 节点，targetNodeId 必须省略。";
     const projectRule =
         surface === "drama"
@@ -99,6 +100,8 @@ export function buildAgentPlannerInput(
     availableSkills: AuthSettings["agentSkills"],
     availableModels: Array<{ id: string; name: string; capability: string }>,
     settings: AuthSettings,
+    /** 同会话上一轮复盘仍未解决的问题（执行阶段自纠偏的「下一轮回织」）；没有时不写入规划输入。 */
+    previousReview?: PlannerPreviousReview,
 ): { input: Record<string, unknown>; summary: AgentRunPlannerContextSummary } {
     const selectedNodeIds = run.surface === "canvas" ? selectedCanvasNodeIds(run.snapshot) : [];
     const prioritizedModels = prioritizeAgentPlannerModels(availableModels, run, settings);
@@ -119,6 +122,7 @@ export function buildAgentPlannerInput(
         ...(run.projectId ? { projectId: run.projectId } : {}),
         ...(canvasView ? { canvasSnapshot: canvasView } : run.surface === "drama" ? { projectSnapshot: compactProjectSnapshot(run.snapshot) } : {}),
         ...(selectedNodeIds.length ? { currentTurnSelection: { selectedNodeRefs: canvasView?.selectedNodeRefs || [], rule: "这些节点是本轮明确附件；编辑任务不得改用历史节点" } } : {}),
+        ...(previousReview ? { previousReview } : {}),
         referenceContext: { source: referenceSource },
         referencedAssets: orderedAssets.map((asset) => plannerAssetSummary(asset, referenceAliases.get(asset.id))),
         requestedSkillIds: run.selectedSkillIds || [],

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
     updateAgentRunById: vi.fn(),
     updateAgentRunTaskById: vi.fn(),
     scheduleGenerationTask: vi.fn(async () => undefined),
+    listAgentRuns: vi.fn(async (): Promise<AgentRun[]> => []),
 }));
 
 vi.mock("@/lib/auth/store", () => ({
@@ -34,6 +35,8 @@ vi.mock("@/lib/server/creative-runtime-store", () => ({
 }));
 vi.mock("@/lib/server/generation-task-store", () => ({ linkStoredGenerationTask: mocks.linkStoredGenerationTask }));
 vi.mock("@/lib/server/generation-task-scheduler", () => ({ scheduleGenerationTask: mocks.scheduleGenerationTask }));
+// 规划只读工具会尝试读取数据库里更新的画布版本；单测里默认没有保存过的新版本。
+vi.mock("@/lib/server/canvas-project-store", () => ({ getCanvasProject: vi.fn(async () => null) }));
 vi.mock("@/lib/server/creative-review-service", () => ({
     reviewCreativeOutputs: mocks.reviewCreativeOutputs,
     // 规划看图复用该函数：https / data:image 原样返回，其余视为不可读（与真实实现对外行为一致，不发网络请求）。
@@ -44,6 +47,7 @@ vi.mock("@/lib/server/agent-run-store", async (importOriginal) => {
     return {
         ...actual,
         getAgentRun: vi.fn(async () => mocks.run),
+        listAgentRuns: mocks.listAgentRuns,
         updateAgentRunById: mocks.updateAgentRunById,
         updateAgentRunTaskById: mocks.updateAgentRunTaskById,
     };
@@ -53,6 +57,7 @@ import { executeAgentRun } from "./agent-run-executor";
 import { processAgentRunReview, taskResultOps } from "./agent-run-execution";
 import { resetTextPlanningRuntime } from "./text-planning-runtime";
 import { normalizeReviewImage } from "./creative-review-service";
+import { canvasFullReadSnapshot } from "./agent-run-canvas-snapshot";
 
 describe("executeAgentRun backend settings", () => {
     beforeEach(() => {
@@ -178,7 +183,7 @@ describe("executeAgentRun backend settings", () => {
         expect(mocks.run?.status).toBe("completed");
     });
 
-    it("keeps completed media identities when review suggests revisions", async () => {
+    it("redoes review-flagged image tasks once with the correction, then completes on the second review", async () => {
         mocks.run = { ...runWithTasks([imageTask("image-one"), imageTask("image-two")]), reviewed: false };
         mocks.getAuthSettings.mockResolvedValue(settings("image-model", "image-channel"));
         mocks.reviewCreativeOutputs.mockResolvedValue({
@@ -191,13 +196,19 @@ describe("executeAgentRun backend settings", () => {
 
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
 
-        expect(mocks.fetchInternalApi.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
-        expect(mocks.run).toMatchObject({ status: "completed", reviewed: true, reviewStatus: "review_completed", review: { status: "needs_revision", retryTaskIds: ["image-one"] } });
+        // 两张首轮 + 被复盘点名的一张重做；第二次复盘仍不通过时不再重做（轮数上限 1）。
+        const posts = mocks.fetchInternalApi.mock.calls.filter(([, init]) => init?.method === "POST");
+        expect(posts).toHaveLength(3);
+        expect(String((posts[2]?.[1] as RequestInit | undefined)?.body)).toContain("复盘修正要求：composition：主体居中");
+        expect(mocks.reviewCreativeOutputs).toHaveBeenCalledTimes(2);
+        expect(mocks.run).toMatchObject({ status: "completed", reviewed: true, reviewStatus: "review_completed", correctionRound: 1, review: { status: "needs_revision", retryTaskIds: ["image-one"] } });
         expect(mocks.run?.tasks).toEqual([
             expect.objectContaining({ id: "image-one", status: "completed", taskId: expect.any(String), assetIds: expect.any(Array), result: expect.any(Object) }),
             expect.objectContaining({ id: "image-two", status: "completed", taskId: expect.any(String), assetIds: expect.any(Array), result: expect.any(Object) }),
         ]);
-        expect(mocks.events.some((event) => event.type === "run.review.needs_revision")).toBe(true);
+        const types = mocks.events.map((event) => event.type);
+        expect(types.filter((type) => type === "run.review.correcting")).toHaveLength(1);
+        expect(types.indexOf("run.review.correcting")).toBeLessThan(types.lastIndexOf("run.review.needs_revision"));
     });
 
     it("runs an explicitly selected generation model without a default text model", async () => {
@@ -1265,6 +1276,70 @@ describe("executeAgentRun backend settings", () => {
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
 
         expect(plannerCalls).toBe(1);
+    });
+
+    it("runs a multi-round ReAct plan: read tool result fed back as a tool message, separate billing keys, process events before the plan", async () => {
+        const nodes = Array.from({ length: 5 }, (_, index) => ({ id: `text-${index + 1}`, type: "text", title: `文案 ${index + 1}`, metadata: { content: index === 2 ? "原文：本季新品限时八折。" : `普通文案 ${index + 1}` } }));
+        const snapshot = { nodes, connections: [], selectedNodeIds: ["text-1"] };
+        mocks.run = { ...planningRun("把第 3 个文案节点改得更口语"), snapshot, canvasReadSnapshot: canvasFullReadSnapshot(snapshot) };
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        const plan = { ...canvasPlan("image-default"), deliverables: [], canvasActions: [{ action: "update_node", nodeIds: ["n3"], content: "新品八折啦，快来逛逛！" }] };
+        const plannerRequests: Array<{ body: Record<string, unknown>; headers: Headers }> = [];
+        mocks.fetchInternalApi.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url.endsWith("/chat/completions")) {
+                plannerRequests.push({ body: JSON.parse(String(init?.body)), headers: new Headers(init?.headers) });
+                const round = plannerRequests.length;
+                const message =
+                    round === 1
+                        ? { reasoning_content: "用户要改 n3，但上下文里没有它的原文，先读一下。", tool_calls: [{ id: "call-read", type: "function", function: { name: "read_nodes", arguments: JSON.stringify({ nodeIds: ["n3"] }) } }] }
+                        : { reasoning_content: "读到原文了，改写成口语。", tool_calls: [{ id: "call-plan", type: "function", function: { name: "create_agent_plan", arguments: JSON.stringify(plan) } }] };
+                return Response.json({ choices: [{ message }] }, { headers: { "x-vozeb-pro-points-cost": "1", "x-vozeb-pro-points-record-id": `points-round-${round}` } });
+            }
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(plannerRequests).toHaveLength(2);
+        expect(plannerRequests[0]!.body).toMatchObject({ tool_choice: "required" });
+        expect((plannerRequests[0]!.body.tools as Array<{ function: { name: string } }>).map((tool) => tool.function.name)).toEqual(["read_canvas", "read_nodes", "view_images", "create_agent_plan"]);
+        expect(JSON.stringify(plannerRequests[0]!.body.messages)).not.toContain("本季新品限时八折");
+        const toolMessage = (plannerRequests[1]!.body.messages as Array<{ role: string; tool_call_id?: string; content: string }>).find((message) => message.role === "tool");
+        expect(toolMessage).toMatchObject({ tool_call_id: "call-read" });
+        expect(toolMessage?.content).toContain("本季新品限时八折");
+        const keys = plannerRequests.map((request) => request.headers.get("x-vozeb-pro-points-idempotency-key") || "");
+        expect(new Set(keys).size).toBe(2);
+        expect(keys[0]).toContain("agent-plan");
+        expect(keys[1]).toContain("agent-plan-step-1");
+        expect(mocks.refundUserPoints).not.toHaveBeenCalled();
+        const types = mocks.events.map((event) => event.type);
+        expect(types).toEqual(expect.arrayContaining(["run.planning.thinking", "run.planning.tool_call", "run.planning.tool_result", "run.planning.plan_item", "run.planning.plan_draft_reset"]));
+        expect(types.lastIndexOf("run.planning.plan_draft_reset")).toBeLessThan(types.indexOf("canvas.ops"));
+        expect(mocks.events.find((event) => event.type === "run.planning.tool_call")?.data).toMatchObject({ name: "read_nodes", summary: "读取画布 1 个节点：n3" });
+        const thinking = mocks.events.filter((event) => event.type === "run.planning.thinking").map((event) => (event.data as { text: string }).text).join("");
+        expect(thinking).toBe("用户要改 n3，但上下文里没有它的原文，先读一下。读到原文了，改写成口语。");
+        expect(mocks.events.filter((event) => event.type === "run.planning.model_connected")).toHaveLength(1);
+        expect(mocks.run?.plannerAudit).toMatchObject({ pointsRecordId: "points-round-2", planningLoop: { mode: "react", rounds: 2, observationRounds: 1, toolCalls: 1, pointsCost: 2 } });
+        const ops = (mocks.events.find((event) => event.type === "canvas.ops")?.data as { ops: Array<{ type: string; id?: string; metadata?: { content?: string } }> }).ops;
+        expect(ops.find((op) => op.type === "update_node" && op.id === "text-3")?.metadata?.content).toBe("新品八折啦，快来逛逛！");
+    });
+
+    it("refunds every charged ReAct round when the channel fails mid-loop", async () => {
+        mocks.run = { ...planningRun(), snapshot: { nodes: [{ id: "text-1", type: "text", title: "文案", metadata: { content: "原文" } }], connections: [], selectedNodeIds: [] } };
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel"));
+        let round = 0;
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => {
+            if (!url.endsWith("/chat/completions")) throw new Error(`unexpected request: ${url}`);
+            round += 1;
+            if (round === 1) return Response.json({ choices: [{ message: { tool_calls: [{ id: "c1", function: { name: "read_canvas", arguments: "{}" } }] } }] }, { headers: { "x-vozeb-pro-points-cost": "1", "x-vozeb-pro-points-record-id": "points-round-1" } });
+            return new Response("upstream down", { status: 502 });
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.run?.status).toBe("failed");
+        expect(mocks.refundUserPoints).toHaveBeenCalledWith("user", "planner", 1, "text", 1, undefined, "points-round-1", undefined, { detachedFromTask: true });
+        expect(mocks.events.some((event) => event.type === "canvas.ops")).toBe(false);
     });
 
     it("holds every canvas op behind a server-side delete confirmation that names the nodes", async () => {

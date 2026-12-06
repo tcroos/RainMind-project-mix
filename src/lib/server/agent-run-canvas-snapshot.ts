@@ -99,6 +99,27 @@ export function normalizeAgentRunCanvasSnapshot(snapshot: unknown, authoritative
     };
 }
 
+/**
+ * 只读工具用的完整快照：按「无选区」规则归一化（保留全部节点文本），再把选区写回。
+ * 没有选区时与规划快照相同，返回 undefined 以免重复存储。
+ */
+export function canvasFullReadSnapshot(snapshot: unknown, authoritativeProjectId?: string): AgentRunCanvasSnapshot | undefined {
+    const source = record(snapshot);
+    const selectedNodeIds = uniqueStrings(source.selectedNodeIds);
+    if (!selectedNodeIds.length) return undefined;
+    const full = normalizeAgentRunCanvasSnapshot({ ...source, selectedNodeIds: [] }, authoritativeProjectId);
+    const present = new Set(full.nodes.map((node) => node.id));
+    const selectedNodeTypes = Array.from(new Set(full.nodes.filter((node) => selectedNodeIds.includes(node.id)).map((node) => node.type)));
+    return { ...full, selectedNodeIds: selectedNodeIds.filter((id) => present.has(id)), analysis: { ...full.analysis, selectedNodeTypes } };
+}
+
+/** 规划期间浏览器推送的画布：与提交时的完整快照同一套归一化（不按选区裁剪），节点为空或格式不对时返回 undefined。 */
+export function normalizeLiveCanvasSnapshot(snapshot: unknown, authoritativeProjectId?: string): AgentRunCanvasSnapshot | undefined {
+    const source = record(snapshot);
+    if (!Array.isArray(source.nodes)) return undefined;
+    return normalizeAgentRunCanvasSnapshot({ ...source, selectedNodeIds: [] }, authoritativeProjectId);
+}
+
 export function agentRunCanvasSnapshot(snapshot: unknown): AgentRunCanvasSnapshot {
     return isAgentRunCanvasSnapshot(snapshot) ? snapshot : normalizeAgentRunCanvasSnapshot(snapshot);
 }

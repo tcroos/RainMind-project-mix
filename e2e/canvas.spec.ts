@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
-import { createCanvasProject, deleteCanvasProject, expectCanvasSaved, expectNoHorizontalOverflow, node, readCanvasProject } from "./canvas-e2e-helpers";
+import { closeCanvasAgentIfOpen, createCanvasProject, deleteCanvasProject, expectCanvasSaved, expectNoHorizontalOverflow, node, openCanvasAgent, readCanvasProject } from "./canvas-e2e-helpers";
 import { E2E_PROTOCOL_ORIGIN } from "./support";
 
 const HOVER_PREVIEW_MP4_PATH = fileURLToPath(new URL("./fixtures/hover-preview.mp4", import.meta.url));
@@ -110,7 +110,7 @@ for (const width of [1280, 390, 430]) {
             await page.reload({ waitUntil: "domcontentloaded" });
             await expect.poll(() => lookups, { timeout: 20_000 }).toEqual([submissions[0]]);
             if (width === 1280) {
-                await page.getByRole("button", { name: "收起 Agent 面板" }).click();
+                await closeCanvasAgentIfOpen(page);
                 await expect(page.getByRole("button", { name: "检查状态", exact: true })).toBeVisible();
                 expect(submissions).toHaveLength(1);
                 await page.getByRole("button", { name: "检查状态", exact: true }).click();
@@ -581,7 +581,7 @@ test("canvas video first and last frame roles persist and retry from the output 
             })
             .toMatchObject({ videoReferenceMode: "first_last", videoFirstFrame: { nodeId: "first-frame" }, videoLastFrame: { nodeId: "last-frame" } });
 
-        const collapseAgentPanel = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapseAgentPanel = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapseAgentPanel.isVisible().catch(() => false)) {
             await collapseAgentPanel.click();
             await expect(collapseAgentPanel).toBeHidden();
@@ -700,13 +700,15 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
         });
         await page.setViewportSize({ width: 1474, height: 900 });
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
+        await openCanvasAgent(page);
 
         const panel = page.getByLabel("Canvas Agent 对话面板");
         await expect(panel).toBeVisible({ timeout: 20_000 });
-        await expect.poll(async () => Math.round((await panel.boundingBox())?.width || 0)).toBe(404);
-        await expect(page.getByRole("button", { name: "打开 Agent", exact: true })).toHaveCount(0);
+        // 浮层面板默认宽 420（DEFAULT_PANEL_WIDTH），扣掉边框后实测 418
+        await expect.poll(async () => Math.round((await panel.boundingBox())?.width || 0)).toBe(418);
+        await expect(page.getByRole("button", { name: "关闭 Agent 对话", exact: true })).toHaveAttribute("aria-expanded", "true");
 
-        await page.getByRole("tab", { name: /历史/ }).click();
+        await page.getByLabel("Canvas Agent 对话面板").getByRole("button", { name: "历史对话", exact: true }).click();
         await page.getByRole("button", { name: "修改标题：待删除对话" }).click();
         await page.getByRole("textbox", { name: "编辑对话标题" }).fill("已修改标题");
         await page.getByRole("textbox", { name: "编辑对话标题" }).press("Enter");
@@ -727,7 +729,8 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
         deleteDialog = page.getByRole("dialog", { name: "删除对话记录？" });
         await deleteDialog.getByRole("button", { name: /删\s*除/ }).click();
 
-        await expect(page.getByRole("tab", { name: "对话", exact: true })).toHaveAttribute("aria-selected", "true");
+        // 历史与对话改为同一面板内切换视图（无 tab）：回到对话视图时头部重新出现「历史对话」按钮
+        await expect(panel.getByRole("button", { name: "历史对话", exact: true })).toBeVisible();
         const agentComposer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
         await expect(agentComposer).toBeVisible();
         await expect(page.getByText("你好，我是你的画布助手", { exact: true })).toBeVisible();
@@ -763,7 +766,7 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
         const generationPreferencesTrigger = panel.getByRole("button", { name: /生成参数：/ });
         await expect
             .poll(() => panel.locator("[data-canvas-agent-toolbar] button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") || "")))
-            .toEqual([expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
+            .toEqual([expect.stringMatching(/^(继续)?添加参考素材$/), expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
         await expect.poll(async () => Math.round((await generationPreferencesTrigger.boundingBox())?.width || 0)).toBeLessThanOrEqual(116);
         await generationPreferencesTrigger.click();
         const generationPreferencesPanel = page.locator("[data-creative-generation-preferences]");
@@ -777,8 +780,8 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
             .toBe(true);
         await generationPreferencesTrigger.click();
 
-        await page.getByRole("button", { name: "收起 Agent 面板" }).click();
-        await expect(page.getByRole("button", { name: "打开 Agent", exact: true })).toBeVisible();
+        await closeCanvasAgentIfOpen(page);
+        await expect(page.getByRole("button", { name: "打开 Agent 对话", exact: true })).toBeVisible();
     } finally {
         await deleteCanvasProject(request, project.id);
     }
@@ -793,7 +796,7 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
         for (const width of [390, 430]) {
             await page.setViewportSize({ width, height: width === 390 ? 844 : 932 });
             await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
-            await page.getByRole("button", { name: "打开 Agent", exact: true }).click();
+            await openCanvasAgent(page);
             const panel = page.getByLabel("Canvas Agent 对话面板");
             const textarea = panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" });
             const trigger = panel.getByRole("button", { name: /生成参数：/ });
@@ -802,7 +805,7 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
             await expect.poll(async () => Math.round((await trigger.boundingBox())?.width || 0)).toBeLessThanOrEqual(116);
             await expect
                 .poll(() => panel.locator("[data-canvas-agent-toolbar] button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") || "")))
-                .toEqual([expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
+                .toEqual([expect.stringMatching(/^(继续)?添加参考素材$/), expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
             await expect
                 .poll(async () => {
                     const controls = panel.locator("[data-creative-agent-controls='compact']");
@@ -850,10 +853,10 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
             await expect(page.locator("[data-creative-generation-preferences]:visible")).toHaveCount(0);
         }
 
-        await page.getByRole("button", { name: "收起 Agent 面板" }).click();
+        await closeCanvasAgentIfOpen(page);
         await page.getByRole("button", { name: "切换到深色主题" }).click();
         await expect(page.locator("html")).toHaveClass(/dark/);
-        await page.getByRole("button", { name: "打开 Agent", exact: true }).click();
+        await openCanvasAgent(page);
         const darkTrigger = page.getByLabel("Canvas Agent 对话面板").getByRole("button", { name: /生成参数：/ });
         await darkTrigger.click();
         const darkPanel = page.locator("[data-creative-generation-preferences]:visible");
@@ -1032,6 +1035,7 @@ test("canvas Agent keeps simultaneous runs bound to separate chats", async ({ pa
 
     try {
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
+        await openCanvasAgent(page);
         const composer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
         await expect(composer).toBeVisible({ timeout: 20_000 });
         await composer.fill("第一条后台任务");
@@ -1055,7 +1059,7 @@ test("canvas Agent keeps simultaneous runs bound to separate chats", async ({ pa
             })
             .toEqual(["conversation-1", "conversation-2"]);
 
-        await page.getByRole("tab", { name: /历史/ }).click();
+        await page.getByLabel("Canvas Agent 对话面板").getByRole("button", { name: "历史对话", exact: true }).click();
         await page.getByRole("button", { name: "进入对话：第一条后台任务" }).click();
         await expect(page.getByText(/正在理解需求并分析当前画布|任务仍在后台运行/)).toBeVisible();
         await expect(page.getByText("第一条后台任务", { exact: true })).toBeVisible();
@@ -1254,6 +1258,7 @@ test("canvas Agent attachment remove badge stays compact and theme readable", as
     try {
         await page.addInitScript(() => localStorage.setItem("vozeb-pro:theme_store", JSON.stringify({ state: { theme: "light" }, version: 0 })));
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
+        await openCanvasAgent(page);
         const panel = page.getByRole("complementary", { name: "Canvas Agent 对话面板" });
         await expect(panel).toBeVisible({ timeout: 20_000 });
         await panel.locator('input[type="file"][multiple]').setInputFiles({

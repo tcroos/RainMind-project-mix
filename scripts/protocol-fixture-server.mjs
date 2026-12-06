@@ -111,7 +111,7 @@ async function handleFixtureRequest({ request, response, url, body, tasks, reque
         if (path === "/chat/completions" && model === "mock-chat-image") return sendJson(response, 200, { task_id: "synchronous-image-not-a-polling-id", choices: [{ message: { content: `![Generated Image](${url.origin}/media/fixture.png)` } }] });
         if (shouldFailRequest(request, model)) return sendJson(response, model.includes("-fail") ? 400 : 503, { error: { message: "fixture text failure" } });
         const toolName = selectedToolName(payload);
-        const argumentsText = toolName ? JSON.stringify(toolArguments(toolName, payload)) : "协议测试文本返回成功";
+        const argumentsText = toolName ? JSON.stringify(withPromptSourceRefs(toolName, toolArguments(toolName, payload))) : "协议测试文本返回成功";
         if (payload.stream === true) return sendStructuredTextStream(response, path, toolName, argumentsText);
         if (path === "/responses") {
             return sendJson(response, 200, toolName ? { output: [{ type: "function_call", name: toolName, arguments: argumentsText }] } : { output_text: argumentsText });
@@ -135,7 +135,7 @@ async function handleFixtureRequest({ request, response, url, body, tasks, reque
             return sendJson(response, 200, { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: (await fixtureImage(options)).toString("base64") } }] } }] });
         }
         const toolName = selectedToolName(payload);
-        const text = toolName ? JSON.stringify(toolArguments(toolName, payload)) : "协议测试文本返回成功";
+        const text = toolName ? JSON.stringify(withPromptSourceRefs(toolName, toolArguments(toolName, payload))) : "协议测试文本返回成功";
         if (path.endsWith(":streamGenerateContent")) return sendStructuredTextStream(response, path, toolName, text, "ndjson");
         return sendJson(response, 200, { candidates: [{ content: { parts: [{ text }] } }], usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 8, totalTokenCount: 16 } });
     }
@@ -265,11 +265,22 @@ async function handleFixtureRequest({ request, response, url, body, tasks, reque
     sendJson(response, 404, { error: { message: `fixture route not found: ${request.method} ${url.pathname}` } });
 }
 
+/** 计划 v2 要求每个任务用 sourcePromptId 引用用户原话、并声明 promptStrategy；夹具统一引用本轮原话并使用自带 prompt。 */
+function withPromptSourceRefs(name, value) {
+    if (name !== "create_agent_plan" || !value || !Array.isArray(value.deliverables)) return value;
+    return { ...value, deliverables: value.deliverables.map((item) => ({ sourcePromptId: "current", promptStrategy: "optimize", ...item })) };
+}
+
 function selectedToolName(payload) {
     const choice = payload.tool_choice;
     if (choice?.name) return choice.name;
     if (choice?.function?.name) return choice.function.name;
-    const tool = Array.isArray(payload.tools) ? payload.tools[0] : undefined;
+    const tools = Array.isArray(payload.tools) ? payload.tools : [];
+    // 多轮规划（ReAct）一次下发只读工具 + 结束工具、tool_choice=required：夹具直接给结束工具（等同模型不需要再观察就出计划）。
+    const toolNames = tools.map((item) => item?.name || item?.function?.name || item?.functionDeclarations?.[0]?.name || "");
+    const finalTool = ["create_agent_plan", "make_plan"].find((name) => toolNames.includes(name));
+    if (finalTool && toolNames.length > 1) return finalTool;
+    const tool = tools[0];
     const explicit = tool?.name || tool?.function?.name || "";
     if (explicit) return explicit;
     const source = JSON.stringify(payload);

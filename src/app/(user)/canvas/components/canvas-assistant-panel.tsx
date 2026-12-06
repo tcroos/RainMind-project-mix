@@ -8,7 +8,7 @@ import { motion } from "motion/react";
 import { canvasZ } from "@/lib/canvas-layers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { nanoid } from "nanoid";
-import { confirmCreativeAgentRun, controlCreativeAgentRun, createCreativeAgentRun, getCreativeAgentRun, listCreativeAgentRuns, retryCreativeAgentTask } from "@/services/api/creative";
+import { confirmCreativeAgentRun, controlCreativeAgentRun, createCreativeAgentRun, getCreativeAgentRun, listCreativeAgentRuns, reportCreativeAgentCanvasApplied, reportCreativeAgentLiveCanvas, retryCreativeAgentTask } from "@/services/api/creative";
 import { updateCreativeConversation } from "@/services/api/creative";
 import { deleteCanvasAssistantConversations } from "@/services/api/canvas-projects";
 import { refreshUserPointsIfSystem } from "@/services/api/points";
@@ -18,9 +18,11 @@ import { CREATIVE_RUN_MODEL_LIMIT, type CreativeGenerationPreferences } from "@/
 import { CreativeAgentControls, CreativeAgentSkillCard, type CreativeAgentModelOption } from "@/components/agent/creative-agent-controls";
 import { useCreativeAgentOptions } from "@/hooks/use-creative-agent-options";
 import { watchCanvasAgentRun } from "./canvas-agent-run-client";
+import { createCanvasLiveReporter, planningCanvasRunIds } from "./canvas-agent-live-canvas";
 import { withCanvasAgentRunWatch } from "./canvas-agent-run-watch-guard";
 import type { CanvasAgentRunStage } from "./canvas-agent-progress";
 import { friendlyAgentError } from "@/components/agent/agent-message-format";
+import { compactCanvasAgentProcess } from "./canvas-agent-process";
 import { AgentChatComposer, AgentChatMessage } from "./canvas-agent-chat-ui";
 import { useCanvasAgentAttachments } from "./use-canvas-agent-attachments";
 import { useCanvasAgentMessageScroll } from "./use-canvas-agent-message-scroll";
@@ -170,6 +172,14 @@ export function CanvasAssistantPanel({
         snapshotRef.current = snapshot;
     }, [snapshot]);
 
+    /* 中途读画布：规划阶段画布有改动（哪怕还没自动保存）就同步给规划中的 run，规划只读工具读到的是最新内容 */
+    const liveCanvasReporterRef = useRef<ReturnType<typeof createCanvasLiveReporter> | null>(null);
+    if (!liveCanvasReporterRef.current) liveCanvasReporterRef.current = createCanvasLiveReporter({ post: reportCreativeAgentLiveCanvas });
+    useEffect(() => {
+        liveCanvasReporterRef.current?.update(planningCanvasRunIds(runStatesBySession), () => compactSnapshot(snapshotRef.current));
+    }, [runStatesBySession, snapshot]);
+    useEffect(() => () => liveCanvasReporterRef.current?.dispose(), []);
+
     const activeSession = useMemo(() => localSessions.find((session) => session.id === localActiveSessionId) || localSessions[0] || null, [localActiveSessionId, localSessions]);
     const activeRunState = activeSession ? runStatesBySession[activeSession.id] : undefined;
     const isRunning = Boolean(activeRunState);
@@ -272,7 +282,7 @@ export function CanvasAssistantPanel({
     };
 
     /* 给计划回执（assistantId 那条消息）挂决策摘要 / 复盘建议；消息还没出现时先建一条空正文的回执，后续文案 upsert 会合并保留这些字段 */
-    const attachRunNotes = (sessionId: string, assistantId: string, runId: string, notes: Pick<CanvasAssistantMessage, "decisions" | "review">) => {
+    const attachRunNotes = (sessionId: string, assistantId: string, runId: string, notes: Pick<CanvasAssistantMessage, "decisions" | "review" | "process">) => {
         updateSession(sessionId, (session) => {
             const exists = session.messages.some((item) => item.id === assistantId);
             return {
@@ -389,6 +399,7 @@ export function CanvasAssistantPanel({
             });
             const run = payload.run;
             createdRunId = run.id;
+            liveCanvasReporterRef.current?.markSubmitted(run.id, runSnapshot);
             restoredRunIdsRef.current.add(run.id);
             updateSession(session.id, (current) => ({ ...current, conversationId: run.conversationId }));
             bindSessionRun(session.id, { runId: run.id, assistantMessageId: assistantId, paused: false, stage: planningStage, run });
@@ -455,8 +466,19 @@ export function CanvasAssistantPanel({
                         },
                         onDecisions: (decisions) => attachRunNotes(sessionId, assistantId, runId, { decisions }),
                         onReview: (review) => attachRunNotes(sessionId, assistantId, runId, { review }),
+                        /* 过程区整体替换：断线续传 / 刷新重放得到同一份状态，不会重复追加思考 */
+                        onProcess: (process) => attachRunNotes(sessionId, assistantId, runId, { process: compactCanvasAgentProcess(process) }),
+                        /* 断点续看：游标之前的事件只补齐画布上缺失的节点，不重复写对话、不覆盖已有节点 */
+                        onReplayOps: (ops) => {
+                            onApplyOps(ops);
+                        },
+                        hasNode: (id) => snapshotRef.current.nodes.some((node) => node.id === id),
+                        /* 结果已按顺序应用到画布，由自动保存落库：告诉服务端不必再做画布写回 */
+                        onTerminalApplied: () => {
+                            void reportCreativeAgentCanvasApplied(runId).catch(() => undefined);
+                        },
                     },
-                    { signal: controller.signal },
+                    { signal: controller.signal, resumeFromCursor: true },
                 );
             } finally {
                 if (runWatchControllersRef.current.get(runId) === controller) runWatchControllersRef.current.delete(runId);
@@ -736,7 +758,7 @@ export function CanvasAssistantPanel({
                             {visibleMessages.map((message) => (
                                 <div key={message.id} className="space-y-1">
                                     <AgentChatMessage
-                                        item={assistantMessageToChatMessage(message)}
+                                        item={assistantMessageToChatMessage(message, { liveProcess: Boolean(isRunning && activeRunState?.assistantMessageId === message.id) })}
                                         theme={theme}
                                         user={user}
                                         onLocateNode={locateResultNode}

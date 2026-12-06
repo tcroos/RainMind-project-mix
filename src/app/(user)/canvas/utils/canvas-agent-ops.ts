@@ -16,7 +16,7 @@ export type CanvasAgentOp =
     /** Agent 工具 v2：把节点编成一组（与手动打组同一 metadata.groupId 机制）。 */
     | { type: "group_nodes"; ids: string[]; groupId?: string; groupName?: string }
     /** Agent 工具 v2：对图片节点调用画布已有图像工具；由画布页执行（applyCanvasAgentOps 只做纯数据变更，忽略它）。 */
-    | { type: "run_image_tool"; nodeId: string; tool: CanvasAgentImageTool; instruction?: string };
+    | { type: "run_image_tool"; nodeId: string; tool: CanvasAgentImageTool; instruction?: string; /** 浏览器侧补上的来源 run，用于把执行结果回写到 run（服务端下发时没有） */ runId?: string };
 
 export type CanvasAgentImageTool = "mask_edit" | "remove_background" | "upscale" | "multi_angle" | "split_layers" | "reverse_prompt";
 
