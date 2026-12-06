@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 type ModelHealthMap = Record<string, { successRate: number; avgLatencyMs: number; hourlyRates: number[] }>;
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
-import { normalizeVideoTiers } from "@/lib/video-tier-config";
+import { normalizeVideoTiers, videoTierMatchesModel } from "@/lib/video-tier-config";
 import { imageModelFamily } from "@/lib/image-model-family";
 import { videoModelFamily } from "@/lib/video-model-family";
 import { modelUserNote, useConfigStore } from "@/stores/use-config-store";
@@ -124,21 +124,22 @@ export function CreativeGenerationControls({
     const tierOptions = useMemo(() => availableImageTiers.map((tier) => ({ id: tier.id, label: tier.label })), [availableImageTiers]);
     const activeImageTierId = tierOptions.some((tier) => tier.id === selectedImageTier) ? selectedImageTier : tierOptions[0]?.id;
     const imageTierLabels = useMemo<Record<string, string>>(() => Object.fromEntries(availableImageTiers.map((tier) => [tier.id, tier.label])), [availableImageTiers]);
-    /* 视频模型分组：优先用后台逻辑模型的 group / tier，其次按模型家族推断，
-     * 保证 tier 为空的模型（如 seedance-2.5、wan3.0）也能落到某个分组，不被过滤掉。 */
+    /* 视频模型顶部分类：只按「价格档位」（official/stable/value-*）分类，与画布一致；
+     * 模型系列(group)不再混进顶部 tab，避免「官方原生」里出现 Seedance 模型的混乱。 */
     const videoGroupOf = useCallback(
         (model: CreativeModelOption): string => {
-            const logical = config.logicalModels.find((item) => item.id.toLowerCase() === model.id.toLowerCase());
-            if (logical?.group?.trim()) return logical.group.trim();
-            if (model.tier) return model.tier;
-            const family = videoModelFamily(model.id || model.name);
-            if (!family) return "other";
-            if (/seedance/i.test(family.id)) return "stable";
-            if (/minimax/i.test(family.id)) return "official";
-            if (/wan|kling|hailuo/i.test(family.id)) return "stable";
-            return "other";
+            // 顶部只按「价格档位」分类，与画布一致；模型系列(group)只在档位内部展示，不混进顶部 tab
+            const modelTier = model.tier || config.logicalModels.find((item) => item.id.toLowerCase() === model.id.toLowerCase())?.tier;
+            // 后台数据里 tier 已是具体档位 id（official/stable/value-fixed/value-duration）时直接匹配
+            const exact = videoTiers.find((tier) => tier.id === modelTier);
+            if (exact) return exact.id;
+            for (const tier of videoTiers) {
+                if (videoTierMatchesModel(tier, { tier: modelTier })) return tier.id;
+            }
+            // 没匹配到档位的模型归到第一个可用档位，保证不被丢弃
+            return videoTiers[0]?.id || "other";
         },
-        [config],
+        [config, videoTiers],
     );
     const videoGroupSummaries = useMemo(() => {
         const base = models.filter((model) => model.capability === "video");
