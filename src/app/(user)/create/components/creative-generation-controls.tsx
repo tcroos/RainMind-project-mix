@@ -513,18 +513,17 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
     const sec = health.avgLatencyMs > 0 ? `${(health.avgLatencyMs / 1000).toFixed(2)}s` : "—";
     const rateColor = health.successRate >= 95 ? "text-emerald-500" : health.successRate >= 85 ? "text-amber-500" : "text-red-500";
     return (
-        <span className="ml-1.5 inline-flex shrink-0 items-center gap-2" title={`成功率 ${rateText} · 平均延迟 ${sec}`}>
+        <span className="ml-1.5 inline-flex shrink-0 items-center gap-2" title={`成功率 ${rateText} · 平均耗时 ${sec}`}>
             <span className="inline-flex flex-col gap-0.5">
-                <span className="text-[10px] leading-none text-[var(--ink-2)]">状态</span>
+                <span className={`text-[11px] font-medium leading-none tabular-nums ${rateColor}`}>{rateText}</span>
                 <span className="flex h-3 w-24 items-center gap-px" role="img" aria-label="成功率">
                     {health.hourlyRates.map((rate, i) => (
                         <span key={i} className={`h-full w-[3px] shrink-0 rounded-xs ${barColor(rate)}`} aria-hidden="true" />
                     ))}
                 </span>
             </span>
-            <span className={`text-[11px] font-medium tabular-nums ${rateColor}`}>{rateText}</span>
             <span className="inline-flex flex-col gap-0.5">
-                <span className="text-[10px] leading-none text-[var(--ink-2)]">延迟</span>
+                <span className="text-[10px] leading-none text-[var(--ink-2)]">耗时</span>
                 <span className="font-mono text-[11px] tabular-nums text-[var(--ink-1)]">{sec}</span>
             </span>
         </span>
