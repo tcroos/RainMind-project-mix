@@ -15,13 +15,22 @@ export function useCreativeAgentModels(capabilities: CreativeAgentModelOption["c
 }
 
 export function creativeAgentModelsFromConfig(config: AiConfig, capabilities: CreativeAgentModelOption["capability"][] = ["image", "video", "audio"]) {
-    return Array.from(new Set(capabilities)).flatMap((capability) =>
-        selectableModelsByCapability(config, capability).map((id) => {
-            const logicalModel = config.logicalModels.find((model) => model.id.toLowerCase() === id.toLowerCase());
-            const capabilityProfile = creativeModelProfileForLogicalModel(logicalModel);
-            return { id, name: modelOptionLabel(config, id), capability, ...(logicalModel?.tier ? { tier: logicalModel.tier } : {}), ...(capabilityProfile ? { capabilityProfile } : {}) };
-        }),
+    // 基础：渠道已配的模型
+    const base = Array.from(new Set(capabilities)).flatMap((capability) =>
+        selectableModelsByCapability(config, capability).map((id) => ({ id, capability })),
     );
+    // 兜底：后台 logicalModels 里已配置但渠道未配的模型也要展示，否则"官方原生"等档位会因没模型而消失
+    const seen = new Set(base.map((item) => `${item.capability}:${item.id.toLowerCase()}`));
+    const extras = (config.logicalModels || []).filter((model) => {
+        if (!model.capability || !capabilities.includes(model.capability as any)) return false;
+        return !seen.has(`${model.capability}:${model.id.toLowerCase()}`);
+    }).map((model) => ({ id: model.id, capability: model.capability as any }));
+    const merged = [...base, ...extras];
+    return merged.map(({ id, capability }) => {
+        const logicalModel = config.logicalModels.find((model) => model.id.toLowerCase() === id.toLowerCase());
+        const capabilityProfile = creativeModelProfileForLogicalModel(logicalModel);
+        return { id, name: modelOptionLabel(config, id), capability, ...(logicalModel?.tier ? { tier: logicalModel.tier } : {}), ...(capabilityProfile ? { capabilityProfile } : {}) };
+    });
 }
 
 export function useCreativeAgentOptions(workspace: AgentSkillWorkspace, capabilities: CreativeAgentModelOption["capability"][] = ["image", "video", "audio"]) {
