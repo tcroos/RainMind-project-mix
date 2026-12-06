@@ -519,7 +519,7 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
             <span className="text-[10px] font-medium text-[var(--ink-1)]">{rate.toFixed(2)}%</span>
             <span className="flex items-end gap-[1px]">
                 {Array.from({ length: 12 }, (_, i) => (
-                    <span key={i} className={`inline-block w-[2px] rounded-sm ${i < bars ? tone : "bg-[var(--border)]"}`} style={{ height: 7 + (i % 3) * 2 }} />
+                    <span key={i} className={`inline-block w-[2px] rounded-sm ${i < bars ? tone : "bg-[var(--border)]"}`} style={{ height: 12 }} />
                 ))}
             </span>
             <span className="text-[10px] tabular-nums text-[var(--ink-2)]">{sec.toFixed(3)}</span>
