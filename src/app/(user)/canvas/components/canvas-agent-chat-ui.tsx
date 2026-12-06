@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from "react";
 import { Button, Popover, Tooltip } from "antd";
-import { ArrowUp, Check, CheckCircle2, Circle, CircleAlert, Copy, Crosshair, Download, FileText, LoaderCircle, Music, Pause, Play, Plus, RotateCcw, Wrench, X, XCircle } from "lucide-react";
+import { ArrowUp, Check, CheckCircle2, Circle, CircleAlert, Copy, Crosshair, Download, FileText, ImagePlus, LoaderCircle, Music, Pause, Play, RotateCcw, Square, Wrench, X, XCircle } from "lucide-react";
 
 import { AgentMessageActions } from "@/components/agent/agent-message-actions";
 import { AgentMarkdown } from "@/components/agent/agent-markdown";
@@ -32,6 +32,7 @@ import { canvasAgentProgressSteps, type CanvasAgentRunStage } from "./canvas-age
 import type { CanvasAssistantDecision, CanvasAssistantReviewSuggestion } from "../types";
 import { canvasAgentPlanItemLabel, canvasAgentThinkingSeconds, type CanvasAgentProcess } from "./canvas-agent-process";
 import { AgentTimeline } from "./canvas-agent-timeline";
+import { useAgentInputComposition, useAutoGrowTextarea } from "./canvas-agent-input";
 
 export type CanvasAgentChatAttachment = {
     id: string;
@@ -68,6 +69,22 @@ const COMPLETION_TEMPLATE = /^已完成 (\d+) 个创作任务。/u;
 export function canvasAgentCompletionCount(text: string) {
     const match = COMPLETION_TEMPLATE.exec(text.trim());
     return match ? Number(match[1]) : undefined;
+}
+
+/** 视频引导创作的自动续跑消息（「继续视频创作：进入「X」」）：不是用户亲手发的，对话里显示成阶段分隔线。 */
+const WORKFLOW_CONTINUE = /^继续视频创作：进入「([^」]{1,20})」$/u;
+export function canvasAgentWorkflowContinueStage(text: string) {
+    return WORKFLOW_CONTINUE.exec(text.trim())?.[1];
+}
+
+export function AgentStageDivider({ label, theme }: { label: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+    return (
+        <div data-agent-stage-divider className="flex items-center gap-3 py-1 text-[11px] leading-4" style={{ color: theme.node.muted }} role="separator" aria-label={`进入「${label}」`}>
+            <span className="h-px flex-1" style={{ background: theme.node.stroke }} />
+            <span className="shrink-0 tracking-wide">进入「{label}」</span>
+            <span className="h-px flex-1" style={{ background: theme.node.stroke }} />
+        </div>
+    );
 }
 
 export function AgentChatMessage({
@@ -122,6 +139,8 @@ export function AgentChatMessage({
             </div>
         );
     }
+    const workflowStage = isUser ? canvasAgentWorkflowContinueStage(item.text) : undefined;
+    if (workflowStage) return <AgentStageDivider label={workflowStage} theme={theme} />;
     if (isUser) {
         return (
             <div className="canvas-agent-message group/message flex min-w-0 flex-col items-end gap-1.5">
@@ -497,6 +516,9 @@ export function AgentChatComposer({
     onRemoveReference,
     beforeInput,
     left,
+    running,
+    stopping,
+    onStop,
 }: {
     prompt: string;
     attachments?: CanvasAgentChatAttachment[];
@@ -515,6 +537,10 @@ export function AgentChatComposer({
     onRemoveReference?: (id: string) => void;
     beforeInput?: ReactNode;
     left?: ReactNode;
+    /** 本对话有 run 在跑：发送键在输入为空（或这一阶段不能插话）时变成停止键 */
+    running?: boolean;
+    stopping?: boolean;
+    onStop?: () => void;
 }) {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -526,6 +552,12 @@ export function AgentChatComposer({
     const uploading = attachments.some((item) => item.status === "uploading");
     const hasFailedUpload = attachments.some((item) => item.status === "failed");
     const canSubmit = !disabled && !sending && !uploading && !hasFailedUpload && Boolean(prompt.trim() || attachments.length);
+    /* 运行中：没写东西或这一阶段不能插话时，发送键就是停止键；写了补充要求时仍是发送（插话） */
+    const showStop = Boolean(running && onStop && (sending || !prompt.trim()));
+    /* 运行中的插话只发文字：这时不接收新的参考图 */
+    const attachLocked = Boolean(sending || running || disabled);
+    const composition = useAgentInputComposition();
+    useAutoGrowTextarea(textareaRef, prompt, COMPOSER_MIN_HEIGHT, COMPOSER_MAX_HEIGHT);
     const mentionCandidates = useMemo(() => canvasAgentMentionCandidates(mentionAssets, mentionQuery || ""), [mentionAssets, mentionQuery]);
     const mentionAssetsById = useMemo(() => new Map(mentionAssets.map((asset) => [asset.id, asset])), [mentionAssets]);
     const referenceAliases = useMemo(() => canvasAgentReferenceAliases(mentionAssets, selectedReferenceIds), [mentionAssets, selectedReferenceIds]);
@@ -576,7 +608,7 @@ export function AgentChatComposer({
         focusComposerAt(Math.min(cursor, nextPrompt.length));
     };
     const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-        if (!onAddFiles || sending || !preventFileDragEvent(event)) return;
+        if (!onAddFiles || attachLocked || !preventFileDragEvent(event)) return;
         setIsDragActive(true);
     };
     const handleDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
@@ -584,21 +616,31 @@ export function AgentChatComposer({
         setIsDragActive(false);
     };
     const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
-        if (!onAddFiles || sending || !preventFileDragEvent(event)) return;
+        if (!onAddFiles || attachLocked || !preventFileDragEvent(event)) return;
         setIsDragActive(false);
         const images = droppedFiles(event, (file) => file.type.startsWith("image/"));
         if (!images.length) return;
         void onAddFiles(images);
     };
+    const attachLabel = uploading ? "正在上传图片" : attachLocked && running ? "这一轮结束后再添加参考图" : attachments.length ? "继续添加参考图" : "添加参考图（也可粘贴或拖入）";
     return (
-        <div data-canvas-agent-composer className="px-3 pb-3 pt-2" onWheelCapture={(event) => event.stopPropagation()}>
+        <div data-canvas-agent-composer className="px-3 pb-3 pt-1.5" onWheelCapture={(event) => event.stopPropagation()}>
             <div
-                className="canvas-agent-composer-card rounded-2xl border px-3.5 pb-3.5 pt-3.5"
-                style={{ background: theme.toolbar.panel, borderColor: isDragActive ? "#22d3ee" : theme.node.stroke }}
+                data-drag-active={isDragActive ? "true" : undefined}
+                data-running={running ? "true" : undefined}
+                className="canvas-agent-composer-card relative rounded-[20px] border px-3 pb-2 pt-2.5"
+                style={{ background: theme.toolbar.panel, borderColor: isDragActive ? BRAND_COLOR : theme.node.stroke }}
                 onDragEnter={handleDragOver}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
+                onMouseDown={(event) => {
+                    /* 点卡片空白处（不是按钮 / 缩略图）把焦点交给输入框，整张卡都像一个输入框 */
+                    if (event.target === event.currentTarget) {
+                        event.preventDefault();
+                        textareaRef.current?.focus();
+                    }
+                }}
             >
                 {beforeInput}
                 {onAddFiles ? (
@@ -615,16 +657,17 @@ export function AgentChatComposer({
                     />
                 ) : null}
                 <div className="flex min-w-0 flex-col gap-2" data-canvas-agent-input-row>
-                    {onAddFiles || attachments.length ? (
-                        <div className="hide-scrollbar flex w-full items-start gap-1.5 overflow-x-auto overflow-y-hidden px-0.5" aria-label="本轮参考素材" aria-live="polite">
+                    {attachments.length ? (
+                        <div className="hide-scrollbar flex w-full items-start gap-2 overflow-x-auto overflow-y-hidden px-0.5 pt-1" aria-label="本轮参考素材" aria-live="polite">
                             {attachments.map((item) => (
                                 <div
                                     key={item.id}
-                                    className="group relative size-10 shrink-0 overflow-visible rounded-md border"
+                                    data-canvas-agent-attachment={item.status || "ready"}
+                                    className="group relative size-12 shrink-0 overflow-visible rounded-xl border"
                                     style={{ borderColor: item.status === "failed" ? theme.node.danger : theme.node.stroke, background: theme.node.fill }}
                                     title={item.error || item.name}
                                 >
-                                    <div className="size-full overflow-hidden rounded-[5px]">
+                                    <div className="size-full overflow-hidden rounded-[11px]">
                                         {item.type === "video" ? (
                                             <>
                                                 <video src={item.url} muted playsInline preload="metadata" aria-label={item.name} className="pointer-events-none size-full object-cover" />
@@ -638,14 +681,14 @@ export function AgentChatComposer({
                                     </div>
                                     {item.label ? <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1 py-0.5 text-[9px] font-medium leading-none text-white">{item.label}</span> : null}
                                     {item.status === "uploading" ? (
-                                        <span className="absolute inset-0 grid place-items-center rounded-[5px] bg-black/50 text-white" role="status" aria-label={`${item.name} 上传中`}>
+                                        <span className="absolute inset-0 grid place-items-center rounded-[11px] bg-black/50 text-white" role="status" aria-label={`${item.name} 上传中`}>
                                             <LoaderCircle className="size-4 animate-spin" />
                                         </span>
                                     ) : null}
                                     {item.status === "failed" && onRetryAttachment ? (
                                         <button
                                             type="button"
-                                            className="absolute inset-0 grid place-items-center rounded-[5px] bg-black/55 text-white transition hover:bg-black/65"
+                                            className="absolute inset-0 grid place-items-center rounded-[11px] bg-black/55 text-white transition hover:bg-black/65"
                                             onClick={() => onRetryAttachment(item.id)}
                                             aria-label={`重试上传图片：${item.name}`}
                                         >
@@ -655,7 +698,7 @@ export function AgentChatComposer({
                                     {onRemoveAttachment && item.status !== "uploading" ? (
                                         <button
                                             type="button"
-                                            className="group/remove absolute right-0 top-0 z-10 flex size-7 items-start justify-end rounded-full bg-transparent p-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+                                            className="group/remove absolute -right-1.5 -top-1.5 z-10 flex size-7 items-start justify-end rounded-full bg-transparent p-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
                                             style={
                                                 {
                                                     "--remove-surface": theme.node.removeSurface,
@@ -670,8 +713,8 @@ export function AgentChatComposer({
                                             onClick={() => onRemoveAttachment(item.id)}
                                             aria-label={`移除参考素材：${item.name}`}
                                         >
-                                            <span className="grid size-4 place-items-center rounded-full border border-[var(--remove-border)] bg-[var(--remove-surface)] text-[var(--remove-text)] opacity-90 shadow-[0_1px_5px_rgba(15,23,42,.14)] backdrop-blur-md transition-[background-color,border-color,color,box-shadow,opacity,transform] duration-150 group-hover/remove:scale-105 group-hover/remove:border-[var(--remove-hover-border)] group-hover/remove:bg-[var(--remove-hover-surface)] group-hover/remove:text-[var(--remove-hover-text)] group-hover/remove:opacity-100 group-focus-visible/remove:border-[var(--remove-hover-border)] group-focus-visible/remove:bg-[var(--remove-hover-surface)] group-focus-visible/remove:text-[var(--remove-hover-text)] group-focus-visible/remove:opacity-100">
-                                                <X className="size-2" strokeWidth={2.25} aria-hidden="true" />
+                                            <span className="grid size-[18px] place-items-center rounded-full border border-[var(--remove-border)] bg-[var(--remove-surface)] text-[var(--remove-text)] opacity-95 shadow-[0_1px_5px_rgba(15,23,42,.14)] backdrop-blur-md transition-[background-color,border-color,color,box-shadow,opacity,transform] duration-150 group-hover/remove:scale-105 group-hover/remove:border-[var(--remove-hover-border)] group-hover/remove:bg-[var(--remove-hover-surface)] group-hover/remove:text-[var(--remove-hover-text)] group-hover/remove:opacity-100 group-focus-visible/remove:border-[var(--remove-hover-border)] group-focus-visible/remove:bg-[var(--remove-hover-surface)] group-focus-visible/remove:text-[var(--remove-hover-text)] group-focus-visible/remove:opacity-100">
+                                                <X className="size-2.5" strokeWidth={2.25} aria-hidden="true" />
                                             </span>
                                         </button>
                                     ) : null}
@@ -694,7 +737,14 @@ export function AgentChatComposer({
                             {hasMentionReferences ? <CanvasAgentMentionPreview segments={mentionSegments} assetsById={mentionAssetsById} previewRef={mentionHighlightRef} scrollTop={textareaRef.current?.scrollTop || 0} theme={theme} /> : null}
                             <textarea
                                 ref={textareaRef}
+                                rows={1}
                                 value={prompt}
+                                disabled={disabled}
+                                aria-label="给 Agent 的消息"
+                                data-canvas-agent-textarea
+                                enterKeyHint="send"
+                                onCompositionStart={composition.onCompositionStart}
+                                onCompositionEnd={composition.onCompositionEnd}
                                 onFocus={() => {
                                     if (mentionBlurTimeoutRef.current !== null) window.clearTimeout(mentionBlurTimeoutRef.current);
                                     mentionBlurTimeoutRef.current = null;
@@ -716,7 +766,7 @@ export function AgentChatComposer({
                                     if (mentionHighlightRef.current) mentionHighlightRef.current.style.transform = `translate3d(0, -${event.currentTarget.scrollTop}px, 0)`;
                                 }}
                                 onPaste={(event) => {
-                                    if (!onAddFiles) return;
+                                    if (!onAddFiles || attachLocked) return;
                                     const images = clipboardImageFiles(event.clipboardData);
                                     if (!images.length) return;
                                     event.preventDefault();
@@ -736,53 +786,88 @@ export function AgentChatComposer({
                                         closeMention();
                                         return;
                                     }
-                                    if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey) return;
+                                    if (composition.keyAction(event) !== "submit") return;
                                     event.preventDefault();
                                     if (mentionQuery !== null && mentionCandidates.length) {
                                         selectMentionAsset(mentionCandidates[0]);
                                         return;
                                     }
-                                    void onSubmit();
+                                    if (canSubmit) void onSubmit();
                                 }}
-                                className="thin-scrollbar relative z-[1] block max-h-36 min-h-20 w-full resize-none border-0 bg-transparent px-1 py-1 text-[15px] leading-6 outline-none placeholder:opacity-60"
-                                style={{ color: theme.node.text, caretColor: theme.node.text }}
+                                className="thin-scrollbar relative z-[1] block w-full resize-none border-0 bg-transparent px-1 py-1 text-[14.5px] leading-6 outline-none placeholder:opacity-60 disabled:cursor-not-allowed"
+                                style={{ color: theme.node.text, caretColor: theme.node.text, minHeight: COMPOSER_MIN_HEIGHT, maxHeight: COMPOSER_MAX_HEIGHT }}
                                 placeholder={placeholder}
                             />
                         </div>
                     </Popover>
                 </div>
-                <div className="mt-2 flex min-w-0 items-center gap-2" data-canvas-agent-toolbar>
+                {isDragActive ? (
+                    <div className="pointer-events-none absolute inset-1 z-[2] grid place-items-center rounded-2xl border border-dashed text-[12.5px] font-medium" style={{ borderColor: BRAND_COLOR, color: BRAND_COLOR, background: "rgba(226,103,31,.06)" }}>
+                        松开即可添加参考图
+                    </div>
+                ) : null}
+                <div className="mt-1 flex h-8 min-w-0 items-center gap-1" data-canvas-agent-toolbar>
                     {/* 参考素材入口固定在输入卡左下角 */}
                     {onAddFiles ? (
-                        <Tooltip title={uploading ? "正在上传图片" : attachments.length ? "继续添加参考素材" : "添加参考素材"}>
+                        <Tooltip title={attachLabel}>
                             <button
                                 type="button"
-                                className="grid size-8 shrink-0 place-items-center rounded-lg transition hover:opacity-70 disabled:opacity-40"
-                                disabled={sending}
+                                className="canvas-agent-composer-icon grid size-8 shrink-0 place-items-center rounded-[10px] transition disabled:cursor-not-allowed disabled:opacity-40"
+                                disabled={attachLocked}
                                 style={{ color: theme.node.muted }}
                                 onClick={() => fileInputRef.current?.click()}
                                 aria-label={uploading ? "正在上传图片" : attachments.length ? "继续添加参考素材" : "添加参考素材"}
                             >
-                                {uploading ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
+                                {uploading ? <LoaderCircle className="size-4 animate-spin" /> : <ImagePlus className="size-[17px]" strokeWidth={1.8} />}
                             </button>
                         </Tooltip>
                     ) : null}
-                    <div className="min-w-0 flex-1 overflow-hidden py-0.5">{left}</div>
-                    <Button
-                        type="primary"
-                        shape="circle"
-                        className="canvas-agent-send !h-9 !w-9 !min-w-9 !shrink-0"
-                        style={{ background: canSubmit ? "#e2671f" : undefined, borderColor: canSubmit ? "#e2671f" : undefined, color: canSubmit ? "#fff" : undefined, boxShadow: canSubmit ? "0 6px 16px -8px rgba(226,103,31,.9)" : undefined }}
-                        disabled={!canSubmit}
-                        icon={sending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-                        onClick={() => void onSubmit()}
-                        aria-label="发送"
-                    />
+                    <div className="min-w-0 flex-1 overflow-hidden">{left}</div>
+                    {showStop ? (
+                        <Tooltip title={sending ? "停止这一轮" : "停止（输入文字可补充要求）"}>
+                            <button
+                                type="button"
+                                data-canvas-agent-stop
+                                className="canvas-agent-stop grid size-8 shrink-0 place-items-center rounded-full text-white transition hover:opacity-85 disabled:opacity-50"
+                                style={{ background: theme.node.text }}
+                                disabled={stopping}
+                                onClick={() => onStop?.()}
+                                aria-label="停止"
+                            >
+                                {stopping ? <LoaderCircle className="size-4 animate-spin" style={{ color: theme.toolbar.panel }} /> : <Square className="size-3 fill-current" style={{ color: theme.toolbar.panel }} />}
+                            </button>
+                        </Tooltip>
+                    ) : (
+                        <button
+                            type="button"
+                            data-canvas-agent-send={canSubmit ? "ready" : "idle"}
+                            className="canvas-agent-send grid size-8 shrink-0 place-items-center rounded-full transition disabled:cursor-not-allowed"
+                            style={canSubmit ? { background: BRAND_COLOR, color: "#fff", boxShadow: "0 6px 16px -8px rgba(226,103,31,.9)" } : { background: theme.node.fill, color: theme.node.muted }}
+                            aria-label={running ? "发送补充要求" : "发送"}
+                            disabled={!canSubmit}
+                            onClick={() => void onSubmit()}
+                        >
+                            {sending && !running ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" strokeWidth={2.2} />}
+                        </button>
+                    )}
                 </div>
             </div>
         </div>
     );
 }
+
+const BRAND_COLOR = "#e2671f";
+
+/** 输入框占位文字随场景变化：新需求 / 回答提问 / 规划中补充要求 / 生成中只能停止 / 等确认。 */
+export function canvasAgentComposerPlaceholder({ running, canSteer, answering, awaitingConfirmation }: { running?: boolean; canSteer?: boolean; answering?: boolean; awaitingConfirmation?: boolean }) {
+    if (!running) return "描述你想在画布上做什么，Shift+Enter 换行";
+    if (awaitingConfirmation) return "先确认上面的报价，或点停止取消这一轮";
+    if (answering) return "直接写下你的回答，或补充要求";
+    if (canSteer) return "补充要求，Agent 会在下一步读到";
+    return "正在生成中，可以随时停止";
+}
+const COMPOSER_MIN_HEIGHT = 32;
+const COMPOSER_MAX_HEIGHT = 200;
 
 export function AgentPanelTabs<T extends string>({
     value,

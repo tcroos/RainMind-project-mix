@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { LoaderCircle, MessageCircleQuestion, Sparkles, Wand2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CornerDownLeft, LoaderCircle, MessageCircleQuestion, Sparkles, Wand2 } from "lucide-react";
 
 import type { canvasThemes } from "@/lib/canvas-theme";
 import type { CanvasAgentProcessQuestion, CanvasAgentQuestionAnswer, CanvasAgentQuestionChoice, CanvasAgentStoryboardShot } from "./canvas-agent-process";
+import { useAgentInputComposition, useAutoGrowTextarea } from "./canvas-agent-input";
 import { CanvasAgentStoryboardEditor } from "./canvas-agent-storyboard-editor";
 
 type Theme = (typeof canvasThemes)[keyof typeof canvasThemes];
@@ -120,8 +121,20 @@ export function CanvasAgentQuestionCard({
         setCustom((current) => ({ ...current, [itemId]: "" }));
     };
     const canSubmit = !busy && answers.length > 0;
+    const cardRef = useRef<HTMLDivElement>(null);
+    /* 自由输入里按 Enter：这一题写好了——都答完就提交整张卡，否则跳到下一道还没答的题 */
+    const enterAnswer = (itemId: string) => {
+        if (busy) return;
+        const next = canvasAgentQuestionEnterTarget(question, answers, itemId);
+        if (next === "stay") return;
+        if (next === "submit") {
+            if (answers.length) onSubmit(answers);
+            return;
+        }
+        cardRef.current?.querySelector<HTMLTextAreaElement>(`[data-canvas-agent-question-input="${next}"]`)?.focus();
+    };
     return (
-        <div data-canvas-agent-question={question.id} data-staged={staged ? "true" : "false"} className="mt-2 rounded-xl border p-3 text-[13px] leading-5" style={{ borderColor: theme.node.stroke, color: theme.node.text, background: theme.node.panel }}>
+        <div ref={cardRef} data-canvas-agent-question={question.id} data-staged={staged ? "true" : "false"} className="mt-2 rounded-xl border p-3 text-[13px] leading-5" style={{ borderColor: theme.node.stroke, color: theme.node.text, background: theme.node.panel }}>
             <div className="flex items-center gap-1.5 text-[12px]" style={{ color: muted }}>
                 <MessageCircleQuestion className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate">{stageLabel ? `视频创作 · ${stageLabel}` : "Agent 想先确认几件事"}</span>
@@ -194,31 +207,25 @@ export function CanvasAgentQuestionCard({
                                     })}
                                 </div>
                             ) : null}
-                            <div className="mt-1.5 flex items-center gap-1.5">
-                                <input
-                                    type="text"
+                            <div className="mt-1.5 flex items-start gap-1.5">
+                                <QuestionFreeText
+                                    itemId={item.id}
                                     value={custom[item.id] || ""}
                                     disabled={busy}
-                                    maxLength={500}
                                     placeholder={choices.length || item.shots?.length ? "或者写下你的想法" : "填写你的回答"}
-                                    data-canvas-agent-question-input={item.id}
-                                    className="min-w-0 flex-1 rounded-lg border bg-transparent px-2.5 py-1 text-[12.5px] outline-none focus:border-[#e2671f]"
-                                    style={{ borderColor: theme.node.stroke, color: theme.node.text }}
-                                    onChange={(event) => {
-                                        const value = event.target.value;
+                                    theme={theme}
+                                    onChange={(value) => {
                                         setCustom((current) => ({ ...current, [item.id]: value }));
                                         if (value.trim()) setDelegated((current) => ({ ...current, [item.id]: false }));
                                     }}
-                                    onKeyDown={(event) => {
-                                        if (event.key === "Enter" && !event.nativeEvent.isComposing && answers.length && !busy) onSubmit(answers);
-                                    }}
+                                    onEnter={() => enterAnswer(item.id)}
                                 />
                                 <button
                                     type="button"
                                     disabled={busy}
                                     data-canvas-agent-question-delegate={item.id}
                                     aria-pressed={isDelegated}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[12px] transition hover:opacity-80 disabled:opacity-50"
+                                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[10px] border px-2.5 text-[12px] transition hover:opacity-80 disabled:opacity-50"
                                     style={{ borderColor: isDelegated ? BRAND : theme.node.stroke, color: isDelegated ? BRAND : muted, background: isDelegated ? "rgba(226,103,31,.08)" : undefined }}
                                     onClick={() => delegate(item.id)}
                                     title="这个问题交给 Agent 决定"
@@ -262,6 +269,50 @@ export function CanvasAgentQuestionCard({
                     {submitting === "answer" ? <LoaderCircle className="inline size-3.5 animate-spin" /> : null} {question.questions.some((item) => item.shots?.length) ? "确认分镜" : "回答"}
                 </button>
             </div>
+        </div>
+    );
+}
+
+/** 自由输入 Enter 之后去哪：每道题都有回答就提交；这一题答了、还有别的没答就聚焦下一道；这一题还空着就不动。 */
+export function canvasAgentQuestionEnterTarget(question: Pick<CanvasAgentProcessQuestion, "questions">, answers: Pick<CanvasAgentQuestionAnswer, "id">[], itemId: string): "submit" | "stay" | string {
+    const answered = new Set(answers.map((item) => item.id));
+    const ids = question.questions.map((item) => item.id);
+    if (ids.every((id) => answered.has(id))) return "submit";
+    if (!answered.has(itemId)) return "stay";
+    const start = Math.max(0, ids.indexOf(itemId));
+    return [...ids.slice(start + 1), ...ids.slice(0, start)].find((id) => !answered.has(id)) || "submit";
+}
+
+/** 提问卡里的自由回答：单行起步，随内容长到约五行后滚动；Enter 提交这一题，Shift+Enter 换行，输入法组字中不提交。 */
+function QuestionFreeText({ itemId, value, disabled, placeholder, theme, onChange, onEnter }: { itemId: string; value: string; disabled?: boolean; placeholder: string; theme: Theme; onChange: (value: string) => void; onEnter: () => void }) {
+    const ref = useRef<HTMLTextAreaElement>(null);
+    const composition = useAgentInputComposition();
+    useAutoGrowTextarea(ref, value, 32, 116);
+    const filled = Boolean(value.trim());
+    return (
+        <div className="relative min-w-0 flex-1">
+            <textarea
+                ref={ref}
+                rows={1}
+                value={value}
+                disabled={disabled}
+                maxLength={500}
+                placeholder={placeholder}
+                enterKeyHint="done"
+                aria-label={placeholder}
+                data-canvas-agent-question-input={itemId}
+                className="canvas-agent-inline-input thin-scrollbar block w-full resize-none rounded-[10px] border py-[5px] pl-2.5 pr-7 text-[12.5px] leading-5 outline-none placeholder:opacity-55 disabled:opacity-50"
+                style={{ borderColor: filled ? "rgba(226,103,31,.45)" : theme.node.stroke, color: theme.node.text, background: theme.toolbar.panel }}
+                onCompositionStart={composition.onCompositionStart}
+                onCompositionEnd={composition.onCompositionEnd}
+                onChange={(event) => onChange(event.target.value)}
+                onKeyDown={(event) => {
+                    if (composition.keyAction(event) !== "submit") return;
+                    event.preventDefault();
+                    onEnter();
+                }}
+            />
+            {filled ? <CornerDownLeft className="pointer-events-none absolute bottom-[9px] right-2.5 size-3" style={{ color: theme.node.muted }} aria-hidden="true" /> : null}
         </div>
     );
 }

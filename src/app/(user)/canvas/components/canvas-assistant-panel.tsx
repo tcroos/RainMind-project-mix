@@ -28,7 +28,7 @@ import { canvasAgentTimelineScrollSignature, canSteerCanvasAgentProcess, compact
 import { estimateCreativeVideoCost } from "@/lib/creative-video-estimate";
 import type { CreativeModelCapabilityOption } from "@/lib/creative-model-capabilities";
 import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
-import { AgentChatComposer, AgentChatMessage } from "./canvas-agent-chat-ui";
+import { AgentChatComposer, AgentChatMessage, canvasAgentComposerPlaceholder } from "./canvas-agent-chat-ui";
 import { useCanvasAgentAttachments } from "./use-canvas-agent-attachments";
 import { useCanvasAgentMessageScroll } from "./use-canvas-agent-message-scroll";
 import { CANVAS_AGENT_PANEL_MOTION_MS } from "./canvas-agent-panel-motion";
@@ -658,6 +658,19 @@ export function CanvasAssistantPanel({
         }
     };
 
+    /* 输入框的停止键：等报价 / 删除确认时走取消确认，其余直接取消这一轮 */
+    const [stoppingRun, setStoppingRun] = useState(false);
+    const stopRun = async () => {
+        if (stoppingRun) return;
+        setStoppingRun(true);
+        try {
+            if (activeRunState?.run?.status === "awaiting_confirmation") await cancelRunQuote();
+            else await controlRun("cancel");
+        } finally {
+            setStoppingRun(false);
+        }
+    };
+
     const controlRun = async (action: "pause" | "resume" | "cancel") => {
         const session = activeSession;
         const run = activeRunState;
@@ -1007,7 +1020,10 @@ export function CanvasAssistantPanel({
                         mentionAssets={mentionAssets}
                         selectedReferenceIds={selectedMediaReferenceIds}
                         sending={isRunning && !canSteer}
-                        placeholder={canSteer ? (pendingQuestion ? "直接回答 Agent 的问题，或补充要求" : "补充要求，Agent 会在下一步读到") : "描述你想让 Agent 如何操作画布"}
+                        running={isRunning}
+                        stopping={stoppingRun}
+                        onStop={() => void stopRun()}
+                        placeholder={canvasAgentComposerPlaceholder({ running: isRunning, canSteer, answering: Boolean(pendingQuestion), awaitingConfirmation: activeRunState?.run?.status === "awaiting_confirmation" })}
                         theme={theme}
                         onPromptChange={setPrompt}
                         onSubmit={submit}

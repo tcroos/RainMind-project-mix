@@ -52,3 +52,16 @@ describe("结构化提问卡片", async () => {
         ]);
     });
 });
+
+describe("提问卡自由输入的 Enter", async () => {
+    const { canvasAgentQuestionEnterTarget } = await import("./canvas-agent-question-card");
+    const question = { questions: [{ id: "q1", question: "类型？" }, { id: "q2", question: "时长？" }, { id: "q3", question: "画幅？" }] };
+    it("全部答完提交；这一题答了就跳到下一道没答的；这一题还空着就不动", () => {
+        expect(canvasAgentQuestionEnterTarget(question, [{ id: "q1" }, { id: "q2" }, { id: "q3" }], "q2")).toBe("submit");
+        expect(canvasAgentQuestionEnterTarget(question, [{ id: "q1" }], "q1")).toBe("q2");
+        expect(canvasAgentQuestionEnterTarget(question, [{ id: "q1" }, { id: "q3" }], "q3")).toBe("q2");
+        expect(canvasAgentQuestionEnterTarget(question, [{ id: "q1" }], "q2")).toBe("stay");
+        expect(canvasAgentQuestionEnterTarget({ questions: [{ id: "q1", question: "x" }] }, [{ id: "q1" }], "q1")).toBe("submit");
+    });
+});
+

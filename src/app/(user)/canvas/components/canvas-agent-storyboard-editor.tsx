@@ -1,8 +1,10 @@
 "use client";
 
+import { useRef, type CSSProperties } from "react";
 import { Minus, Plus, Trash2 } from "lucide-react";
 
 import type { canvasThemes } from "@/lib/canvas-theme";
+import { useAutoGrowTextarea } from "./canvas-agent-input";
 import type { CanvasAgentStoryboardShot } from "./canvas-agent-process";
 
 type Theme = (typeof canvasThemes)[keyof typeof canvasThemes];
@@ -62,7 +64,7 @@ export function CanvasAgentStoryboardEditor({
 }) {
     const totals = storyboardTotals(shots, estimateShotPoints);
     const fieldStyle = { borderColor: theme.node.stroke, color: theme.node.text };
-    const field = "min-w-0 rounded-md border bg-transparent px-2 py-0.5 text-[12px] outline-none focus:border-[#e2671f] disabled:opacity-60";
+    const field = "canvas-agent-inline-input min-w-0 rounded-md border bg-transparent px-2 py-0.5 text-[12px] outline-none disabled:opacity-60";
     return (
         <div data-canvas-agent-storyboard className="mt-2 min-w-0">
             <ol className="flex flex-col gap-2">
@@ -101,7 +103,7 @@ export function CanvasAgentStoryboardEditor({
                                 <Trash2 className="size-3.5" />
                             </button>
                         </div>
-                        <textarea aria-label={`镜头 ${index + 1} 画面`} disabled={disabled} value={shot.content} rows={2} maxLength={400} placeholder="画面内容" className={`${field} mt-1.5 block w-full resize-none leading-[18px]`} style={fieldStyle} onChange={(event) => onChange(updateStoryboardShot(shots, index, { content: event.target.value }))} />
+                        <StoryboardContentField label={`镜头 ${index + 1} 画面`} disabled={disabled} value={shot.content} className={`${field} mt-1.5 block w-full resize-none leading-[18px]`} style={fieldStyle} onChange={(content) => onChange(updateStoryboardShot(shots, index, { content }))} />
                         <div className="mt-1.5 grid grid-cols-[minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1.4fr)] gap-1.5">
                             <input aria-label={`镜头 ${index + 1} 景别`} disabled={disabled} value={shot.shotSize || ""} maxLength={20} placeholder="景别" className={field} style={fieldStyle} onChange={(event) => onChange(updateStoryboardShot(shots, index, { shotSize: event.target.value }))} />
                             <input aria-label={`镜头 ${index + 1} 运镜`} disabled={disabled} value={shot.camera || ""} maxLength={40} placeholder="运镜" className={field} style={fieldStyle} onChange={(event) => onChange(updateStoryboardShot(shots, index, { camera: event.target.value }))} />
@@ -129,3 +131,11 @@ export function CanvasAgentStoryboardEditor({
         </div>
     );
 }
+
+/** 画面内容：随内容增长（两行起，最多约六行后滚动）。 */
+function StoryboardContentField({ label, value, disabled, className, style, onChange }: { label: string; value: string; disabled?: boolean; className: string; style: CSSProperties; onChange: (value: string) => void }) {
+    const ref = useRef<HTMLTextAreaElement>(null);
+    useAutoGrowTextarea(ref, value, 40, 112);
+    return <textarea ref={ref} aria-label={label} disabled={disabled} value={value} rows={2} maxLength={400} placeholder="画面内容" className={className} style={style} onChange={(event) => onChange(event.target.value)} />;
+}
+
