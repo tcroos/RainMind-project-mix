@@ -2,7 +2,7 @@
 
 import { Button, Popover } from "antd";
 import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal, Layers, Orbit } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 type ModelHealthMap = Record<string, { successRate: number; avgLatencyMs: number; hourlyRates: number[] }>;
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
@@ -53,6 +53,7 @@ export function CreativeGenerationControls({
     onChangeGenerationPreference: (capability: MediaCapability, patch: Record<string, string | number | boolean>) => void;
 }) {
     const [modelPickerOpen, setModelPickerOpen] = useState(false);
+    const tierStripRef = useRef<HTMLDivElement | null>(null);
     const [countPickerOpen, setCountPickerOpen] = useState(false);
     const [referencePickerOpen, setReferencePickerOpen] = useState(false);
     const [durationPickerOpen, setDurationPickerOpen] = useState(false);
@@ -190,11 +191,14 @@ export function CreativeGenerationControls({
                 autoAdjustOverflow={creativeComposerPopoverOverflow(placement)}
                 arrow={false}
                 open={modelPickerOpen}
-                onOpenChange={setModelPickerOpen}
+                onOpenChange={(open) => {
+                    setModelPickerOpen(open);
+                    if (open && tierStripRef.current) tierStripRef.current.scrollLeft = 0;
+                }}
                 styles={{ container: { padding: 12, borderRadius: 16 } }}
                 content={
                     <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[480px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
-                        <div className="hide-scrollbar mb-2.5 flex flex-nowrap gap-2 overflow-x-auto">
+                        <div ref={tierStripRef} className="hide-scrollbar mb-2.5 flex flex-nowrap gap-2 overflow-x-auto">
                             {modelCapabilities.length > 1
                                 ? modelCapabilities.map((capability) => (
                                       <button
