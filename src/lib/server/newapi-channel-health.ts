@@ -1,9 +1,9 @@
 /**
- * New-API 模型性能指标数据源（每个模型自己的真实状态）。
+ * New-API 模型性能数据透传（不做任何健康判定，只同步人家算好的结果）。
  *
  * 数据源：GET /api/perf-metrics/summary?hours=24
- * 返回按 model_name 聚合的 success_rate / avg_latency_ms / avg_tps / recent_success_series。
- * 这才是「具体模型的状态 + 健康率 + 耗时」，不是渠道级探测结果。
+ * 返回的每个模型：success_rate / avg_latency_ms / avg_tps / recent_success_series。
+ * 本模块只做：拉取 + 缓存 + 按模型名建索引 + 把稀疏的小时序列补成 24 根柱子。
  *
  * 环境变量（不进代码库，写在 .env.local）：
  *   VOZEB_PRO_NEWAPI_BASE_URL  例 http://127.0.0.1:13002
@@ -11,11 +11,9 @@
  */
 
 export type ModelHealth = {
-    status: "healthy" | "degraded" | "down" | "unknown";
-    successRate: number | null;      // 0-100
-    avgLatencyMs: number | null;
-    avgTps: number | null;
-    sampleCount: number;
+    successRate: number;             // new-api 算好的 24h 成功率 0-100
+    avgLatencyMs: number;            // new-api 算好的平均延迟 ms
+    hourlyRates: number[];           // 24 根柱子：按小时的成功率
 };
 
 export type ModelHealthMap = Record<string, ModelHealth>;
@@ -24,20 +22,20 @@ type PerfModel = {
     model_name: string;
     success_rate?: number;
     avg_latency_ms?: number;
-    avg_tps?: number;
     recent_success_series?: Array<{ ts: number; success_rate: number }>;
 };
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
-const SLOW_THRESHOLD_MS = 30000; // 图片/视频模型慢，30s 以上算偏慢
+const CACHE_TTL_MS = 5 * 60 * 1000; // 对齐 new-api 的 flush 间隔
+const HOURS = 24;
 
 let cache: { at: number; data: ModelHealthMap } | null = null;
 let inflight: Promise<ModelHealthMap> | null = null;
 
 function config() {
-    const baseUrl = (process.env.VOZEB_PRO_NEWAPI_BASE_URL || "").trim().replace(/\/+$/, "");
-    const token = (process.env.VOZEB_PRO_NEWAPI_TOKEN || "").trim();
-    return { baseUrl, token };
+    return {
+        baseUrl: (process.env.VOZEB_PRO_NEWAPI_BASE_URL || "").trim().replace(/\/+$/, ""),
+        token: (process.env.VOZEB_PRO_NEWAPI_TOKEN || "").trim(),
+    };
 }
 
 export function isNewApiHealthConfigured() {
@@ -45,13 +43,23 @@ export function isNewApiHealthConfigured() {
     return Boolean(baseUrl && token);
 }
 
-function statusOf(rate: number, latency: number): ModelHealth["status"] {
-    if (rate < 50) return "down";
-    if (rate < 95 || latency > SLOW_THRESHOLD_MS) return "degraded";
-    return "healthy";
+/** 把稀疏的 {ts, success_rate} 补成 24 小时序列；无数据的小时用整体成功率填充 */
+function toHourlyRates(series: Array<{ ts: number; success_rate: number }> | undefined, overall: number): number[] {
+    const byHour = new Map<number, number>();
+    for (const point of series || []) {
+        const hour = Math.floor(Number(point.ts) / 3600);
+        byHour.set(hour, Number(point.success_rate));
+    }
+    const nowHour = Math.floor(Date.now() / 1000 / 3600);
+    const rates: number[] = [];
+    for (let i = HOURS - 1; i >= 0; i -= 1) {
+        const hour = nowHour - i;
+        rates.push(byHour.get(hour) ?? overall);
+    }
+    return rates;
 }
 
-/** 拉取每个模型的性能指标，按模型名索引 */
+/** 拉取性能数据，按模型名索引。失败时沿用旧缓存；不抛错、不影响主流程。 */
 export async function getNewApiModelHealth(): Promise<ModelHealthMap> {
     if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.data;
     if (inflight) return inflight;
@@ -63,7 +71,7 @@ export async function getNewApiModelHealth(): Promise<ModelHealthMap> {
                 cache = { at: Date.now(), data: {} };
                 return cache.data;
             }
-            const response = await fetch(`${baseUrl}/api/perf-metrics/summary?hours=24`, {
+            const response = await fetch(`${baseUrl}/api/perf-metrics/summary?hours=${HOURS}`, {
                 headers: { Authorization: `Bearer ${token}` },
                 signal: AbortSignal.timeout(8000),
                 cache: "no-store",
@@ -77,14 +85,10 @@ export async function getNewApiModelHealth(): Promise<ModelHealthMap> {
                 const name = (item.model_name || "").trim().toLowerCase();
                 if (!name) continue;
                 const rate = Number(item.success_rate) || 0;
-                const latency = Number(item.avg_latency_ms) || 0;
-                const series = item.recent_success_series || [];
                 map[name] = {
-                    status: statusOf(rate, latency),
                     successRate: rate,
-                    avgLatencyMs: latency || null,
-                    avgTps: Number(item.avg_tps) || null,
-                    sampleCount: series.length,
+                    avgLatencyMs: Number(item.avg_latency_ms) || 0,
+                    hourlyRates: toHourlyRates(item.recent_success_series, rate),
                 };
             }
             cache = { at: Date.now(), data: map };

@@ -3,7 +3,7 @@
 import { Button, Popover } from "antd";
 import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal, Layers, Orbit } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-type ModelHealthMap = Record<string, { status: string; successRate: number | null; avgLatencyMs: number | null; avgTps: number | null; sampleCount: number }>;
+type ModelHealthMap = Record<string, { successRate: number; avgLatencyMs: number; hourlyRates: number[] }>;
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
 import { normalizeVideoTiers } from "@/lib/video-tier-config";
@@ -505,24 +505,28 @@ function BrandIcon({ path }: { path: string }) {
 }
 
 
-/* 模型健康状态三栏：状态 / 成功率 / 耗时条（数据源：new-api 模型性能指标） */
+/* 模型状态三栏：状态(24根柱子) / 成功率 / 延迟 —— 数据全部来自 new-api，颜色规则：>=95绿 / 85~95黄 / <85红 */
 function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
-    if (!health || health.status === "unknown" || health.sampleCount === 0) return null;
-    const statusText = health.status === "healthy" ? "正常" : health.status === "degraded" ? "偏慢" : "异常";
-    const rate = health.successRate ?? 0;
-    const sec = (health.avgLatencyMs ?? 0) / 1000;
-    const bars = health.status === "healthy" ? 12 : health.status === "degraded" ? 8 : 2;
-    const tone = health.status === "healthy" ? "bg-emerald-500" : health.status === "degraded" ? "bg-amber-500" : "bg-red-500";
+    if (!health || !health.hourlyRates?.length) return null;
+    const barColor = (rate: number) => (rate >= 95 ? "bg-emerald-500" : rate >= 85 ? "bg-amber-500" : "bg-red-500");
+    const rateText = `${health.successRate.toFixed(2)}%`;
+    const sec = health.avgLatencyMs > 0 ? `${(health.avgLatencyMs / 1000).toFixed(2)}s` : "—";
+    const rateColor = health.successRate >= 95 ? "text-emerald-500" : health.successRate >= 85 ? "text-amber-500" : "text-red-500";
     return (
-        <span className="ml-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5" title={`${statusText} · 成功率 ${rate.toFixed(2)}% · 平均耗时 ${sec.toFixed(3)}s`}>
-            <span className="text-[10px] text-[var(--ink-2)]">{statusText}</span>
-            <span className="text-[10px] font-medium text-[var(--ink-1)]">{rate.toFixed(2)}%</span>
-            <span className="flex items-end gap-[1px]">
-                {Array.from({ length: 12 }, (_, i) => (
-                    <span key={i} className={`inline-block w-[2px] rounded-sm ${i < bars ? tone : "bg-[var(--border)]"}`} style={{ height: 12 }} />
-                ))}
+        <span className="ml-1.5 inline-flex shrink-0 items-center gap-2" title={`成功率 ${rateText} · 平均延迟 ${sec}`}>
+            <span className="inline-flex flex-col gap-0.5">
+                <span className="text-[10px] leading-none text-[var(--ink-2)]">状态</span>
+                <span className="flex h-3 w-24 items-center gap-px" role="img" aria-label="成功率">
+                    {health.hourlyRates.map((rate, i) => (
+                        <span key={i} className={`h-full w-[3px] shrink-0 rounded-xs ${barColor(rate)}`} aria-hidden="true" />
+                    ))}
+                </span>
             </span>
-            <span className="text-[10px] tabular-nums text-[var(--ink-2)]">{sec.toFixed(3)}</span>
+            <span className={`text-[11px] font-medium tabular-nums ${rateColor}`}>{rateText}</span>
+            <span className="inline-flex flex-col gap-0.5">
+                <span className="text-[10px] leading-none text-[var(--ink-2)]">延迟</span>
+                <span className="font-mono text-[11px] tabular-nums text-[var(--ink-1)]">{sec}</span>
+            </span>
         </span>
     );
 }
