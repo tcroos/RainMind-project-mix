@@ -408,3 +408,4 @@ main 已由 ruleset `main protection` 保护。四个助手一律照下面执行
 - [12/03 07:11] OWNER-CANVAS（子代理 impl，未提交）跨域/共管记账 — PAGES 域 create/page.tsx（画布种子带参考图，草稿图先上传到画布会话）+ 新增 create/create-canvas-seed-images.ts(+test)；共管 components/agent/ 新增 creative-run-delete-confirmation.tsx；共享层 services/api/creative.ts（deleteConfirmation 字段、confirm 带 deleteDigest，只加可选参数）、lib/canvas-agent-seed.ts（images 字段）；删除 lib/server/agent-run-direct-context.ts(+test)。
 - [02:35] OWNER-AUTOMATION 新增 `.github/workflows/ci.yml` 与 §10 契约：PR 门禁强制 typecheck / lint / vitest（单测统一 `VOZEB_PRO_DATABASE_PROVIDER=file`，并排除 6 个依赖仓库外路径的部署契约用例，原因写在 ci.yml 注释里）；未改任何业务代码，own 分支 `ci/quality-gates`
 
+- [12/06 01:50] OWNER-CANVAS（Hark 代理，分支 `agent/canvas-agent-steer-ask-1206`，叠在 PR #26 上，待人审）共管层记账 — `src/services/api/creative.ts`（`f6f4405`，单独提交）：新增 `steerCreativeAgentRun` / `answerCreativeAgentRunQuestion` 与 `CreativeAgentRun.pendingQuestion` 可选字段，只加不改、向后兼容。其余改动均在画布域与 agent 服务端（`f83bdbf`）
