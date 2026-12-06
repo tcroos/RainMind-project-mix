@@ -21,8 +21,11 @@ export function creativeAgentModelsFromConfig(config: AiConfig, capabilities: Cr
     );
     // 兜底：后台 logicalModels 里已配置但渠道未配的模型也要展示，否则"官方原生"等档位会因没模型而消失
     const seen = new Set(base.map((item) => `${item.capability}:${item.id.toLowerCase()}`));
+    // 只兜底后台已明确配置 tier 的模型（渠道没配的也要展示，否则档位 tab 消失）；
+    // tier 未配置的模型不兜底——它不属于任何档位，不该出现在前端列表里。
     const extras = (config.logicalModels || []).filter((model) => {
         if (!model.capability || !capabilities.includes(model.capability as any)) return false;
+        if (!model.tier) return false;
         return !seen.has(`${model.capability}:${model.id.toLowerCase()}`);
     }).map((model) => ({ id: model.id, capability: model.capability as any }));
     const merged = [...base, ...extras];

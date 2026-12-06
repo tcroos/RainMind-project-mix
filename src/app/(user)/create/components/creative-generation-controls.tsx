@@ -177,7 +177,7 @@ export function CreativeGenerationControls({
         if (activeCapability === "video") {
             const active = activeVideoTierId || videoGroupSummaries[0]?.id;
             if (active) return base.filter((model) => videoGroupOf(model) === active);
-            return base;
+            return base.filter((model) => videoGroupOf(model) !== null);
         }
         return base;
     }, [models, activeCapability, activeImageTierId, activeVideoTierId, videoGroupSummaries, videoGroupOf]);
