@@ -136,8 +136,18 @@ export function CreativeGenerationControls({
             for (const tier of videoTiers) {
                 if (videoTierMatchesModel(tier, { tier: modelTier })) return tier.id;
             }
-            // 没匹配到档位的模型归到第一个可用档位，保证不被丢弃
-            return videoTiers[0]?.id || "other";
+            // 没配档位的模型：按家族推断，避免全部堆到官方原生污染该档
+            const family = videoModelFamily(model.id || model.name);
+            const fid = family?.id || "";
+            if (/minimax|h3/i.test(fid)) {
+                const official = videoTiers.find((t) => t.id === "official" || t.modelTier === "official");
+                if (official) return official.id;
+            }
+            if (/seedance|wan|kling|hailuo|veo/i.test(fid) || fid) {
+                const stable = videoTiers.find((t) => t.id === "stable" || t.modelTier === "stable");
+                if (stable) return stable.id;
+            }
+            return videoTiers.find((t) => t.modelTier === "stable")?.id || videoTiers[0]?.id || "other";
         },
         [config, videoTiers],
     );
