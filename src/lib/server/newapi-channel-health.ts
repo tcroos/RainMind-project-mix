@@ -51,12 +51,17 @@ function toHourlyRates(series: Array<{ ts: number; success_rate: number }> | und
         byHour.set(hour, Number(point.success_rate));
     }
     const nowHour = Math.floor(Date.now() / 1000 / 3600);
-    const rates: number[] = [];
+    const hourly: number[] = [];
     for (let i = HOURS - 1; i >= 0; i -= 1) {
         const hour = nowHour - i;
-        rates.push(byHour.get(hour) ?? overall);
+        hourly.push(byHour.get(hour) ?? overall);
     }
-    return rates;
+    // 12 根柱子：每 2 小时合并成 1 根（取两小时平均，1 根 = new-api 的 2 根）
+    const bars: number[] = [];
+    for (let i = 0; i < hourly.length; i += 2) {
+        bars.push(Math.round((hourly[i] + hourly[i + 1]) / 2));
+    }
+    return bars;
 }
 
 /** 拉取性能数据，按模型名索引。失败时沿用旧缓存；不抛错、不影响主流程。 */

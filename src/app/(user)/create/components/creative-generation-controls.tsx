@@ -516,7 +516,7 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
         <span className="ml-1.5 inline-flex shrink-0 items-center gap-2" title={`成功率 ${rateText} · 平均耗时 ${sec}`}>
             <span className="inline-flex flex-col gap-0.5">
                 <span className={`text-[11px] font-medium leading-none tabular-nums ${rateColor}`}>{rateText}</span>
-                <span className="flex h-3 w-24 items-center gap-px" role="img" aria-label="成功率">
+                <span className="flex h-3 w-12 items-center gap-px" role="img" aria-label="成功率">
                     {health.hourlyRates.map((rate, i) => (
                         <span key={i} className={`h-full w-[3px] shrink-0 rounded-xs ${barColor(rate)}`} aria-hidden="true" />
                     ))}
