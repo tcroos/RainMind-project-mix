@@ -19,24 +19,25 @@ export function useModelHealth(): ModelHealthMap {
     return health;
 }
 
-/** 画布/弹窗里的紧凑健康徽章：状态词+百分比 | 12根柱子 | 耗时 */
+/** 画布状态徽章：底色 + 圆点 + 状态词 | 耗时；成功率与趋势放悬停提示 */
 export function ModelHealthBadgeCompact({ data, compact = false }: { data?: ModelHealth; compact?: boolean }) {
     if (!data || !data.hourlyRates?.length) return null;
     const rate = data.successRate;
     const label = rate >= 95 ? "正常" : rate >= 85 ? "拥挤" : "异常";
-    const toneFor = (r: number) => (r >= 95 ? "var(--status-success, #10b981)" : r >= 85 ? "var(--status-warning, #f59e0b)" : "var(--status-danger, #ef4444)");
-    const color = toneFor(rate);
+    const surfaceFor = (r: number) => (r >= 95 ? "var(--status-success-surface, rgba(16,185,129,0.12))" : r >= 85 ? "var(--status-warning-surface, rgba(245,158,11,0.12))" : "var(--status-danger-surface, rgba(239,68,68,0.12))");
+    const colorFor = (r: number) => (r >= 95 ? "var(--status-success, #10b981)" : r >= 85 ? "var(--status-warning, #f59e0b)" : "var(--status-danger, #ef4444)");
     const sec = data.avgLatencyMs > 0 ? `${(data.avgLatencyMs / 1000).toFixed(2)}s` : "—";
-    const bars = compact ? 6 : 12;
+    const hoverText = `成功率 ${rate.toFixed(2)}% · 平均耗时 ${sec} · 近24小时趋势 ${data.hourlyRates.map((r) => (r >= 95 ? "●" : r >= 85 ? "◐" : "○")).join("")}`;
     return (
-        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap" title={`${label} · 成功率 ${rate.toFixed(2)}% · 平均耗时 ${sec}`}>
-            <span className="font-mono text-[10px] leading-none tabular-nums" style={{ color }}>{label} {rate.toFixed(2)}%</span>
-            <span className="flex h-2.5 items-center gap-px" style={{ width: compact ? 18 : 36 }}>
-                {data.hourlyRates.slice(0, bars).map((r, i) => (
-                    <span key={i} className="h-full shrink-0 rounded-[1px]" style={{ width: compact ? 2 : 3, background: toneFor(r) }} />
-                ))}
-            </span>
-            <span className="font-mono text-[10px] leading-none tabular-nums opacity-70">{sec}</span>
+        <span
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[5px] px-1.5 py-0.5"
+            style={{ background: surfaceFor(rate) }}
+            title={hoverText}
+        >
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: colorFor(rate) }} />
+            <span className="text-[10px] leading-none" style={{ color: colorFor(rate) }}>{label}</span>
+            <span className="h-2.5 w-px shrink-0 opacity-30" style={{ background: colorFor(rate) }} />
+            <span className="font-mono text-[10px] leading-none tabular-nums opacity-80">{sec}</span>
         </span>
     );
 }
