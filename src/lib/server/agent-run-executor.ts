@@ -34,6 +34,7 @@ import { scheduleGenerationTask } from "@/lib/server/generation-task-scheduler";
 import { ModelUnavailableError } from "@/lib/model-availability";
 import { agentUpstreamExcerpt, logAgentUpstreamRaw } from "./agent-run-upstream-log";
 import { previousReviewForPlanner } from "./agent-run-review-correction";
+import { isVideoWorkflowActive, latestVideoWorkflow, mergeVideoWorkflow, publicVideoWorkflow, shouldOfferVideoWorkflow, VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoWorkflowCompletionData, videoWorkflowContextMessage, videoWorkflowInstructions, videoWorkflowPlanNodeIds, withVideoWorkflowArtifacts } from "./agent-video-workflow";
 
 const globalAgentExecutors = globalThis as typeof globalThis & { __vozebProAgentRunControllers?: Map<string, AbortController> };
 const controllers = (globalAgentExecutors.__vozebProAgentRunControllers ??= new Map<string, AbortController>());
@@ -152,17 +153,24 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         if (planningImages.length) plannerContext.input.visualInputs = planningImages.map(({ label, title }, index) => ({ index: index + 1, label, title }));
         if (!(await updateAgentRunById(run.id, { plannerContext: plannerContext.summary }, { type: "skills.selected", data: { skills: skills.map((skill) => ({ id: skill.id, name: skill.name })) } }, ["running"], executionId))) return;
         const plannerRequest = buildAgentRequest(claimed, plannerContext.input);
-        const planningInput = [
+        // 视频引导创作：提到视频或工作流进行中时，系统提示追加内置工作流说明，规划输入追加当前阶段状态。
+        const previousWorkflow = claimed.surface === "canvas" ? latestVideoWorkflow(previousRuns, claimed.id) : undefined;
+        const videoGuided = claimed.surface === "canvas" && shouldOfferVideoWorkflow(claimed.prompt, previousWorkflow);
+        const activeWorkflow = videoGuided && isVideoWorkflowActive(previousWorkflow) ? previousWorkflow : undefined;
+        const workflowContext = activeWorkflow ? videoWorkflowContextMessage(activeWorkflow, claimed.snapshot) : undefined;
+        const planningInput: Array<{ role: string; content: string; images?: string[] }> = [
             {
                 role: "system",
-                content: agentPlannerSystemPrompt(claimed.surface, fallbackExample, settings.site.title, skills),
+                content: `${agentPlannerSystemPrompt(claimed.surface, fallbackExample, settings.site.title, skills)}${videoGuided ? `\n\n${videoWorkflowInstructions()}` : ""}`,
             },
             {
                 role: "user",
                 content: serializeAgentRequest(plannerRequest),
                 ...(planningImages.length ? { images: planningImages.map((image) => image.url) } : {}),
             },
+            ...(workflowContext ? [{ role: "user", content: workflowContext }] : []),
         ];
+        if (activeWorkflow) await updateAgentRunById(run.id, {}, { type: "run.video_workflow", data: publicVideoWorkflow(activeWorkflow, activeWorkflow.nextStage) }, ["running"], executionId);
         const textOnlyPlanningInput = planningInput.map(({ images: _images, ...message }: { role: string; content: string; images?: string[] }) => message);
         if (
             !(await updateAgentRunById(
@@ -236,7 +244,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         finalTool: agentPlanTool,
                         messages: interaction ? [...planningInput, { role: "user", content: interaction }] : planningInput,
                         drainSteers: () => drainAgentRunSteers(run.id, executionId),
-                        askUser: unsupported ? undefined : (call) => askAgentRunUser(run.id, executionId, call.arguments, { signal: controller.signal }),
+                        askUser: unsupported ? undefined : (call) => askAgentRunUser(run.id, executionId, call.arguments, { signal: controller.signal, ...(videoGuided ? { maxPerRun: VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN } : {}) }),
                         requestStep: (messages, context) =>
                             requestPlanningStepCall({
                                 origin,
@@ -389,18 +397,22 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             await planningEvents.planDraftReset("final", agentPlanDraftItemsFromPlan(plan));
             await planningEvents.flush();
         }
+        // 本轮工作流状态：计划给出的阶段与上一轮合并；进行中却没再填写 = 用户换了话题，工作流结束。
+        const plannedWorkflow = videoGuided ? mergeVideoWorkflow(plan.videoWorkflow, previousWorkflow, run.id) : undefined;
+        const videoWorkflow = plannedWorkflow || (activeWorkflow ? { ...activeWorkflow, nextStage: undefined, abandoned: true, updatedAt: Date.now() } : undefined);
         if (plan.intent === "conversation") {
             const completed = await updateAgentRunById(
                 run.id,
                 {
                     status: "completed",
+                    ...(videoWorkflow ? { videoWorkflow } : {}),
                     tasks: [],
                     reviewed: true,
                     plannerAudit,
                     executionId: undefined,
                     timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now(), allResultsReadyAt: Date.now(), runCompletedAt: Date.now() },
                 },
-                { type: "run.completed", data: { completed: 0, reply: plan.reply?.trim() || conversationFallbackReply(claimed.surface) } },
+                { type: "run.completed", data: { completed: 0, reply: plan.reply?.trim() || conversationFallbackReply(claimed.surface), ...videoWorkflowCompletionData({ videoWorkflow }) } },
                 ["running"],
                 executionId,
             );
@@ -435,6 +447,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 videoQuoteDigest: quotePlan.videoQuoteDigest,
                 deleteConfirmation,
                 pendingCanvasPlan: pendingCanvasPlan(awaitingConfirmation ? quotePlan.videoQuoteDigest || deleteConfirmation?.digest : undefined, event),
+                ...(videoWorkflow ? { videoWorkflow: plannedWorkflow ? withVideoWorkflowArtifacts(plannedWorkflow, videoWorkflowPlanNodeIds(canvasEventOps(event), quotePlan.tasks)) : videoWorkflow } : {}),
                 foundation: plan.foundation,
                 decisions,
                 projectHandoff,
@@ -455,6 +468,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             return;
         }
         planningPersisted = true;
+        if (plannedWorkflow) await updateAgentRunById(run.id, {}, { type: "run.video_workflow", data: publicVideoWorkflow(plannedWorkflow, plannedWorkflow.stage) }, ["running", "awaiting_confirmation"], executionId);
         if (awaitingConfirmation) {
             const awaiting = await updateAgentRunById(run.id, { executionId: undefined }, undefined, ["awaiting_confirmation"], executionId);
             if (!awaiting) return;
@@ -503,6 +517,11 @@ function pendingCanvasPlan(videoQuoteDigest: string | undefined, event: { type: 
     if (!videoQuoteDigest || event.type !== "canvas.ops") return undefined;
     const data = event.data as { ops?: Array<Record<string, unknown>>; reply?: string };
     return data.ops?.length ? { ops: data.ops, ...(data.reply ? { reply: data.reply } : {}) } : undefined;
+}
+
+function canvasEventOps(event: { type: string; data: unknown }) {
+    const ops = event.type === "canvas.ops" ? (event.data as { ops?: unknown }).ops : undefined;
+    return Array.isArray(ops) ? (ops as Array<Record<string, unknown>>) : [];
 }
 
 /** 画布结构操作的回复补充：read_nodes 的读取结果、将执行的操作摘要。 */

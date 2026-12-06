@@ -28,7 +28,10 @@ export function checkAgentPlanV2(plan: AgentPlan, rawArguments: string, context:
         const refs = canvasNodeRefs(context.snapshot);
         mapped = {
             ...plan,
-            deliverables: plan.deliverables.map((item, index) => {
+            deliverables: plan.deliverables.map((rawItem, index) => {
+                // 参考图节点：短 ID / 角标解析成真实 ID，解析不了的静默丢弃（参考图只是增强，不为它打回计划）。
+                const referenceNodeIds = Array.from(new Set((rawItem.referenceNodeIds || []).map((ref) => resolveCanvasNodeRef(ref, refs)).filter((id): id is string => Boolean(id))));
+                const item = rawItem.referenceNodeIds ? { ...rawItem, referenceNodeIds } : rawItem;
                 const value = item.targetNodeId?.trim();
                 if (!value) return item;
                 const id = resolveCanvasNodeRef(value, refs);

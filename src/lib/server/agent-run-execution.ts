@@ -1,3 +1,4 @@
+import { shouldReflectVideoWorkflow, videoWorkflowCompletionData, videoWorkflowStageReply } from "./agent-video-workflow";
 import { getAuthSettings, refundUserPoints, type LogicalModelCapability } from "@/lib/auth/store";
 import type { CreativeReview } from "@/lib/creative-agent-contract";
 import { isCreativeAutoValue, type CreativeAsset, type CreativeGenerationPreferences, type CreativeSurface } from "@/lib/creative-runtime-contract";
@@ -100,7 +101,7 @@ export function normalizeTasks(
             ...(generationPreferences?.video?.firstFrameAssetId ? ([[generationPreferences.video.firstFrameAssetId, "first_frame"]] as const) : []),
             ...(generationPreferences?.video?.lastFrameAssetId ? ([[generationPreferences.video.lastFrameAssetId, "last_frame"]] as const) : []),
         ]);
-        const references = [
+        const references: AgentRunReference[] = [
             ...(canvasReferences.length
                 ? canvasReferences.map((reference) => ({ nodeId: reference.nodeId, url: reference.url, type: reference.type }))
                 : target?.url && isMediaReferenceType(target.type)
@@ -111,7 +112,15 @@ export function normalizeTasks(
                 const role = frameRoles.get(asset.id);
                 return url && asset.type !== "text" ? [{ assetId: asset.id, url, type: asset.type, ...(role ? { role } : {}) }] : [];
             }),
-        ] satisfies AgentRunReference[];
+        ];
+        // 规划点名的参考图节点（视频引导：角色设定 / 场景图做分镜图参考，分镜图做视频首帧）。
+        const plannedNodeReferences = surface === "canvas" && !target ? plannedCanvasNodeReferences(item.referenceNodeIds, nodes, item.type, new Set(references.map((reference) => reference.nodeId).filter(Boolean) as string[])) : [];
+        if (plannedNodeReferences.length) references.splice(canvasReferences.length ? canvasReferences.length : 0, 0, ...plannedNodeReferences);
+        const plannedNodeContext = plannedNodeReferences.length
+            ? item.type === "video"
+                ? `\n\n以参考图「${nodes.get(plannedNodeReferences[0]!.nodeId!)?.title || "分镜图"}」作为首帧，保持画面中人物外形与场景一致。`
+                : `\n\n参考图依次为：${plannedNodeReferences.map((reference) => `「${nodes.get(reference.nodeId!)?.title || "参考图"}」`).join("、")}，保持人物外形、服装与场景风格一致。`
+            : "";
         const primaryReference = references[0];
         const referenceContext = selectedAssets.map((asset) => mediaPromptAssetContext(asset, referenceAliases.get(asset.id))).filter(Boolean).join("\n");
         const selectedCanvasContext = canvasReferenceContext(canvasReferences);
@@ -133,7 +142,7 @@ export function normalizeTasks(
             prompt:
                 item.type === "audio"
                     ? optimizedPrompt
-                    : `${optimizedPrompt}${textConstraintInstruction(requestPrompt, item.type)}${targetContext ? `\n\n${targetContext}` : ""}${selectedCanvasContext ? `\n\n使用本轮画布引用：\n${selectedCanvasContext}` : ""}${referenceContext ? `\n\n使用已引用创作资产：${referenceContext}` : ""}`,
+                    : `${optimizedPrompt}${textConstraintInstruction(requestPrompt, item.type)}${targetContext ? `\n\n${targetContext}` : ""}${selectedCanvasContext ? `\n\n使用本轮画布引用：\n${selectedCanvasContext}` : ""}${referenceContext ? `\n\n使用已引用创作资产：${referenceContext}` : ""}${plannedNodeContext}`,
             count: resolveAgentTaskCount(
                 item.type,
                 item.type === "image" ? generationPreferences?.image?.count || item.count : item.type === "video" ? generationPreferences?.video?.count || item.count : item.count,
@@ -354,10 +363,23 @@ export function agentPlanFallbackExample(models: ReturnType<typeof agentModelOpt
                 speed: null,
                 dependencies: [],
                 assetIds: [],
+                referenceNodeIds: null,
             },
         ],
         canvasActions: [],
+        videoWorkflow: null,
     });
+}
+
+/** 规划点名的画布参考图节点 → 任务参考：只取有远程地址的图片节点；视频只取第一张并作为首帧，图片最多 4 张。 */
+export function plannedCanvasNodeReferences(nodeIds: string[] | undefined, nodes: ReturnType<typeof canvasSnapshotNodes>, type: AgentRunTask["type"], exclude: ReadonlySet<string> = new Set()): AgentRunReference[] {
+    if (type !== "image" && type !== "video") return [];
+    const references = (nodeIds || []).flatMap((nodeId): AgentRunReference[] => {
+        const node = nodes.get(nodeId);
+        if (exclude.has(nodeId) || node?.type !== "image" || !node.url || node.url.startsWith("data:")) return [];
+        return [{ nodeId, url: node.url, type: "image" }];
+    });
+    return type === "video" ? references.slice(0, 1).map((reference) => ({ ...reference, role: "first_frame" as const })) : references.slice(0, 4);
 }
 
 function textDefault(value: unknown) {
@@ -422,7 +444,7 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                     completedRun = emitted;
                 }
                 // 复盘发言：模型看到真实产物后流式说一段收尾话 + 下一步建议；失败或关闭时用原有完成文案。
-                const reflection = completedRun.surface === "canvas" ? await runAgentReflection({ run: completedRun, origin, cookie, settings, emit: (event) => updateAgentRunById(runId, {}, event, ["running"], executionId) }) : undefined;
+                const reflection = completedRun.surface === "canvas" && shouldReflectVideoWorkflow(completedRun) ? await runAgentReflection({ run: completedRun, origin, cookie, settings, emit: (event) => updateAgentRunById(runId, {}, event, ["running"], executionId) }) : undefined;
                 const reply = `${reflection?.message || agentRunCompletionReply(completedRun)}${projectHandoff ? `\n\n已创建${projectHandoff.surface === "canvas" ? "画布" : "短剧"}项目「${projectHandoff.title}」，可以从当前对话直接打开。` : ""}`;
                 const backgroundReview = !shouldBlockOnReview(completedRun) && !completedRun.reviewed;
                 const finished = await updateAgentRunById(
@@ -433,7 +455,7 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                         ...(backgroundReview ? { reviewStatus: "review_pending" as const, reviewAttempts: completedRun.reviewAttempts || 0 } : {}),
                         timings: { ...(completedRun.timings || { requestAcceptedAt: completedRun.createdAt }), allResultsReadyAt: completedRun.timings?.allResultsReadyAt || Date.now(), runCompletedAt: Date.now() },
                     },
-                    { type: "run.completed", data: { completed: completedRun.tasks.length, assetIds: completedRun.assetIds, projectHandoff, reply, ...(reflection ? { reflection: { suggestions: reflection.suggestions } } : {}) } },
+                    { type: "run.completed", data: { completed: completedRun.tasks.length, assetIds: completedRun.assetIds, projectHandoff, reply: videoWorkflowStageReply(completedRun, reply), ...(reflection ? { reflection: { suggestions: reflection.suggestions } } : {}), ...videoWorkflowCompletionData(completedRun) } },
                     ["running"],
                     executionId,
                 );

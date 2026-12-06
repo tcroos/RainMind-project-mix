@@ -12,19 +12,35 @@ import { AGENT_REQUEST_SCHEMA } from "./agent-prompt-json";
 import { canvasFullReadSnapshot, normalizeAgentRunCanvasSnapshot, selectedCanvasNodeIds } from "./agent-run-canvas-snapshot";
 import { getDramaProject } from "./drama-project-store";
 import type { VideoGenerationQuote } from "@/lib/video-generation-quote";
+import type { VideoWorkflowShot, VideoWorkflowStage, VideoWorkflowState } from "./agent-video-workflow";
 
 export type AgentRunStatus = "planning" | "running" | "awaiting_confirmation" | "paused" | "completed" | "failed" | "cancelled";
 export type AgentRunReviewStatus = "review_pending" | "reviewing" | "review_completed" | "review_unavailable";
 export type AgentRunFailureStage = "planning" | "task_execution" | "refund";
 export type AgentRunSteer = { id: string; text: string; createdAt: number; appliedAt?: number };
-export type AgentRunQuestionItem = { id: string; question: string; options?: string[] };
+/** 结构化候选：模型现场生成的选项（短标签 + 可选一句说明 + 是否推荐）。 */
+export type AgentRunQuestionChoice = { label: string; description?: string; recommended?: boolean };
+export type AgentRunQuestionItem = {
+    id: string;
+    question: string;
+    /** 旧形态：纯文本候选（结构化候选的 label 也会同步写在这里，兼容只认 options 的旧前端）。 */
+    options?: string[];
+    choices?: AgentRunQuestionChoice[];
+    multiSelect?: boolean;
+    /** 视频引导工作流的阶段（定方向 / 故事梗概 / …），前端用于标注。 */
+    stage?: VideoWorkflowStage;
+    /** 分镜编辑：模型给出的分镜，用户在卡片里改时长、增删镜头后作为回答交回。 */
+    shots?: VideoWorkflowShot[];
+};
+/** 回答方式：选项或自填（默认）；delegate=这个问题你来定；autopilot=剩下的你定。 */
+export type AgentRunQuestionAnswer = { id: string; answer: string; mode?: "delegate" | "autopilot"; shots?: VideoWorkflowShot[] };
 export type AgentRunQuestion = {
     id: string;
     questions: AgentRunQuestionItem[];
     askedAt: number;
     expiresAt: number;
     answeredAt?: number;
-    answers?: Array<{ id: string; answer: string }>;
+    answers?: AgentRunQuestionAnswer[];
     /** 用户选择跳过：交给模型自行判断。 */
     skipped?: boolean;
     timedOut?: boolean;
@@ -148,6 +164,8 @@ export type AgentRun = {
     steers?: AgentRunSteer[];
     /** 反问：规划模型通过 ask_user 向用户提的问题与回答（含超时未答）。 */
     questions?: AgentRunQuestion[];
+    /** 视频引导创作工作流状态（链式 run：每个 run 推进一个阶段，见 agent-video-workflow.ts）。 */
+    videoWorkflow?: VideoWorkflowState;
     plannerContext?: AgentRunPlannerContextSummary;
     promptSchemaVersion?: typeof AGENT_REQUEST_SCHEMA;
     promptTransport?: "json" | "legacy";

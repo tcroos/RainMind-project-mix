@@ -15,7 +15,8 @@
  */
 import { nanoid } from "nanoid";
 import type { TextPlanningTool } from "@/lib/server/text-planning-runtime";
-import { getAgentRun, updateAgentRunInteraction, type AgentRun, type AgentRunQuestion, type AgentRunQuestionItem, type AgentRunStatus } from "./agent-run-store";
+import { getAgentRun, updateAgentRunInteraction, type AgentRun, type AgentRunQuestion, type AgentRunQuestionAnswer, type AgentRunQuestionChoice, type AgentRunQuestionItem, type AgentRunStatus } from "./agent-run-store";
+import { isVideoWorkflowStage, normalizeVideoWorkflowShots, VIDEO_WORKFLOW_STAGES, videoWorkflowTotalSeconds } from "./agent-video-workflow";
 
 export const AGENT_STEER_MAX_CHARS = 1000;
 export const AGENT_STEER_MAX_PER_RUN = 10;
@@ -24,16 +25,31 @@ export const MAX_STEER_REPLANS = 2;
 export const AGENT_ASK_USER_MAX_PER_RUN = boundedInt(process.env.AGENT_ASK_USER_MAX_PER_RUN, 2, 0, 5);
 export const AGENT_ASK_USER_TIMEOUT_MS = boundedInt(process.env.AGENT_ASK_USER_TIMEOUT_MS, 10 * 60_000, 10_000, 30 * 60_000);
 const ASK_USER_POLL_MS = 800;
-const QUESTION_LIMITS = { questions: 3, questionChars: 200, options: 6, optionChars: 40, answerChars: 500 } as const;
+const QUESTION_LIMITS = { questions: 3, questionChars: 200, options: 6, optionChars: 40, descriptionChars: 80, answerChars: 500 } as const;
 /** 可以插话 / 回答的状态：规划中（排队或已认领）。执行阶段（已有任务）不再接受插话。 */
 export const AGENT_INTERACTIVE_STATUSES: AgentRunStatus[] = ["planning", "running"];
 
 export const ASK_USER_TOOL_NAME = "ask_user";
 
+const nullableString = (description: string) => ({ type: ["string", "null"], description });
+const shotSchema = {
+    type: "object",
+    properties: {
+        title: { type: "string", description: "镜头标题（≤16 字）" },
+        content: { type: "string", description: "画面内容" },
+        shotSize: nullableString("景别，如 远景 / 全景 / 中景 / 近景 / 特写"),
+        camera: nullableString("运镜，如 固定 / 推 / 拉 / 摇 / 跟拍"),
+        seconds: { type: "number", description: "时长（秒）" },
+        dialogue: nullableString("台词或旁白；没有填 null"),
+    },
+    required: ["title", "content", "shotSize", "camera", "seconds", "dialogue"],
+    additionalProperties: false,
+};
+
 export const agentAskUserTool: TextPlanningTool = {
     name: ASK_USER_TOOL_NAME,
     description:
-        "向用户提问并等待回答。只在需求存在会明显改变结果、且无法从画布或上下文推断的关键分歧时使用（例如：要几张、选哪种风格方向、改哪个节点）。一次最多 3 个问题，尽量给出 2–4 个候选选项方便用户一键选择。不要为了确认显而易见的事情提问；能合理假设时直接给出计划。",
+        "向用户提问并等待回答。只在需求存在会明显改变结果、且无法从画布或上下文推断的关键分歧时使用（例如：要几张、选哪种风格方向、改哪个节点），或在引导式创作流程里逐阶段请用户做选择 / 确认产物。一次最多 3 个问题。每个问题的 options 要根据用户已经说过的话现场生成 2–4 个具体候选（label 简短，description 一句话说明，最推荐的一个 recommended=true），不要套用固定清单；界面会始终提供自由输入框和「你来定」，不要把这些写进 options。开放问题 options 填 null。不要为了确认显而易见的事情提问；能合理假设时直接给出计划。",
     strict: true,
     parameters: {
         type: "object",
@@ -45,9 +61,25 @@ export const agentAskUserTool: TextPlanningTool = {
                     type: "object",
                     properties: {
                         question: { type: "string", description: "问题本身，简短具体（≤60 字）" },
-                        options: { type: ["array", "null"], description: "2–4 个候选回答（每个 ≤20 字）；开放问题填 null", items: { type: "string" } },
+                        options: {
+                            type: ["array", "null"],
+                            description: "2–4 个根据上下文现场生成的候选；开放问题填 null",
+                            items: {
+                                type: "object",
+                                properties: {
+                                    label: { type: "string", description: "候选本身（≤16 字）" },
+                                    description: nullableString("一句话说明这个候选意味着什么（≤40 字）；不需要时 null"),
+                                    recommended: { type: ["boolean", "null"], description: "是否为你最推荐的候选（每题最多一个 true）" },
+                                },
+                                required: ["label", "description", "recommended"],
+                                additionalProperties: false,
+                            },
+                        },
+                        multiSelect: { type: ["boolean", "null"], description: "是否允许多选；默认 null=单选" },
+                        stage: { type: ["string", "null"], enum: [...VIDEO_WORKFLOW_STAGES, null], description: "引导式视频创作的阶段；其他情况 null" },
+                        shots: { type: ["array", "null"], description: "仅分镜表阶段：交给用户编辑的分镜列表；其他情况 null", items: shotSchema },
                     },
-                    required: ["question", "options"],
+                    required: ["question", "options", "multiSelect", "stage", "shots"],
                     additionalProperties: false,
                 },
             },
@@ -79,28 +111,64 @@ export function normalizeAskUserArguments(argumentsText: string): AgentRunQuesti
             const record = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
             const question = typeof record.question === "string" ? record.question.trim().slice(0, QUESTION_LIMITS.questionChars) : "";
             if (!question) return undefined;
-            const options = Array.isArray(record.options)
-                ? Array.from(new Set(record.options.flatMap((option) => (typeof option === "string" && option.trim() ? [option.trim().slice(0, QUESTION_LIMITS.optionChars)] : []))))
-                      .slice(0, QUESTION_LIMITS.options)
-                : [];
-            return { id: `q${index + 1}`, question, ...(options.length >= 2 ? { options } : {}) };
+            const choices = normalizeQuestionChoices(record.options);
+            const shots = normalizeVideoWorkflowShots(record.shots);
+            const stage = isVideoWorkflowStage(record.stage) ? record.stage : undefined;
+            return {
+                id: `q${index + 1}`,
+                question,
+                ...(choices.length >= 2 ? { options: choices.map((choice) => choice.label) } : {}),
+                // 只有模型真的给了说明或推荐时才存结构化候选；纯字符串候选保持旧形态。
+                ...(choices.length >= 2 && choices.some((choice) => choice.description || choice.recommended) ? { choices } : {}),
+                ...(record.multiSelect === true && choices.length >= 2 ? { multiSelect: true } : {}),
+                ...(stage ? { stage } : {}),
+                ...(shots.length ? { shots } : {}),
+            };
         })
         .filter((item): item is AgentRunQuestionItem => Boolean(item))
         .slice(0, QUESTION_LIMITS.questions);
     return questions.length ? questions : "ask_user 至少需要 1 个非空问题";
 }
 
-export function normalizeQuestionAnswers(question: Pick<AgentRunQuestion, "questions">, value: unknown) {
+/** 候选：兼容旧的纯字符串和新的 { label, description, recommended }；按 label 去重，最多一个推荐。 */
+export function normalizeQuestionChoices(value: unknown): AgentRunQuestionChoice[] {
+    if (!Array.isArray(value)) return [];
+    const seen = new Set<string>();
+    let recommended = false;
+    const choices: AgentRunQuestionChoice[] = [];
+    for (const option of value) {
+        const record = typeof option === "string" ? { label: option } : option && typeof option === "object" ? (option as Record<string, unknown>) : {};
+        const label = typeof record.label === "string" ? record.label.trim().slice(0, QUESTION_LIMITS.optionChars) : "";
+        if (!label || seen.has(label) || DELEGATE_LABELS.has(label)) continue;
+        seen.add(label);
+        const description = typeof record.description === "string" ? record.description.trim().slice(0, QUESTION_LIMITS.descriptionChars) : "";
+        const isRecommended = record.recommended === true && !recommended;
+        if (isRecommended) recommended = true;
+        choices.push({ label, ...(description ? { description } : {}), ...(isRecommended ? { recommended: true } : {}) });
+    }
+    return choices.slice(0, QUESTION_LIMITS.options);
+}
+
+/** 界面固定提供的「你来定」类选项：模型即使写进 options 也去掉，避免出现两个。 */
+const DELEGATE_LABELS = new Set(["你来定", "你决定", "让 Agent 决定", "剩下的你定", "其他", "自定义"]);
+
+export function normalizeQuestionAnswers(question: Pick<AgentRunQuestion, "questions">, value: unknown): AgentRunQuestionAnswer[] {
     const list = Array.isArray(value) ? value : [];
-    const known = new Set(question.questions.map((item) => item.id));
-    const answers = new Map<string, string>();
+    const known = new Map(question.questions.map((item) => [item.id, item]));
+    const answers = new Map<string, AgentRunQuestionAnswer>();
     for (const item of list) {
         const record = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
         const id = typeof record.id === "string" ? record.id : "";
+        const target = known.get(id);
+        if (!target || answers.has(id)) continue;
+        const mode = record.mode === "delegate" || record.mode === "autopilot" ? record.mode : undefined;
+        const shots = target.shots?.length ? normalizeVideoWorkflowShots(record.shots) : [];
         const answer = typeof record.answer === "string" ? record.answer.trim().slice(0, QUESTION_LIMITS.answerChars) : "";
-        if (known.has(id) && answer && !answers.has(id)) answers.set(id, answer);
+        const text = answer || (mode === "autopilot" ? "剩下的你定" : mode === "delegate" ? "你来定" : shots.length ? "确认分镜" : "");
+        if (!text) continue;
+        answers.set(id, { id, answer: text, ...(mode ? { mode } : {}), ...(shots.length ? { shots } : {}) });
     }
-    return Array.from(answers, ([id, answer]) => ({ id, answer }));
+    return Array.from(answers.values());
 }
 
 /** 用户插话：落到 run.steers 并发事件。返回更新后的 run，状态不允许时返回 null。 */
@@ -231,7 +299,7 @@ export async function askAgentRunUser(
         const question = latest.questions?.find((item) => item.id === id);
         if (question?.answeredAt) {
             if (question.skipped) return { status: "skipped", content: JSON.stringify({ status: "skipped", note: "用户选择跳过这些问题，请按最合理的假设继续，并在 reply 里说明你的假设。" }), summary: "你选择让 Agent 自行判断" };
-            return { status: "answered", content: JSON.stringify({ status: "answered", answers: describeAnswers(question) }), summary: `已回答：${answerSummary(question)}` };
+            return { status: "answered", content: JSON.stringify({ status: "answered", answers: describeAnswers(question), ...answerNotes(question) }), summary: `已回答：${answerSummary(question)}` };
         }
         // 等待期间的插话视为自由回答：标记问题已回答，插话照常由 drain 标为已读并回灌。
         const freeSteers = (latest.steers || []).filter((steer) => !steer.appliedAt && !steerBaseline.has(steer.id));
@@ -290,7 +358,7 @@ export async function agentRunInteractionContext(runId: string, executionId: str
         parts.push(
             `你之前向用户提过的问题与回答（不要重复提问）：\n${answered
                 .map((question) => {
-                    const answers = question.skipped ? "用户选择跳过，自行判断" : question.timedOut ? "用户未回答，自行判断" : describeAnswers(question).map((item) => `${item.question}：${item.answer}`).join("；");
+                    const answers = question.skipped ? "用户选择跳过，自行判断" : question.timedOut ? "用户未回答，自行判断" : describeAnswers(question).map((item) => `${item.question}：${item.answer}${"shots" in item && item.shots ? `（最终分镜：${JSON.stringify(item.shots)}）` : ""}`).join("；");
                     return `- ${question.questions.map((item) => item.question).join(" / ")} → ${answers}`;
                 })
                 .join("\n")}`,
@@ -302,11 +370,24 @@ export async function agentRunInteractionContext(runId: string, executionId: str
 
 function describeAnswers(question: AgentRunQuestion) {
     const byId = new Map(question.questions.map((item) => [item.id, item.question]));
-    return (question.answers || []).map((item) => ({ question: byId.get(item.id) || "补充说明", answer: item.answer }));
+    return (question.answers || []).map((item) => ({
+        question: byId.get(item.id) || "补充说明",
+        answer: item.mode === "delegate" ? "你来定（这个问题由你按最合理的判断决定）" : item.mode === "autopilot" ? "剩下的你定（之后所有阶段由你自主完成，不再提问）" : item.answer,
+        ...(item.shots?.length ? { shots: item.shots, totalSeconds: videoWorkflowTotalSeconds(item.shots) } : {}),
+    }));
+}
+
+/** 回答附带的说明：用户选了「剩下的你定」时提醒模型打开 autopilot；交回了分镜时以它为准。 */
+function answerNotes(question: AgentRunQuestion) {
+    const answers = question.answers || [];
+    const notes: string[] = [];
+    if (answers.some((item) => item.mode === "autopilot")) notes.push("用户把剩下的决定都交给你：本轮不要再调用 ask_user，计划里 videoWorkflow.autopilot=true，按最合理的判断继续推进。");
+    if (answers.some((item) => item.shots?.length)) notes.push("answers 里的 shots 是用户编辑后的最终分镜（时长、增删都以它为准），后续计划与 videoWorkflow.shots 必须使用它。");
+    return notes.length ? { note: notes.join("") } : {};
 }
 
 function answerSummary(question: AgentRunQuestion) {
-    return clip((question.answers || []).map((item) => item.answer).join("；"), 60);
+    return clip((question.answers || []).map((item) => (item.shots?.length ? `${item.answer}（${item.shots.length} 镜，${videoWorkflowTotalSeconds(item.shots)} 秒）` : item.answer)).join("；"), 60);
 }
 
 function clip(value: string, max: number) {

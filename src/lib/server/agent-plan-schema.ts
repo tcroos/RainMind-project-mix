@@ -53,7 +53,31 @@ const deliverableSchema = strictObject("一个需要调用生成模型产出的�
     speed: optNum("仅音频：语速倍率（>0）；不确定填 null"),
     dependencies: optStrArray("本任务依赖的前序任务 id（会把前序产物作为参考）；无依赖填 null 或 []", "前序任务 id"),
     assetIds: optStrArray("要作为参考的 referencedAssets 资产 id；无填 null 或 []", "资产 id"),
+    referenceNodeIds: optStrArray("仅画布：作为参考图的已有图片节点短 ID（如角色设定图、场景图；视频任务第一个会作为首帧）；无填 null", "图片节点短 ID，如 n4"),
 });
+
+const VIDEO_WORKFLOW_STAGE_VALUES = ["direction", "story", "characters", "scenes", "storyboard", "frames", "video", "wrapup"];
+const videoWorkflowShotSchema = strictObject("一个镜头", {
+    title: str("镜头标题"),
+    content: str("画面内容"),
+    shotSize: optStr("景别"),
+    camera: optStr("运镜"),
+    seconds: { type: "number", description: "时长（秒）" },
+    dialogue: optStr("台词或旁白"),
+});
+const videoWorkflowSchema = strictObject(
+    "仅在走「视频引导创作」内置工作流时填写，记录本轮阶段与累积状态；其他情况为 null",
+    {
+        stage: { type: "string", enum: VIDEO_WORKFLOW_STAGE_VALUES, description: "本轮产出产物（或完成提问）的阶段" },
+        nextStage: optEnum(VIDEO_WORKFLOW_STAGE_VALUES, "下一步要进入的阶段；流程结束为 null"),
+        completedStages: strArray("到目前为止已完成的阶段", "阶段"),
+        skippedStages: strArray("因需求已回答而跳过的阶段", "阶段"),
+        autopilot: { type: "boolean", description: "用户是否说了「剩下的你定」（之后不再提问）" },
+        brief: optStr("累积的创作简报：类型、时长、画幅、梗概、风格、角色与场景设定"),
+        shots: { type: ["array", "null"], description: "当前分镜（分镜表阶段之后填写）；没有为 null", items: videoWorkflowShotSchema },
+    },
+    true,
+);
 
 const canvasActionSchema = strictObject("一个画布结构操作。多个操作按数组顺序批量执行（apply_ops），任何一个参数非法则整批拒绝并返回错误。", {
     action: {
@@ -135,6 +159,7 @@ export const agentPlanToolV2 = {
         ),
         deliverables: { type: "array", description: "需要调用生成模型的任务；只做画布结构操作时为 []", items: deliverableSchema },
         canvasActions: { type: "array", description: "画布结构操作（工具 v2），按顺序批量执行；不需要时为 []。仅画布入口可用", items: canvasActionSchema },
+        videoWorkflow: videoWorkflowSchema,
     }),
 } as const;
 

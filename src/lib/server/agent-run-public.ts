@@ -1,3 +1,4 @@
+import { isVideoWorkflowStage, normalizeVideoWorkflowShots, publicVideoWorkflow, VIDEO_WORKFLOW_STAGE_LABELS } from "./agent-video-workflow";
 import type { CreativeRunEvent } from "@/lib/creative-runtime-contract";
 import { toSafeGenerationErrorMessage } from "./generation-errors";
 import type { AgentRun, AgentRunTask } from "./agent-run-store";
@@ -39,6 +40,7 @@ export function publicAgentRun(run: AgentRun) {
             : {}),
         ...(run.correctionRound ? { correctionRound: run.correctionRound } : {}),
         ...(publicPendingQuestion(run) ? { pendingQuestion: publicPendingQuestion(run) } : {}),
+        ...(run.videoWorkflow ? { videoWorkflow: publicVideoWorkflow(run.videoWorkflow, run.status === "completed" ? run.videoWorkflow.nextStage : run.videoWorkflow.stage) } : {}),
         timings: run.timings,
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,
@@ -58,8 +60,36 @@ function publicQuestionItems(value: unknown) {
         .slice(0, 3)
         .map((item) => {
             const options = arrayValue(item.options).map(textValue).filter(Boolean).slice(0, 6).map((option) => clip(option, 40));
-            return { id: clip(textValue(item.id), 24), question: clip(textValue(item.question), 200), ...(options.length ? { options } : {}) };
+            const choices = arrayValue(item.choices)
+                .map(recordValue)
+                .filter((choice) => textValue(choice.label))
+                .slice(0, 6)
+                .map((choice) => ({ label: clip(textValue(choice.label), 40), ...(textValue(choice.description) ? { description: clip(textValue(choice.description), 80) } : {}), ...(choice.recommended === true ? { recommended: true } : {}) }));
+            const shots = normalizeVideoWorkflowShots(item.shots);
+            return {
+                id: clip(textValue(item.id), 24),
+                question: clip(textValue(item.question), 200),
+                ...(options.length ? { options } : {}),
+                ...(choices.length ? { choices } : {}),
+                ...(item.multiSelect === true ? { multiSelect: true } : {}),
+                ...(isVideoWorkflowStage(item.stage) ? { stage: item.stage, stageLabel: VIDEO_WORKFLOW_STAGE_LABELS[item.stage] } : {}),
+                ...(shots.length ? { shots } : {}),
+            };
         });
+}
+
+/** 回答的公开形态：文字 + 回答方式（你来定 / 剩下的你定）+ 分镜镜数。 */
+function publicQuestionAnswers(value: unknown) {
+    return arrayValue(value)
+        .map(recordValue)
+        .filter((item) => textValue(item.id) && textValue(item.answer))
+        .slice(0, 3)
+        .map((item) => ({
+            id: clip(textValue(item.id), 24),
+            answer: clip(textValue(item.answer), 500),
+            ...(item.mode === "delegate" || item.mode === "autopilot" ? { mode: item.mode } : {}),
+            ...(arrayValue(item.shots).length ? { shotCount: arrayValue(item.shots).length } : {}),
+        }));
 }
 
 export function publicAgentRunSnapshot(run: AgentRun) {
@@ -200,11 +230,7 @@ export function publicPlanningEventData(type: string, value: unknown) {
     }
     if (type === "run.planning.question") {
         const status = ["pending", "answered", "skipped", "timeout"].includes(textValue(data.status)) ? textValue(data.status) : "pending";
-        const answers = arrayValue(data.answers)
-            .map(recordValue)
-            .filter((item) => textValue(item.id) && textValue(item.answer))
-            .slice(0, 3)
-            .map((item) => ({ id: clip(textValue(item.id), 24), answer: clip(textValue(item.answer), 500) }));
+        const answers = publicQuestionAnswers(data.answers);
         return {
             id: clip(textValue(data.id), 40),
             status,
