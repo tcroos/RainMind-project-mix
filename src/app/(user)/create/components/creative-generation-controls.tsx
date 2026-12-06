@@ -28,10 +28,14 @@ const MODEL_ICON_RULES: ReadonlyArray<[RegExp, string]> = [
     [/nano-banana|gemini|imagen|veo|google/i, "gemini"],
     [/claude|anthropic/i, "claude"],
     [/deepseek/i, "deepseek"],
-    [/seedance|doubao|bytedance/i, "doubao"],
+    // Seedance 用字节跳动图标；必须先于 doubao 匹配（id 形如 doubao-seedance-*）
+    [/seedance/i, "bytedance"],
+    // Seedream = 即梦，字节图片线
+    [/seedream|jimeng|即梦/i, "jimeng"],
+    [/doubao|bytedance/i, "doubao"],
     [/wan|qwen|tongyi|wanx/i, "qwen"],
     [/minimax|hailuo|海螺/i, "minimax"],
-    [/kling|kuaishou|可灵/i, "bytedance"],
+    [/kling|kuaishou|可灵/i, "kling"],
     [/midjourney/i, "midjourney"],
     [/flux/i, "flux"],
     [/stable|diffusion|sdxl/i, "stability"],
