@@ -515,15 +515,20 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
     const rateText = `${rate.toFixed(2)}%`;
     const sec = health.avgLatencyMs > 0 ? `${(health.avgLatencyMs / 1000).toFixed(2)}s` : "—";
     return (
-        <span className="ml-1.5 inline-flex shrink-0 flex-col items-start gap-0.5" title={`成功率 ${rateText} · 平均耗时 ${sec}`}>
-            <span className={`text-[11px] font-medium leading-none tabular-nums ${textColor}`}>{rateText}</span>
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5">
-                <span className={`text-[11px] font-medium leading-none ${textColor}`}>{label}</span>
+        <span
+            className="ml-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5"
+            title={`${label} · 成功率 ${rateText} · 平均耗时 ${sec}`}
+        >
+            <span className={`text-[11px] font-medium leading-none ${textColor}`}>{label}</span>
+            <span className="inline-flex flex-col items-start gap-0.5">
+                <span className={`text-[10px] font-medium leading-none tabular-nums ${textColor}`}>{rateText}</span>
                 <span className="flex h-3 w-12 items-end gap-px" role="img" aria-label="成功率">
                     {health.hourlyRates.map((r, i) => (
                         <span key={i} className={`h-3 w-[3px] shrink-0 rounded-[1px] ${barFor(r)}`} aria-hidden="true" />
                     ))}
                 </span>
+            </span>
+            <span className="inline-flex flex-col items-start gap-0.5">
                 <span className="text-[10px] leading-none text-[var(--ink-2)]">耗时</span>
                 <span className="font-mono text-[11px] leading-none tabular-nums text-[var(--ink-1)]">{sec}</span>
             </span>
