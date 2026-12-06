@@ -11,7 +11,26 @@ import {
 import { refreshUserPointsIfSystem } from "@/services/api/points";
 import { ClientSessionExpiredError, stopIfClientSessionExpired, throwIfClientSessionExpired } from "@/services/api/session-expiration";
 
-export type CreativeAgentQuestionItem = { id: string; question: string; options?: string[] };
+/** 模型现场生成的结构化候选（短标签 + 一句说明 + 是否推荐）。 */
+export type CreativeAgentQuestionChoice = { label: string; description?: string; recommended?: boolean };
+/** 分镜编辑卡的一镜。 */
+export type CreativeAgentStoryboardShot = { title: string; content: string; shotSize?: string; camera?: string; seconds: number; dialogue?: string };
+export type CreativeAgentQuestionItem = { id: string; question: string; options?: string[]; choices?: CreativeAgentQuestionChoice[]; multiSelect?: boolean; stage?: string; stageLabel?: string; shots?: CreativeAgentStoryboardShot[] };
+/** 回答：mode=delegate「你来定」、autopilot「剩下的你定」；分镜卡交回编辑后的 shots。 */
+export type CreativeAgentQuestionAnswer = { id: string; answer: string; mode?: "delegate" | "autopilot"; shots?: CreativeAgentStoryboardShot[] };
+/** 视频引导创作的阶段进度。 */
+export type CreativeAgentVideoWorkflow = {
+    stage: string;
+    current?: string;
+    currentLabel?: string;
+    nextStage?: string;
+    nextLabel?: string;
+    autopilot: boolean;
+    stages: Array<{ id: string; label: string; status: "done" | "current" | "skipped" | "pending" }>;
+    shotCount?: number;
+    totalSeconds?: number;
+    continuePrompt?: string;
+};
 export type CreativeAgentQuestion = { id: string; questions: CreativeAgentQuestionItem[]; expiresAt?: number };
 
 export type CreativeAgentRun = {
@@ -74,6 +93,8 @@ export type CreativeAgentRun = {
     correctionRound?: number;
     /** 规划模型正在等用户回答的反问（ask_user）。 */
     pendingQuestion?: CreativeAgentQuestion;
+    /** 视频引导创作的阶段进度（链式 run）。 */
+    videoWorkflow?: CreativeAgentVideoWorkflow;
 };
 
 type ApiResponse<T> = { code: number; data: T; msg: string };
@@ -138,7 +159,7 @@ export function steerCreativeAgentRun(runId: string, text: string, expectedConve
 }
 
 /** 回答 Agent 的反问；skip=true 表示交给 Agent 自行判断。 */
-export function answerCreativeAgentRunQuestion(runId: string, questionId: string, answers: Array<{ id: string; answer: string }>, options: { skip?: boolean; expectedConversationId?: string } = {}) {
+export function answerCreativeAgentRunQuestion(runId: string, questionId: string, answers: CreativeAgentQuestionAnswer[], options: { skip?: boolean; expectedConversationId?: string } = {}) {
     return request<{ run: CreativeAgentRun }>(`/api/agent/runs/${encodeURIComponent(runId)}/answer`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
