@@ -33,6 +33,22 @@ export type SystemChannelModelConfig = {
     supportsReferenceVideo?: boolean;
     supportsReferenceAudio?: boolean;
     streaming?: SystemChannelStreamingConfig;
+    /** 规划思考展示开关（文本模型）：模型级优先，未配置时用渠道级。 */
+    thinking?: SystemChannelThinkingConfig;
+};
+
+/**
+ * 规划思考开关：
+ * - 不配置：不主动请求推理，上游自己返回推理内容时照常展示（chat 协议的现状）；
+ * - enabled=true：按协议请求推理摘要——Responses 下发 reasoning.summary=auto（可带 effort），Gemini 下发 thinkingConfig.includeThoughts（可带 thinkingBudget），
+ *   Chat 只在配置了 effort 时下发 reasoning_effort；
+ * - enabled=false：即使上游返回推理内容也不展示。
+ */
+export type SystemChannelThinkingConfig = {
+    enabled?: boolean;
+    effort?: "low" | "medium" | "high";
+    /** Gemini thinkingBudget（token 数）；其它协议忽略。 */
+    budgetTokens?: number;
 };
 
 export type SystemChannelStreamingConfig = {
@@ -74,6 +90,7 @@ export type SystemChannelAdvancedConfig = {
     modelConfigs?: Record<string, SystemChannelModelConfig>;
     operationConfigs?: Partial<Record<LogicalModelCapability, SystemChannelModelConfig>>;
     streaming?: SystemChannelStreamingConfig;
+    thinking?: SystemChannelThinkingConfig;
     contextWindowTokens?: number;
 };
 

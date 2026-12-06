@@ -48,6 +48,7 @@ export function normalizeSystemChannelAdvancedConfig(config: Partial<SystemChann
         supportsReferenceVideo: Boolean(config.supportsReferenceVideo),
         supportsReferenceAudio: Boolean(config.supportsReferenceAudio),
         ...(normalizeStreamingConfig(config.streaming) ? { streaming: normalizeStreamingConfig(config.streaming) } : {}),
+        ...(normalizeThinkingConfig(config.thinking) ? { thinking: normalizeThinkingConfig(config.thinking) } : {}),
         ...(normalizePositiveInteger(config.contextWindowTokens) ? { contextWindowTokens: normalizePositiveInteger(config.contextWindowTokens) } : {}),
         ...(modelCatalogPaths.length ? { modelCatalogPaths } : {}),
         ...(Object.keys(modelCapabilities).length ? { modelCapabilities } : {}),
@@ -109,6 +110,7 @@ function normalizeChannelModelConfigs(value: unknown) {
                         ...(typeof config.supportsReferenceVideo === "boolean" ? { supportsReferenceVideo: config.supportsReferenceVideo } : {}),
                         ...(typeof config.supportsReferenceAudio === "boolean" ? { supportsReferenceAudio: config.supportsReferenceAudio } : {}),
                         ...(normalizeStreamingConfig(config.streaming) ? { streaming: normalizeStreamingConfig(config.streaming) } : {}),
+                        ...(normalizeThinkingConfig(config.thinking) ? { thinking: normalizeThinkingConfig(config.thinking) } : {}),
                     },
                 ] as const,
             ];
@@ -123,6 +125,20 @@ function normalizeStreamingConfig(value: unknown) {
     const format = input.format === "sse" || input.format === "ndjson" ? input.format : undefined;
     if (input.enabled !== true && input.enabled !== false && !path && !format) return undefined;
     return { ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}), ...(path ? { path } : {}), ...(format ? { format } : {}) } as SystemChannelAdvancedConfig["streaming"];
+}
+
+export function normalizeThinkingConfig(value: unknown) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const input = value as Record<string, unknown>;
+    const effort = input.effort === "low" || input.effort === "medium" || input.effort === "high" ? input.effort : undefined;
+    const budget = Number(input.budgetTokens);
+    const budgetTokens = Number.isSafeInteger(budget) && budget > 0 ? Math.min(budget, 32_768) : undefined;
+    if (input.enabled !== true && input.enabled !== false && !effort && !budgetTokens) return undefined;
+    return {
+        ...(typeof input.enabled === "boolean" ? { enabled: input.enabled } : {}),
+        ...(effort ? { effort } : {}),
+        ...(budgetTokens ? { budgetTokens } : {}),
+    } as SystemChannelAdvancedConfig["thinking"];
 }
 
 function normalizePositiveInteger(value: unknown) {

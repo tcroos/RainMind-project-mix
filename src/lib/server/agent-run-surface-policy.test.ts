@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS } from "@/lib/auth/store-foundation";
 
 import { agentPlannerInput, agentPlannerSystemPrompt, buildAgentPlannerInput, compactCanvasSnapshot, plannerAgentSkills, selectAgentSkills } from "./agent-run-surface-policy";
 import { filterAgentPlannerModels, resolveAgentPlanningProfile } from "./agent-run-planning-profile";
+import { trimContextSummary } from "./creative-context-summary";
 
 describe("selectAgentSkills", () => {
     it("honors an explicitly selected compatible skill without keyword text", () => {
@@ -126,7 +127,9 @@ describe("agentPlannerInput", () => {
         const context = input.conversationContext as { summary: string; recentMessages: Array<{ content: string; sequence: number }> };
         const skill = (input.availableSkills as Array<Record<string, unknown>>)[0];
 
-        expect(context.summary).toBe("长期摘要".repeat(2000));
+        // B3：长期摘要进规划前按同一规则截断（单行 ≤200 字、总长 ≤4000 字），近期消息、素材、Skill 仍完整保留。
+        expect(context.summary).toBe(trimContextSummary("长期摘要".repeat(2000)));
+        expect(context.summary.length).toBeLessThanOrEqual(200);
         expect(context.recentMessages).toEqual(recentMessages);
         expect(context.recentMessages.at(-1)?.sequence).toBe(10);
         expect(input.referencedAssets).toEqual(assets.map((asset) => expect.objectContaining({ id: asset.id, textContent: asset.textContent })));

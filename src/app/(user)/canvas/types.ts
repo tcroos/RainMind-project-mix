@@ -1,5 +1,6 @@
 import type { CanvasImageLayerBox, CanvasImageLayerKind } from "@/lib/canvas-image-decomposition";
 import type { CreativeVideoReferenceMode, VideoReferenceRole } from "@/lib/video-reference-contract";
+import type { CanvasAgentProcess } from "./components/canvas-agent-process";
 
 export type Position = {
     x: number;
@@ -282,7 +283,16 @@ export type CanvasAssistantMessage = {
     meta?: string;
     detail?: unknown;
     references?: CanvasAssistantReference[];
+    /** Agent 计划回执附带的决策摘要（折叠展示） */
+    decisions?: CanvasAssistantDecision[];
+    /** Agent 复盘建议（needs_revision 时） */
+    review?: CanvasAssistantReviewSuggestion;
+    /** Agent 规划过程区：流式思考、读取画布步骤、计划草稿（由 SSE 事件归约，整体替换） */
+    process?: CanvasAgentProcess;
 };
+
+export type CanvasAssistantDecision = { label: string; value: string; reason?: string };
+export type CanvasAssistantReviewSuggestion = { summary?: string; issues: Array<{ message: string }> };
 
 export type CanvasAssistantSession = {
     id: string;

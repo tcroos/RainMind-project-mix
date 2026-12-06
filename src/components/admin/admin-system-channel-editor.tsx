@@ -304,6 +304,7 @@ export function SystemChannelEditor({ channel, fetching, onChange, onDelete, onF
                                         onChange={(format: "sse" | "ndjson") => updateAdvanced({ streaming: { ...(advanced.streaming || {}), enabled: true, format } })}
                                     />
                                 </LabeledControl>
+                                <ThinkingControls value={advanced.thinking} onChange={(thinking) => updateAdvanced({ thinking })} scopeLabel="渠道" />
                             </>
                         ) : null}
                         {detectedCapabilities.has("text") ? (
@@ -516,6 +517,7 @@ function ModelRouteConfigEditor({ channel, advanced, onChange }: { channel: Syst
                                 onChange={(event) => update({ createPath: event.target.value })}
                             />
                         </LabeledControl>
+                        {config.capability === "text" ? <ThinkingControls value={config.thinking} onChange={(thinking) => update({ thinking })} scopeLabel="模型" /> : null}
                         {showImageEditPath ? (
                             <LabeledControl label="图生图路径">
                                 <Input disabled={definition.strict} value={config.editPath || ""} placeholder="/images/edits" onChange={(event) => update({ editPath: event.target.value })} />
@@ -619,6 +621,56 @@ function channelCapabilitySummary(channel: SystemModelChannel) {
         .filter(({ value }) => counts[value])
         .map(({ value }) => `${capabilityLabel(value)} ${counts[value]}`)
         .join(" · ");
+}
+
+type ThinkingValue = SystemChannelAdvancedConfig["thinking"];
+
+/** 规划思考开关：自动＝不主动请求、上游返回则展示；开启＝按协议请求推理摘要；关闭＝不展示。模型级优先于渠道级。 */
+function ThinkingControls({ value, onChange, scopeLabel }: { value: ThinkingValue; onChange: (value: ThinkingValue) => void; scopeLabel: string }) {
+    const mode = value?.enabled === true ? "enabled" : value?.enabled === false ? "disabled" : "auto";
+    return (
+        <>
+            <LabeledControl label={`规划思考（${scopeLabel}）`}>
+                <Select
+                    className="w-full"
+                    value={mode}
+                    options={[
+                        { label: scopeLabel === "模型" ? "沿用渠道" : "自动（上游返回才展示）", value: "auto" },
+                        { label: "开启（请求推理摘要）", value: "enabled" },
+                        { label: "关闭（不展示）", value: "disabled" },
+                    ]}
+                    onChange={(next: "auto" | "enabled" | "disabled") => onChange(next === "auto" ? undefined : { ...(value || {}), enabled: next === "enabled" })}
+                />
+            </LabeledControl>
+            <LabeledControl label="思考强度">
+                <Select
+                    className="w-full"
+                    allowClear
+                    disabled={mode !== "enabled"}
+                    placeholder="模型默认"
+                    value={value?.effort}
+                    options={[
+                        { label: "低", value: "low" },
+                        { label: "中", value: "medium" },
+                        { label: "高", value: "high" },
+                    ]}
+                    onChange={(effort?: "low" | "medium" | "high") => onChange({ ...(value || {}), enabled: true, effort })}
+                />
+            </LabeledControl>
+            <LabeledControl label="Gemini 思考预算（token）">
+                <Input
+                    disabled={mode !== "enabled"}
+                    inputMode="numeric"
+                    value={value?.budgetTokens ? String(value.budgetTokens) : ""}
+                    placeholder="留空为动态"
+                    onChange={(event) => {
+                        const parsed = Number(event.target.value.replace(/\D/g, ""));
+                        onChange({ ...(value || {}), enabled: true, budgetTokens: parsed > 0 ? Math.min(parsed, 32_768) : undefined });
+                    }}
+                />
+            </LabeledControl>
+        </>
+    );
 }
 
 function streamingMode(streaming: SystemChannelAdvancedConfig["streaming"]): "auto" | "enabled" | "disabled" {

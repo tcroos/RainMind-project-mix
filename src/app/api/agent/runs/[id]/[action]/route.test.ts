@@ -9,8 +9,10 @@ const mocks = vi.hoisted(() => ({
     getAgentRun: vi.fn(),
     setAgentRunStatus: vi.fn(),
     updateAgentRunById: vi.fn(),
+    updateAgentRunInteraction: vi.fn(),
     fetchInternalApi: vi.fn(),
     quoteAgentVideoTasks: vi.fn(),
+    listCreativeRunEvents: vi.fn(async (): Promise<Array<{ type: string; data?: unknown }>> => []),
 }));
 
 vi.mock("next/server", async (importOriginal) => {
@@ -20,7 +22,8 @@ vi.mock("next/server", async (importOriginal) => {
 vi.mock("@/lib/auth/session", () => ({ getCurrentUser: mocks.currentUser }));
 vi.mock("@/lib/auth/store", () => ({ getAuthSettings: mocks.getAuthSettings }));
 vi.mock("@/lib/server/agent-run-executor", () => ({ abortAgentRun: vi.fn() }));
-vi.mock("@/lib/server/agent-run-store", () => ({ getAgentRun: mocks.getAgentRun, setAgentRunStatus: mocks.setAgentRunStatus, updateAgentRunById: mocks.updateAgentRunById }));
+vi.mock("@/lib/server/agent-run-store", () => ({ getAgentRun: mocks.getAgentRun, setAgentRunStatus: mocks.setAgentRunStatus, updateAgentRunById: mocks.updateAgentRunById, updateAgentRunInteraction: mocks.updateAgentRunInteraction }));
+vi.mock("@/lib/server/creative-runtime-store", () => ({ listCreativeRunEvents: mocks.listCreativeRunEvents }));
 vi.mock("@/lib/server/generation-task-recovery-service", () => ({ runGenerationTaskRecoveryBatch: mocks.runGenerationTaskRecoveryBatch }));
 vi.mock("@/lib/server/generation-task-scheduler", () => ({ scheduleGenerationTask: mocks.scheduleGenerationTask }));
 vi.mock("@/lib/server/generation-task-store", () => ({ withGenerationConcurrencyLimit: vi.fn(async (_userId, _type, _staleMs, limit, handler, excludeTaskId) => ((await mocks.countActive(excludeTaskId)) >= limit ? null : handler())) }));
@@ -451,3 +454,109 @@ function request() {
 function context() {
     return { params: Promise.resolve({ id: "run", action: "resume" }) };
 }
+
+describe("Agent Run image tool report", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.currentUser.mockResolvedValue({ id: "user", role: "user" });
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", tasks: [], assetIds: [] });
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ id: "run", userId: "user", surface: "canvas", status: "completed", tasks: [], assetIds: [], ...patch }));
+        mocks.listCreativeRunEvents.mockResolvedValue([{ type: "canvas.ops", data: { ops: [{ type: "run_image_tool", nodeId: "image-1", tool: "remove_background" }] } }]);
+    });
+
+    const report = (body: unknown) => POST(new Request("http://localhost/api/agent/runs/run/image-tool", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: "run", action: "image-tool" }) });
+
+    it("writes a failed browser-side image tool back onto a completed run", async () => {
+        const response = await report({ nodeId: "image-1", tool: "remove_background", status: "failed", error: "识别不到主体" });
+
+        expect(response.status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith(
+            "run",
+            { imageToolResults: [expect.objectContaining({ nodeId: "image-1", tool: "remove_background", status: "failed", error: "识别不到主体" })] },
+            { type: "run.image_tool.reported", data: { nodeId: "image-1", tool: "remove_background", status: "failed", error: "识别不到主体" } },
+            expect.arrayContaining(["completed", "failed"]),
+        );
+        const payload = (await response.json()) as { data: { run: { imageToolResults?: Array<{ status: string }> } } };
+        expect(payload.data.run.imageToolResults?.[0]?.status).toBe("failed");
+    });
+
+    it("rejects tools the run never planned and invalid payloads", async () => {
+        expect((await report({ nodeId: "image-2", tool: "remove_background", status: "completed" })).status).toBe(409);
+        expect((await report({ nodeId: "image-1", tool: "explode", status: "completed" })).status).toBe(400);
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+    });
+});
+
+describe("Agent Run live canvas and applied acknowledgement", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.currentUser.mockResolvedValue({ id: "user", role: "user" });
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ id: "run", userId: "user", surface: "canvas", status: "planning", tasks: [], assetIds: [], ...patch }));
+    });
+
+    const post = (action: string, body: unknown) => POST(new Request(`http://localhost/api/agent/runs/run/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: "run", action }) });
+
+    it("stores the browser's unsaved canvas while the run is planning, and refuses it afterwards", async () => {
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", projectId: "p", status: "planning", tasks: [], assetIds: [] });
+        const response = await post("canvas-live", { snapshot: { title: "t", nodes: [{ id: "a", type: "text", title: "文案", metadata: { content: "未保存" } }], connections: [] } });
+        expect(response.status).toBe(200);
+        const patch = mocks.updateAgentRunById.mock.calls[0]![1] as { liveCanvas: { snapshot: { nodes: Array<{ id: string; metadata: { content?: string } }> }; reportedAt: number } };
+        expect(patch.liveCanvas.snapshot.nodes[0]).toMatchObject({ id: "a", metadata: { content: "未保存" } });
+        expect(patch.liveCanvas.reportedAt).toBeGreaterThan(0);
+        expect((await post("canvas-live", { snapshot: "bad" })).status).toBe(400);
+
+        mocks.updateAgentRunById.mockClear();
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", tasks: [], assetIds: [] });
+        expect((await post("canvas-live", { snapshot: { nodes: [] } })).status).toBe(409);
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+    });
+
+    it("records that the browser applied the results once", async () => {
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", tasks: [], assetIds: [] });
+        expect((await post("canvas-applied", {})).status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", { canvasClientAppliedAt: expect.any(Number) }, undefined, expect.arrayContaining(["completed"]));
+        mocks.updateAgentRunById.mockClear();
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", canvasClientAppliedAt: 1, tasks: [], assetIds: [] });
+        expect((await post("canvas-applied", {})).status).toBe(200);
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+    });
+});
+
+describe("Agent Run steer and answer", () => {
+    let current: Record<string, unknown>;
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.currentUser.mockResolvedValue({ id: "user", role: "user" });
+        current = { id: "run", userId: "user", conversationId: "conv", surface: "canvas", status: "running", executionId: "exec", tasks: [], assetIds: [] };
+        mocks.getAgentRun.mockImplementation(async () => ({ ...current }));
+        mocks.updateAgentRunInteraction.mockImplementation(async (_id: string, mutate: (run: Record<string, unknown>) => { patch: Record<string, unknown> } | null, allowed?: string[]) => {
+            if (allowed && !allowed.includes(String(current.status))) return null;
+            const result = mutate({ ...current });
+            if (!result) return null;
+            current = { ...current, ...result.patch };
+            return { ...current };
+        });
+    });
+
+    const post = (action: string, body: unknown) => POST(new Request(`http://localhost/api/agent/runs/run/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: "run", action }) });
+
+    it("accepts a steer while planning and refuses it once the plan has tasks", async () => {
+        const response = await post("steer", { text: "  改成竖版 ", conversationId: "conv" });
+        expect(response.status).toBe(200);
+        expect(current.steers).toEqual([expect.objectContaining({ text: "改成竖版" })]);
+        expect((await post("steer", { text: "  " })).status).toBe(400);
+        expect((await post("steer", { text: "x", conversationId: "other" })).status).toBe(409);
+        current = { ...current, tasks: [{ id: "t1" }] };
+        expect((await post("steer", { text: "再改" })).status).toBe(409);
+    });
+
+    it("answers a pending question once", async () => {
+        current = { ...current, questions: [{ id: "ask-1", questions: [{ id: "q1", question: "要几张？" }], askedAt: 1, expiresAt: Date.now() + 60_000 }] };
+        expect((await post("answer", { questionId: "ask-1", answers: [] })).status).toBe(400);
+        const response = await post("answer", { questionId: "ask-1", answers: [{ id: "q1", answer: "4 张" }] });
+        expect(response.status).toBe(200);
+        expect((current.questions as Array<{ answers?: unknown }>)[0]!.answers).toEqual([{ id: "q1", answer: "4 张" }]);
+        expect((await post("answer", { questionId: "ask-1", skip: true })).status).toBe(409);
+        expect((await post("answer", {})).status).toBe(400);
+    });
+});

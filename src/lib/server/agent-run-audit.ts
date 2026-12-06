@@ -1,5 +1,6 @@
 import type { AgentSkill, AgentSkillWorkspace } from "@/lib/auth/store-types";
 import type { TextPlanningProtocol } from "@/lib/server/text-planning-runtime";
+import type { PlanningLoopAudit } from "./agent-planning-loop";
 
 export const AGENT_PLAN_SCHEMA_VERSION = 2 as const;
 
@@ -34,6 +35,8 @@ export type AgentRunPlannerAudit = {
     elapsedMs?: number;
     pointsCost?: number;
     pointsRecordId?: string;
+    /** 画布多轮规划（ReAct）：模式、轮数、工具调用数、降级原因；pointsCost 为本次规划保留扣费合计（含观察轮）。 */
+    planningLoop?: PlanningLoopAudit;
     skills: AgentRunSkillSnapshot[];
 };
 
@@ -46,6 +49,7 @@ export function buildAgentRunPlannerAudit(input: {
     elapsedMs?: number;
     pointsCost?: number;
     pointsRecordId?: string;
+    planningLoop?: PlanningLoopAudit;
     skills: AgentSkill[];
 }): AgentRunPlannerAudit {
     return {
@@ -58,6 +62,7 @@ export function buildAgentRunPlannerAudit(input: {
         ...(Number.isFinite(input.elapsedMs) && input.elapsedMs! >= 0 ? { elapsedMs: input.elapsedMs } : {}),
         ...(Number.isFinite(input.pointsCost) && input.pointsCost! >= 0 ? { pointsCost: input.pointsCost } : {}),
         ...(input.pointsRecordId ? { pointsRecordId: input.pointsRecordId } : {}),
+        ...(input.planningLoop ? { planningLoop: input.planningLoop } : {}),
         skills: input.skills.map(snapshotAgentSkill),
     };
 }

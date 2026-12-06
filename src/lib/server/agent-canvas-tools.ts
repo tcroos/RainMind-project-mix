@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 
 import { agentRunCanvasSnapshot, type AgentRunCanvasSnapshotNode } from "./agent-run-canvas-snapshot";
+import { AGENT_ARRANGE_LAYOUTS, arrangeCanvasNodes, type AgentArrangeLayout } from "./agent-canvas-arrange";
 import type { AgentCanvasActionName, AgentImageToolName, AgentPlanSchemaIssue } from "./agent-plan-schema";
 import { cleanCanvasNodePrompt } from "./agent-run-task-input";
 
@@ -22,6 +23,7 @@ export type AgentCanvasAction = {
     tool?: AgentImageToolName;
     instruction?: string;
     confirmNodeTitles?: string[];
+    layout?: AgentArrangeLayout;
 };
 
 export type AgentCanvasDeleteConfirmation = { digest: string; nodes: Array<{ id: string; ref?: string; title: string; type: string }> };
@@ -206,6 +208,24 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
             case "group_nodes": {
                 const ids = resolveList(index, "nodeIds", action.nodeIds, 2, 100);
                 if (ids.length >= 2) plan.ops.push({ type: "group_nodes", ids, groupId: `group-agent-${runId}-${index}`, ...(action.title?.trim() ? { groupName: action.title.trim() } : {}) });
+                break;
+            }
+            case "arrange_nodes": {
+                // nodeIds 为空 = 整理画布上全部可见节点（有短 ID 的节点；Agent 内部节点没有短 ID，不参与）。
+                const all = !(action.nodeIds || []).length;
+                const ids = all ? Array.from(refs.nodes.values()).filter((node) => node.ref).map((node) => node.id) : resolveList(index, "nodeIds", action.nodeIds, 2, 200);
+                if (action.layout && !AGENT_ARRANGE_LAYOUTS.includes(action.layout)) issue(index, "layout", "enum", `不支持的版式 ${JSON.stringify(action.layout)}`);
+                const targets = ids.flatMap((id) => (refs.nodes.has(id) ? [refs.nodes.get(id)!] : []));
+                if (all && targets.length < 2) issue(index, "nodeIds", "invalid", "画布上不足 2 个节点，不需要整理");
+                if (targets.length < 2) break;
+                const connections = agentRunCanvasSnapshot(snapshot).connections;
+                const linked = connections.some((edge) => ids.includes(edge.fromNodeId) && ids.includes(edge.toNodeId));
+                const layout = action.layout && AGENT_ARRANGE_LAYOUTS.includes(action.layout) ? action.layout : linked ? "flow" : "grid";
+                const positions = arrangeCanvasNodes(targets, connections, layout, action.position);
+                for (const node of targets) {
+                    const position = positions.get(node.id);
+                    if (position && (position.x !== node.x || position.y !== node.y)) plan.ops.push({ type: "update_node", id: node.id, patch: { position } });
+                }
                 break;
             }
             case "image_tool": {

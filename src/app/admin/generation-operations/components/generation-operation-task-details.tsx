@@ -36,9 +36,11 @@ function AgentPlannerRuntimeSummary({ task }: { task: AdminGenerationTask }) {
     const runtime = task.plannerRuntime;
     if (!runtime) return null;
     const facts = [
+        runtime.queueMs !== undefined ? `排队 ${durationLabel(runtime.queueMs)}` : "",
         runtime.transport === "stream" ? "流式" : runtime.transport === "complete" ? "完整响应" : "",
         runtime.firstByteMs !== undefined ? `首字节 ${durationLabel(runtime.firstByteMs)}` : "",
         runtime.planningMs !== undefined ? `规划 ${durationLabel(runtime.planningMs)}` : "",
+        runtime.taskQueueMs !== undefined ? `任务排队 ${durationLabel(runtime.taskQueueMs)}` : "",
         runtime.serializedChars !== undefined ? `输入 ${runtime.serializedChars.toLocaleString("zh-CN")} 字符` : "",
     ].filter(Boolean);
     return (
@@ -56,7 +58,7 @@ function AgentPlannerRuntimeSummary({ task }: { task: AdminGenerationTask }) {
 export function AgentFailureSummary({ task }: { task: AdminGenerationTask }) {
     const failure = task.agentFailure;
     if (!failure) return null;
-    const candidates = failure.candidates.map((candidate) => `${candidate.channelId} → ${candidate.upstreamModel}：${candidate.error}`).join("\n");
+    const candidates = failure.candidates.map((candidate) => `${candidate.channelId} → ${candidate.upstreamModel}：${candidate.error}${candidate.rawExcerpt ? `\n上游原文：${candidate.rawExcerpt}` : ""}`).join("\n");
     return (
         <div className="mt-1.5 min-w-0 text-[11px] leading-4 text-rose-600 dark:text-rose-300">
             <Tooltip title={failure.message}>

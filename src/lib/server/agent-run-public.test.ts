@@ -103,8 +103,45 @@ describe("publicAgentRun", () => {
         expect(serialized).not.toContain("candidate-failure-secret");
     });
 
-    it("removes review details and internal Canvas planning nodes from SSE events", () => {
-        expect(publicAgentRunEvent({ id: "1", runId: "run", type: "run.review.needs_revision", data: { review: { summary: "secret" } }, createdAt: 1 }).data).toBeUndefined();
+    it("exposes only the review suggestion (summary + up to 3 issue messages) and never internal correction fields", () => {
+        const review = {
+            mode: "visual",
+            status: "needs_revision",
+            score: 62,
+            summary: "整体风格统一，但".repeat(40),
+            issues: [
+                { taskId: "task-secret", category: "brand", severity: "high", message: "第二张主色偏冷", correction: "correction-secret-1" },
+                { category: "text", severity: "medium", message: "标题字号偏小", correction: "correction-secret-2" },
+                { category: "layout", severity: "low", message: "留白不足" },
+                { category: "extra", severity: "low", message: "第四条不应下发" },
+            ],
+            retryTaskIds: ["task-secret"],
+        };
+        const event = publicAgentRunEvent({ id: "1", runId: "run", type: "run.review.needs_revision", data: { review }, createdAt: 1 });
+        const data = event.data as { summary: string; issues: Array<{ message: string }> };
+        const serialized = JSON.stringify(event.data);
+
+        expect(data.summary.length).toBeLessThanOrEqual(200);
+        expect(data.issues).toEqual([{ message: "第二张主色偏冷" }, { message: "标题字号偏小" }, { message: "留白不足" }]);
+        expect(serialized).not.toContain("correction");
+        expect(serialized).not.toContain("task-secret");
+        expect(serialized).not.toContain("score");
+        expect(publicAgentRunEvent({ id: "2", runId: "run", type: "run.review.passed", data: { review: { summary: "secret" } }, createdAt: 1 }).data).toBeUndefined();
+    });
+
+    it("passes plan decisions (at most 6, reason clipped to 80 chars) with canvas.ops", () => {
+        const decisions = Array.from({ length: 8 }, (_, index) => ({ label: `决策${index}`, value: `选择${index}`, reason: "理由".repeat(60), internal: "secret" }));
+        const event = publicAgentRunEvent({ id: "3", runId: "run", type: "canvas.ops", data: { reply: "开始", ops: [], decisions }, createdAt: 1 });
+        const data = event.data as { decisions: Array<{ label: string; value: string; reason?: string }> };
+
+        expect(data.decisions).toHaveLength(6);
+        expect(data.decisions[0]).toEqual({ label: "决策0", value: "选择0", reason: expect.any(String) });
+        expect(data.decisions.every((item) => (item.reason || "").length <= 80)).toBe(true);
+        expect(JSON.stringify(data)).not.toContain("secret");
+        expect(publicAgentRun({ ...baseRun(), decisions: decisions.slice(0, 2) } as never).decisions).toHaveLength(2);
+    });
+
+    it("removes internal Canvas planning nodes from SSE events", () => {
         const event = publicAgentRunEvent({
             id: "2",
             runId: "run",
@@ -125,5 +162,81 @@ describe("publicAgentRun", () => {
 
     it("removes internal planning payloads from public SSE events", () => {
         expect(publicAgentRunEvent({ id: "event-one", runId: "run-one", type: "run.planning.context_ready", data: { promptJson: "secret" }, createdAt: 1 })).toMatchObject({ type: "run.planning.context_ready", data: undefined });
+    });
+});
+
+function baseRun() {
+    return {
+        id: "run",
+        userId: "user",
+        conversationId: "c",
+        clientRequestId: "r",
+        surface: "canvas",
+        inputMessageId: "i",
+        assistantMessageId: "a",
+        prompt: "p",
+        referencedAssetIds: [],
+        assetIds: [],
+        status: "running",
+        tasks: [],
+        reviewed: false,
+        createdAt: 1,
+        updatedAt: 1,
+    };
+}
+
+describe("规划过程事件公开层", () => {
+    const event = (type: string, data: unknown) => ({ id: "7", runId: "run", type, data, createdAt: 1 });
+
+    it("放行思考增量、工具步骤摘要与计划草稿，字段受白名单与长度限制", () => {
+        expect(publicAgentRunEvent(event("run.planning.thinking", { text: "先看画布".repeat(800), round: 1, prompt: "系统提示词" })).data).toEqual({ text: "先看画布".repeat(800).slice(0, 2000), round: 1 });
+        expect(publicAgentRunEvent(event("run.planning.tool_call", { id: "c1", name: "read_nodes", summary: "读取画布 3 个节点", arguments: '{"nodeIds":["n1"]}', round: 0 })).data).toEqual({
+            id: "c1",
+            name: "read_nodes",
+            summary: "读取画布 3 个节点",
+            round: 0,
+        });
+        expect(publicAgentRunEvent(event("run.planning.tool_result", { id: "c1", name: "read_nodes", summary: "已读取 3 个节点", ok: true, content: "节点原文……", round: 0 })).data).toEqual({
+            id: "c1",
+            name: "read_nodes",
+            summary: "已读取 3 个节点",
+            ok: true,
+            round: 0,
+        });
+        expect(publicAgentRunEvent(event("run.planning.tool_call", { id: "c2", name: "internal_secret_tool", summary: "x" })).data).toMatchObject({ name: "tool" });
+        expect(publicAgentRunEvent(event("run.planning.plan_item", { kind: "deliverable", index: 0, type: "image", title: "主".repeat(120), prompt: "完整提示词", model: "secret-model" })).data).toEqual({
+            kind: "deliverable",
+            index: 0,
+            type: "image",
+            title: `${"主".repeat(79)}…`,
+        });
+        expect(publicAgentRunEvent(event("run.planning.plan_item", { kind: "pointsCost", index: 0, title: "x" })).data).toBeUndefined();
+        expect(publicAgentRunEvent(event("run.planning.plan_draft_reset", { reason: "final", items: [{ kind: "canvasAction", index: 0, type: "update_node", title: "改文案", content: "原文" }, { kind: "bad" }] })).data).toEqual({
+            reason: "final",
+            items: [{ kind: "canvasAction", index: 0, type: "update_node", title: "改文案" }],
+        });
+    });
+
+    it("其余规划事件仍不下发 data（校验细节、计费、Skill 正文都不外泄）", () => {
+        expect(publicAgentRunEvent(event("run.planning.repairing", { issues: [{ path: "$.x", message: "内部校验" }] })).data).toBeUndefined();
+        expect(publicAgentRunEvent(event("run.planning.model_connected", { pointsCost: 1 })).data).toBeUndefined();
+        expect(publicAgentRunEvent(event("run.planning.thinking", { text: "" })).data).toBeUndefined();
+        const serialized = JSON.stringify(publicAgentRunEvent(event("run.planning.tool_result", { id: "c", name: "read_canvas", summary: "已浏览", ok: true, pointsCost: 3, pointsRecordId: "p", skillInstructions: "Skill 正文" })));
+        expect(serialized).not.toContain("pointsCost");
+        expect(serialized).not.toContain("Skill 正文");
+    });
+});
+
+describe("插话 / 反问的公开形态", async () => {
+    const { publicPendingQuestion, publicPlanningEventData } = await import("./agent-run-public");
+    it("只下发白名单字段", () => {
+        expect(publicPlanningEventData("run.planning.steer", { id: "s1", text: "改成竖版", status: "queued", internal: 1 })).toEqual({ status: "queued", id: "s1", text: "改成竖版" });
+        expect(publicPlanningEventData("run.planning.steer", { ids: ["s1"], status: "applied", text: "不应出现" })).toEqual({ status: "applied", ids: ["s1"] });
+        expect(publicPlanningEventData("run.planning.question", { id: "ask-1", status: "pending", questions: [{ id: "q1", question: "要几张？", options: ["1", "4"], secret: 1 }], expiresAt: 5 })).toEqual({ id: "ask-1", status: "pending", questions: [{ id: "q1", question: "要几张？", options: ["1", "4"] }], expiresAt: 5 });
+        expect(publicPlanningEventData("run.planning.question", { id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "4" }] })).toEqual({ id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "4" }] });
+    });
+    it("publicPendingQuestion 取最近一个未回答且未超时的问题", () => {
+        expect(publicPendingQuestion({ questions: [{ id: "a", questions: [{ id: "q1", question: "?" }], askedAt: 1, expiresAt: 2, answeredAt: 2 }] })).toBeUndefined();
+        expect(publicPendingQuestion({ questions: [{ id: "b", questions: [{ id: "q1", question: "要几张？" }], askedAt: 1, expiresAt: 9 }] })).toEqual({ id: "b", questions: [{ id: "q1", question: "要几张？" }], expiresAt: 9 });
     });
 });

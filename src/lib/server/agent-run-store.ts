@@ -9,14 +9,27 @@ import { agentRequirementAcknowledgement } from "@/lib/agent-requirement-acknowl
 import { agentTaskCompletionMessage } from "./agent-run-messages";
 import type { AgentRunPlannerAudit } from "./agent-run-audit";
 import { AGENT_REQUEST_SCHEMA } from "./agent-prompt-json";
-import { normalizeAgentRunCanvasSnapshot, selectedCanvasNodeIds } from "./agent-run-canvas-snapshot";
+import { canvasFullReadSnapshot, normalizeAgentRunCanvasSnapshot, selectedCanvasNodeIds } from "./agent-run-canvas-snapshot";
 import { getDramaProject } from "./drama-project-store";
 import type { VideoGenerationQuote } from "@/lib/video-generation-quote";
 
 export type AgentRunStatus = "planning" | "running" | "awaiting_confirmation" | "paused" | "completed" | "failed" | "cancelled";
 export type AgentRunReviewStatus = "review_pending" | "reviewing" | "review_completed" | "review_unavailable";
 export type AgentRunFailureStage = "planning" | "task_execution" | "refund";
-export type AgentRunCandidateFailure = { channelId: string; upstreamModel: string; error: string };
+export type AgentRunSteer = { id: string; text: string; createdAt: number; appliedAt?: number };
+export type AgentRunQuestionItem = { id: string; question: string; options?: string[] };
+export type AgentRunQuestion = {
+    id: string;
+    questions: AgentRunQuestionItem[];
+    askedAt: number;
+    expiresAt: number;
+    answeredAt?: number;
+    answers?: Array<{ id: string; answer: string }>;
+    /** 用户选择跳过：交给模型自行判断。 */
+    skipped?: boolean;
+    timedOut?: boolean;
+};
+export type AgentRunCandidateFailure = { channelId: string; upstreamModel: string; error: string; /** 上游原文摘录（≤500 字，仅服务端 / 管理排查用，不进公开层） */ rawExcerpt?: string };
 export type AgentRunReference = {
     assetId?: string;
     nodeId?: string;
@@ -90,6 +103,11 @@ export type AgentRun = {
     prompt: string;
     publicPrompt?: string;
     snapshot?: unknown;
+    /**
+     * 画布：提交时的完整快照（有选区时 snapshot 只给选区外节点留轮廓；这里保留全部节点文本），只给规划阶段的只读工具
+     * （read_canvas / read_nodes / view_images）查询，不进规划上下文预算。无选区时与 snapshot 相同，不重复存储。
+     */
+    canvasReadSnapshot?: unknown;
     referencedAssetIds: string[];
     selectedSkillIds?: string[];
     requestedModelIds?: string[];
@@ -108,12 +126,28 @@ export type AgentRun = {
     executionId?: string;
     tasks: AgentRunTask[];
     foundation?: CreativeFoundation;
+    /** 规划模型给出的 2–6 条可验证决策摘要（选择了什么、为什么）；公开层截断 reason 后下发给前端折叠展示。 */
+    decisions?: AgentRunDecision[];
     projectHandoff?: CreativeProjectHandoffPlan;
     projectHandoffEmitted?: boolean;
     review?: CreativeReview;
     reviewed: boolean;
     reviewStatus?: AgentRunReviewStatus;
     reviewAttempts?: number;
+    /** 执行阶段自纠偏：复盘 needs_revision 后按复盘修正重做了几轮（上限见 MAX_REVIEW_CORRECTION_ROUNDS）。 */
+    correctionRound?: number;
+    /** 画布图像工具（run_image_tool）在浏览器里的执行结果回写；最多保留最近 20 条。 */
+    imageToolResults?: AgentRunImageToolResult[];
+    /** 规划期间浏览器推送的画布当前内容（含尚未自动保存的编辑），只给规划只读工具读；不下发给前端。 */
+    liveCanvas?: { snapshot: unknown; reportedAt: number };
+    /** 浏览器确认已把本 run 的最终结果应用到画布（之后由画布自动保存落库），服务端据此跳过结果写回。 */
+    canvasClientAppliedAt?: number;
+    /** 服务端画布写回：run 结束而没有浏览器接手时，把结果节点直接写进画布项目。 */
+    canvasWriteback?: AgentRunCanvasWriteback;
+    /** 运行中插话：规划期间用户追加的要求；下一轮规划读到后标记 appliedAt。 */
+    steers?: AgentRunSteer[];
+    /** 反问：规划模型通过 ask_user 向用户提的问题与回答（含超时未答）。 */
+    questions?: AgentRunQuestion[];
     plannerContext?: AgentRunPlannerContextSummary;
     promptSchemaVersion?: typeof AGENT_REQUEST_SCHEMA;
     promptTransport?: "json" | "legacy";
@@ -129,6 +163,9 @@ export type AgentRun = {
     createdAt: number;
     updatedAt: number;
 };
+export type AgentRunDecision = { label: string; value: string; reason: string };
+export type AgentRunCanvasWriteback = { status: "written" | "skipped" | "failed"; reason?: string; nodeIds?: string[]; at: number };
+export type AgentRunImageToolResult = { nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string; reportedAt: number };
 export type AgentRunCancellation = {
     requestedAt: number;
     pendingChildTaskIds: string[];
@@ -137,13 +174,17 @@ export type AgentRunCancellation = {
 export type AgentRunPlannerContextSummary = {
     serializedChars: number;
     kept: { modelIds: string[]; skillIds: string[]; assetIds: string[]; recentMessageSequences: number[] };
-    omitted: { modelIds: string[]; skillIds: string[]; assetIds: string[]; recentMessageSequences: number[] };
+    omitted: { modelIds: string[]; skillIds: string[]; assetIds: string[]; recentMessageSequences: number[]; /** 长期摘要里被截掉的更早消息条数（trimContextSummary 的「更早 k 条已省略」） */ summaryMessageCount?: number };
 };
 export type AgentRunTimings = {
     requestAcceptedAt: number;
+    /** 执行器第一次认领该 run 的时刻：requestAcceptedAt → executorClaimedAt 即排队段（并发上限 / worker 轮询等待）。 */
+    executorClaimedAt?: number;
     planningStartedAt?: number;
     plannerFirstByteAt?: number;
     planningCompletedAt?: number;
+    /** 第一个子任务离开 Agent 并发队列、开始向生成接口提交的时刻：planningCompletedAt → firstTaskDispatchedAt 为任务排队段。 */
+    firstTaskDispatchedAt?: number;
     firstTaskSubmittedAt?: number;
     firstResultReadyAt?: number;
     allResultsReadyAt?: number;
@@ -157,6 +198,7 @@ export async function createAgentRun(userId: string, input: CreativeRunRequest) 
     const now = Date.now();
     const conversationId = input.conversationId || `conversation-${nanoid()}`;
     const snapshot = input.surface === "canvas" ? normalizeAgentRunCanvasSnapshot(input.snapshot, input.projectId) : input.surface === "drama" && input.projectId ? await resolveDramaRunSnapshot(userId, input.projectId, input.snapshot) : input.snapshot;
+    const canvasReadSnapshot = input.surface === "canvas" ? canvasFullReadSnapshot(input.snapshot, input.projectId) : undefined;
     const run: AgentRun = {
         id: `agent-${nanoid()}`,
         userId,
@@ -171,6 +213,7 @@ export async function createAgentRun(userId: string, input: CreativeRunRequest) 
         promptTransport: "json",
         ...(input.publicPrompt ? { publicPrompt: input.publicPrompt } : {}),
         snapshot,
+        ...(canvasReadSnapshot ? { canvasReadSnapshot } : {}),
         referencedAssetIds: input.assetIds,
         selectedSkillIds: input.skillIds,
         ...(input.modelIds.length ? { requestedModelIds: input.modelIds } : {}),
@@ -240,6 +283,12 @@ export async function getAgentRunByClientRequestId(userId: string, clientRequest
 }
 
 export async function setAgentRunStatus(run: AgentRun, status: AgentRunStatus) {
+    const updated = await setAgentRunStatusRecord(run, status);
+    scheduleCanvasWritebackOnTerminal(updated);
+    return updated;
+}
+
+async function setAgentRunStatusRecord(run: AgentRun, status: AgentRunStatus) {
     return mutateCreativeRun<AgentRun>(
         run.id,
         TTL,
@@ -283,12 +332,18 @@ export async function updateAgentRunById(
             | "executionId"
             | "tasks"
             | "foundation"
+            | "decisions"
             | "projectHandoff"
             | "projectHandoffEmitted"
             | "review"
             | "reviewed"
             | "reviewStatus"
             | "reviewAttempts"
+            | "correctionRound"
+            | "imageToolResults"
+            | "liveCanvas"
+            | "canvasClientAppliedAt"
+            | "canvasWriteback"
             | "plannerContext"
             | "promptSchemaVersion"
             | "promptTransport"
@@ -312,7 +367,7 @@ export async function updateAgentRunById(
     expectedExecutionId?: string,
     expectedVideoQuoteDigest?: string,
 ) {
-    return mutateCreativeRun<AgentRun>(
+    const updated = await mutateCreativeRun<AgentRun>(
         id,
         TTL,
         (current) => {
@@ -323,6 +378,45 @@ export async function updateAgentRunById(
         allowedStatuses,
         expectedExecutionId,
     );
+    if (patch.status) scheduleCanvasWritebackOnTerminal(updated);
+    return updated;
+}
+
+/**
+ * 插话 / 反问的原子更新：在存储锁内基于最新 run 计算补丁（并发的多次插话不会互相覆盖）。
+ * mutate 返回 null 表示不更新；event 可以依据最新 run 生成。
+ */
+export async function updateAgentRunInteraction(
+    id: string,
+    mutate: (current: AgentRun) => { patch: Partial<Pick<AgentRun, "steers" | "questions">>; event?: { type: string; data?: unknown } } | null,
+    allowedStatuses?: AgentRunStatus[],
+    expectedExecutionId?: string,
+) {
+    return mutateCreativeRun<AgentRun>(
+        id,
+        TTL,
+        (current) => {
+            const result = mutate(current);
+            if (!result) return null;
+            const next = { ...current, ...result.patch };
+            // 插话 / 反问不改助手消息正文。
+            return { run: next, event: result.event };
+        },
+        allowedStatuses,
+        expectedExecutionId,
+    );
+}
+
+const TERMINAL_AGENT_RUN_STATUSES = new Set<AgentRunStatus>(["completed", "failed", "cancelled"]);
+
+/** 画布 run 进入终态时排一次服务端写回（宽限期后检查浏览器是否已接手；动态引入避免循环依赖）。 */
+function scheduleCanvasWritebackOnTerminal(run: AgentRun | null | undefined) {
+    if (!run || run.surface !== "canvas" || !run.projectId || !TERMINAL_AGENT_RUN_STATUSES.has(run.status) || run.canvasWriteback) return;
+    // VOZEB_PRO_AGENT_CANVAS_WRITEBACK=0 关闭服务端写回（只靠浏览器应用 + 打开画布时 B1 重放）；单测环境默认不排定时器。
+    if (process.env.VOZEB_PRO_AGENT_CANVAS_WRITEBACK === "0" || (process.env.VITEST && process.env.VOZEB_PRO_AGENT_CANVAS_WRITEBACK !== "1")) return;
+    void import("./agent-run-canvas-writeback")
+        .then((module) => module.scheduleAgentRunCanvasWriteback(run.id))
+        .catch((error: unknown) => console.error("Agent canvas writeback scheduling failed", error instanceof Error ? error.message : error));
 }
 
 export async function updateAgentRunTaskById(id: string, taskId: string, patch: Partial<AgentRunTask>, eventType: string, expectedExecutionId: string) {
@@ -343,6 +437,7 @@ export async function updateAgentRunTaskById(id: string, taskId: string, patch: 
             const totalChildren = Math.max(resolveAgentTaskCountForEvent(task), task.childTasks?.length || 0);
             const timings: AgentRunTimings = {
                 ...(current.timings || { requestAcceptedAt: current.createdAt }),
+                ...(eventType === "task.running" && !current.timings?.firstTaskDispatchedAt ? { firstTaskDispatchedAt: now } : {}),
                 ...(eventType === "task.created" && !current.timings?.firstTaskSubmittedAt ? { firstTaskSubmittedAt: now } : {}),
                 ...((eventType === "task.completed" || eventType === "task.child.completed") && !current.timings?.firstResultReadyAt ? { firstResultReadyAt: now } : {}),
                 ...(eventType === "task.completed" && completed.length === tasks.length ? { allResultsReadyAt: now } : {}),
