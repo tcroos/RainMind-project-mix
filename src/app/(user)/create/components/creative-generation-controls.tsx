@@ -510,7 +510,7 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
     if (!health || !health.hourlyRates?.length) return null;
     const rate = health.successRate;
     const label = rate >= 95 ? "正常" : rate >= 85 ? "拥挤" : "异常";
-    const textColor = rate >= 95 ? "text-emerald-500" : rate >= 85 ? "text-amber-500" : "text-red-500";
+    const textColor = "text-[var(--ink-1)]";
     const barFor = (r: number) => (r >= 95 ? "bg-emerald-500" : r >= 85 ? "bg-amber-500" : "bg-red-500");
     const rateText = `${rate.toFixed(2)}%`;
     const sec = health.avgLatencyMs > 0 ? `${(health.avgLatencyMs / 1000).toFixed(2)}s` : "—";
