@@ -13,7 +13,7 @@ import { createPlanningEventSink, type PlanningEventSink } from "./agent-plannin
 import { AGENT_PLANNER_REACT_ENABLED, runAgentPlanningLoop, type PlanningLoopAudit } from "./agent-planning-loop";
 import { agentRunInteractionContext, askAgentRunUser, drainAgentRunSteers } from "./agent-run-interaction";
 import { getCanvasProject } from "@/lib/server/canvas-project-store";
-import { agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
+import { agentPlanJsonIssue, agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
 import { AgentPlanValidationError } from "./agent-plan-schema";
 import { buildAgentPromptSources } from "./agent-prompt-sources";
 import { canvasNodeRefs, deleteConfirmationText, resolveCanvasNodeRef, type AgentCanvasActionPlan } from "./agent-canvas-tools";
@@ -302,8 +302,10 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     executionId,
                 );
                 let acceptedCall = planCall;
-                let parsed = await parseAgentPlanCall(planCall, () => refundFunctionCall(claimed.userId, model, planCall), undefined, parseOptions);
-                let checked = checkAgentPlanV2(parsed, planCall.arguments, semanticContext);
+                // 计划 JSON 不完整（流式被截断、多写了字符）时不直接判失败：当作一处可修复的问题，走同一轮修复。
+                const truncated = agentPlanJsonIssue(planCall.arguments);
+                let parsed = truncated ? undefined : await parseAgentPlanCall(planCall, () => refundFunctionCall(claimed.userId, model, planCall), undefined, parseOptions);
+                let checked: ReturnType<typeof checkAgentPlanV2> = parsed ? checkAgentPlanV2(parsed, planCall.arguments, semanticContext) : { issues: [truncated!], plan: undefined as never, canvasPlan: undefined as never };
                 if (checked.issues.length) {
                     upstreamLog("plan_invalid", lastRaw, checked.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; "));
                     // 修复一轮：把具体错误（路径 + 原因）回给模型。第一次调用的规划费用先退回；修复调用另取计费幂等键。

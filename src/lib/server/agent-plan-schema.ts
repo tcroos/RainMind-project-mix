@@ -93,7 +93,7 @@ export const agentPlanToolV2 = {
         skillIds: strArray("本轮使用的 Skill id，只能取 requestedSkillIds；没有填 []", "Skill id"),
         decisions: {
             type: "array",
-            description: "2–6 项关键决策摘要（选择了什么、为什么）；conversation 时为 []",
+            description: "2–6 项关键创作决策摘要（画幅、构图、风格、文案策略等选择了什么、为什么），会展示给用户；不要把选用哪个模型写成决策；conversation 时为 []",
             items: strictObject("一项决策", { label: str("决策项名称"), value: str("选择的值"), reason: str("选择理由") }),
         },
         foundation: strictObject("创作基础：brief 说明目标与约束，direction 给出一个明确推荐的视觉方向", {

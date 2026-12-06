@@ -70,3 +70,15 @@ export function agentPlanRepairMessages(previousArguments: string, issues: Agent
 }
 
 export { stripNullFields };
+
+/** 计划参数是以 { 开头、却解析不了的 JSON（多为流式输出被截断）：返回一条可修复的问题，交给修复轮重发完整参数。 */
+export function agentPlanJsonIssue(rawArguments: string): AgentPlanSchemaIssue | undefined {
+    const text = rawArguments.replace(/^\uFEFF/u, "").trim();
+    if (!text.startsWith("{")) return undefined;
+    try {
+        JSON.parse(text);
+        return undefined;
+    } catch (error) {
+        return { path: "$", code: "invalid", message: `上一轮参数不是完整的 JSON（共 ${text.length} 字，${error instanceof Error ? error.message : "解析失败"}），可能被截断；请重新返回完整的 create_agent_plan 参数，内容可以更精简` };
+    }
+}

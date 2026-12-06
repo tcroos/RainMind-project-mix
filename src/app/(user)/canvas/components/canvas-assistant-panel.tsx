@@ -856,7 +856,7 @@ export function CanvasAssistantPanel({
                                         /* 运行态只留一行淡文字 + 文字按钮：不再用步骤卡片（太占位、显得廉价） */
                                         <div className="mt-2 flex min-w-0 items-center gap-2 text-[12px]" style={{ color: theme.node.muted }}>
                                             <span className="size-1.5 shrink-0 animate-pulse rounded-full" style={{ background: runPaused ? theme.node.muted : "#e2671f" }} aria-hidden="true" />
-                                            <span className="min-w-0 flex-1 truncate">{runPaused ? "已暂停" : runStage?.text || "正在处理…"}</span>
+                                            <span className="min-w-0 flex-1 truncate">{runPaused ? (runStage?.key === "paused" && runStage.text && runStage.text !== "任务已暂停" ? `已暂停：${runStage.text}` : "已暂停") : runStage?.text || "正在处理…"}</span>
                                             <button type="button" className="shrink-0 rounded-md px-1.5 py-0.5 transition hover:bg-black/5 dark:hover:bg-white/10" onClick={() => void controlRun(runPaused ? "resume" : "pause")}>
                                                 {runPaused ? "继续" : "暂停"}
                                             </button>

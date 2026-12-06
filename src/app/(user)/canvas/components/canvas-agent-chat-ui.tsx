@@ -205,13 +205,9 @@ export function AgentChatMessage({
  * 只展示服务端事件里真实存在的内容：模型没有返回思考时不显示思考区。颜色全部取画布主题（深浅色一致）。
  */
 export function AgentProcessPanel({ process, theme }: { process: CanvasAgentProcess; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
-    const [open, setOpen] = useState(process.active);
-    const wasActive = useRef(process.active);
+    /* 思考原文默认收起（规划模型常用英文思考、夹带内部字段，展开刷屏反而干扰）；收起时摘要行只露最近一句，想看可展开 */
+    const [open, setOpen] = useState(false);
     const [now, setNow] = useState(() => Date.now());
-    useEffect(() => {
-        if (wasActive.current !== process.active) setOpen(process.active);
-        wasActive.current = process.active;
-    }, [process.active]);
     const thinking = Boolean(process.thinking);
     useEffect(() => {
         if (!process.active || !thinking) return;
@@ -228,7 +224,12 @@ export function AgentProcessPanel({ process, theme }: { process: CanvasAgentProc
                 <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} data-agent-thinking data-active={process.active ? "true" : "false"}>
                     <summary className="flex cursor-pointer select-none items-center gap-1.5" style={{ color: muted }}>
                         {process.active ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden="true" /> : null}
-                        <span>{process.active ? `思考中${seconds ? ` · ${seconds} 秒` : ""}` : `已思考${seconds ? ` ${seconds} 秒` : ""}`}</span>
+                        <span className="shrink-0">{process.active ? `思考中${seconds ? ` · ${seconds} 秒` : ""}` : `已思考${seconds ? ` ${seconds} 秒` : ""}`}</span>
+                        {process.active && !open ? (
+                            <span className="min-w-0 truncate opacity-70" data-agent-thinking-preview>
+                                {canvasAgentThinkingPreview(process.thinking)}
+                            </span>
+                        ) : null}
                     </summary>
                     <div className="thin-scrollbar mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-2.5" style={{ color: muted, borderColor: theme.node.stroke }}>
                         {process.thinking}
@@ -805,4 +806,14 @@ function objectField(value: unknown, key: string) {
 function objectStringArray(value: unknown, key: string) {
     const field = objectField(value, key);
     return Array.isArray(field) ? field.filter((item): item is string => typeof item === "string" && Boolean(item)) : [];
+}
+
+/** 收起时的思考摘要：最后一句非空内容，过长截尾。 */
+export function canvasAgentThinkingPreview(thinking: string, max = 48) {
+    const lines = thinking
+        .split(/\n+|(?<=[。！？.!?])\s+/u)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const last = lines.at(-1) || "";
+    return last.length > max ? `${last.slice(0, max)}…` : last;
 }

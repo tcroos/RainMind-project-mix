@@ -5,7 +5,20 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Canvas
 import { fitNodeAspectRatio, nodeSizeFromAspect, nodeSizeFromRatio } from "./canvas-node-size";
 
 export type CanvasAgentOp =
-    | { type: "add_node"; id?: string; nodeType?: CanvasNodeType; title?: string; position?: { x: number; y: number }; x?: number; y?: number; width?: number; height?: number; metadata?: CanvasNodeMetadata }
+    | {
+          type: "add_node";
+          id?: string;
+          nodeType?: CanvasNodeType;
+          title?: string;
+          position?: { x: number; y: number };
+          /** 相对某个已有节点摆放（Agent 文本结果跟随其任务节点）；找不到该节点时退回 position。 */
+          placeNear?: { nodeId: string; dx: number; dy: number };
+          x?: number;
+          y?: number;
+          width?: number;
+          height?: number;
+          metadata?: CanvasNodeMetadata;
+      }
     | { type: "update_node"; id: string; patch?: Partial<CanvasNodeData>; metadata?: CanvasNodeMetadata }
     | { type: "delete_node"; id?: string; ids?: string[]; nodeType?: CanvasNodeType }
     | { type: "delete_connections"; id?: string; ids?: string[]; all?: boolean }
@@ -52,7 +65,8 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                 if (!isAgentNode) selectedNodeIds = [existing.id];
                 return;
             }
-            const requestedPosition = op.position || { x: op.x ?? index * 36, y: op.y ?? index * 36 };
+            const anchor = op.placeNear ? nodes.find((node) => node.id === op.placeNear!.nodeId) : undefined;
+            const requestedPosition = anchor ? { x: anchor.position.x + op.placeNear!.dx, y: anchor.position.y + op.placeNear!.dy } : op.position || { x: op.x ?? index * 36, y: op.y ?? index * 36 };
             const metadata = { ...spec.metadata, ...op.metadata };
             const naturalWidth = metadata.naturalWidth;
             const naturalHeight = metadata.naturalHeight;
@@ -64,7 +78,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
                     : isCanvasVisualMedia(nodeType) && !op.width && !op.height && metadata.size
                       ? nodeSizeFromRatio(metadata.size, maxEdge, maxEdge) || baseSize
                       : baseSize;
-            const position = isAgentNode ? findFreeNodePosition(nodes, requestedPosition, size.width, size.height) : requestedPosition;
+            const position = isAgentNode && !anchor ? findFreeNodePosition(nodes, requestedPosition, size.width, size.height) : requestedPosition;
             const node: CanvasNodeData = {
                 id: op.id || `${nodeType}-${Date.now()}-${index}`,
                 type: nodeType,

@@ -3,12 +3,71 @@ import type { AgentPlan } from "@/lib/server/agent-run-validation";
 
 import { agentCanvasOutputNodeIds, agentCanvasTaskNodeId } from "./agent-run-canvas-node-ids";
 import { agentTaskResultItems } from "./agent-run-result-items";
+import { agentRunCanvasSnapshot } from "./agent-run-canvas-snapshot";
 import { canvasSnapshotNodes, canvasTaskSourceNodeIds } from "./agent-run-task-input";
 
 const WORK_COLUMN_X = 400;
 const OUTPUT_COLUMN_X = 800;
 const START_Y = 96;
 const ROW_GAP = 300;
+/** 与画布 nodeSizeFromRatio 一致：媒体节点短边 330，按画幅换算长边；没有画幅时用节点默认尺寸。 */
+const MEDIA_SHORT_EDGE = 330;
+const OUTPUT_GAP_X = 48;
+const OUTPUT_GAP_Y = 96;
+const TASK_NODE_HEIGHT = 210;
+const BELOW_EXISTING_GAP = 160;
+
+export function estimateAgentOutputSize(task: Pick<AgentRunTask, "type" | "ratio">) {
+    if (task.type === "audio") return { width: 340, height: 120 };
+    const match = /^(\d+(?:\.\d+)?)\s*[:x×]\s*(\d+(?:\.\d+)?)/u.exec(task.ratio || "");
+    const ratio = match ? Number(match[1]) / Math.max(1, Number(match[2])) : 0;
+    if (!ratio || ratio < 0.25 || ratio > 4) return { width: 587, height: 330 };
+    return ratio >= 1 ? { width: Math.round(MEDIA_SHORT_EDGE * ratio), height: MEDIA_SHORT_EDGE } : { width: MEDIA_SHORT_EDGE, height: Math.round(MEDIA_SHORT_EDGE / ratio) };
+}
+
+/**
+ * 本轮产物的版式：按依赖分层，同一层（互不依赖的产物，如一组系列海报）横排成一行，依赖上一层的放到下一行；
+ * 同一任务的多份产物紧挨着横排；行高按本行最高的产物算（竖版海报不会压到下一行）。
+ * 文本任务也占一格（文本结果在完成时按任务节点位置落下，任务节点就放在这一格）。
+ * 画布上已有内容时整块放在已有内容下方，不与用户的节点交错。
+ */
+export function agentRunOutputLayout(tasks: Array<Pick<AgentRunTask, "type" | "ratio" | "count"> & { id?: string; dependencies?: string[] }>, outputCounts: number[], snapshot: unknown) {
+    const placed = agentRunCanvasSnapshot(snapshot).nodes.filter((node) => Number.isFinite(node.x) && Number.isFinite(node.y));
+    const originY = placed.length ? Math.round(Math.max(...placed.map((node) => node.y! + (node.height || 240)))) + BELOW_EXISTING_GAP : START_Y;
+    const originX = placed.length ? Math.round(Math.min(...placed.map((node) => node.x!))) : 0;
+    const indexById = new Map(tasks.map((task, index) => [task.id, index]));
+    const depth: number[] = [];
+    const depthOf = (index: number, seen: Set<number> = new Set()): number => {
+        if (depth[index] !== undefined) return depth[index]!;
+        if (seen.has(index)) return 0;
+        seen.add(index);
+        const parents = (tasks[index]?.dependencies || []).map((id) => indexById.get(id)).filter((value): value is number => value !== undefined && value !== index);
+        depth[index] = parents.length ? Math.max(...parents.map((parent) => depthOf(parent, seen))) + 1 : 0;
+        return depth[index]!;
+    };
+    tasks.forEach((_, index) => depthOf(index));
+    const levels = [...new Set(depth)].sort((left, right) => left - right);
+    const result: Array<{ taskY: number; taskX: number; slotted: boolean; outputs: Array<{ x: number; y: number }>; originX: number }> = [];
+    let y = originY;
+    for (const level of levels) {
+        let x = originX + OUTPUT_COLUMN_X;
+        let rowHeight = 0;
+        tasks.forEach((task, index) => {
+            if (depth[index] !== level) return;
+            const text = task.type === "text";
+            const size = text ? { width: 340, height: 240 } : estimateAgentOutputSize(task);
+            const count = text ? 1 : outputCounts[index] || 0;
+            const outputs = text ? [] : Array.from({ length: count }, (_, copyIndex) => ({ x: x + copyIndex * (size.width + OUTPUT_GAP_X), y }));
+            result[index] = text ? { taskY: y, taskX: x, slotted: true, outputs, originX } : { taskY: y, taskX: originX + WORK_COLUMN_X, slotted: false, outputs, originX };
+            if (count) {
+                x += count * (size.width + OUTPUT_GAP_X);
+                rowHeight = Math.max(rowHeight, size.height);
+            }
+        });
+        y += Math.max(rowHeight, TASK_NODE_HEIGHT) + OUTPUT_GAP_Y;
+    }
+    return result;
+}
 
 export function planToOps(plan: AgentPlan, tasks: AgentRunTask[], runId: string, snapshot: unknown) {
     const snapshotNodeMap = canvasSnapshotNodes(snapshot);
@@ -28,6 +87,13 @@ export function planToOps(plan: AgentPlan, tasks: AgentRunTask[], runId: string,
     ];
     const taskNodeIds = new Map(tasks.map((task, index) => [task.id, agentCanvasTaskNodeId(runId, index)]));
     const existingNodeIds = new Set(snapshotNodeMap.keys());
+    const layout = agentRunOutputLayout(tasks, tasks.map((task, index) => (task.type === "text" ? 0 : agentCanvasOutputNodeIds(runId, index, task).length)), snapshot);
+    const originX = layout[0]?.originX ?? 0;
+    const originY = Math.min(...layout.map((item) => item.taskY), Number.POSITIVE_INFINITY);
+    ops[0]!.position = { x: originX, y: Number.isFinite(originY) ? originY : START_Y };
+    ops[1]!.position = { x: originX, y: (Number.isFinite(originY) ? originY : START_Y) + 320 };
+    /* 媒体任务的任务节点（画布上隐藏）在左侧工作列依次排开，不占产物行的位置 */
+    let workColumnY = Number.isFinite(originY) ? originY : START_Y;
 
     tasks.forEach((task, index) => {
         const taskNodeId = agentCanvasTaskNodeId(runId, index);
@@ -40,7 +106,7 @@ export function planToOps(plan: AgentPlan, tasks: AgentRunTask[], runId: string,
                 id: taskNodeId,
                 nodeType: "task",
                 title: task.title,
-                position: { x: WORK_COLUMN_X, y: START_Y + index * ROW_GAP },
+                position: layout[index]?.slotted ? { x: layout[index]!.taskX, y: layout[index]!.taskY } : { x: originX + WORK_COLUMN_X, y: (workColumnY += index ? TASK_NODE_HEIGHT + OUTPUT_GAP_X : 0) },
                 metadata: {
                     agentRunId: runId,
                     agentTaskId: task.id,
@@ -69,7 +135,7 @@ export function planToOps(plan: AgentPlan, tasks: AgentRunTask[], runId: string,
                     id: outputNodeId,
                     nodeType: task.type,
                     title: outputNodeIds.length > 1 ? `${task.title} ${copyIndex + 1}` : task.title,
-                    position: { x: OUTPUT_COLUMN_X + copyIndex * 380, y: START_Y + index * ROW_GAP },
+                    position: layout[index]?.outputs[copyIndex] || { x: OUTPUT_COLUMN_X + copyIndex * 380, y: START_Y + index * ROW_GAP },
                     metadata: outputMetadata(runId, task, "loading"),
                 },
                 { type: "connect_nodes", fromNodeId: taskNodeId, toNodeId: outputNodeId },
@@ -194,6 +260,8 @@ export function taskResultOps(runId: string, index: number, task: AgentRunTask) 
                       nodeType: task.type,
                       title: results.length > 1 ? `${task.title} ${resultIndex + 1}` : task.title,
                       position: { x: OUTPUT_COLUMN_X + resultIndex * 380, y: START_Y + index * ROW_GAP },
+                      // 浏览器按任务节点的实际位置摆放（任务节点在已有内容下方时，文本结果跟着它走）；position 只是写回兜底。
+                      placeNear: { nodeId: agentCanvasTaskNodeId(runId, index), dx: resultIndex * (340 + OUTPUT_GAP_X), dy: 0 },
                       metadata: { ...metadata, agentRunId: runId, agentTaskId: task.id, agentTaskType: task.type },
                   }
                 : plannedNodeIds.includes(outputNodeId)

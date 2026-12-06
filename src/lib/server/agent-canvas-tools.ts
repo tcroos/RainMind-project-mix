@@ -216,7 +216,7 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
                 const ids = all ? Array.from(refs.nodes.values()).filter((node) => node.ref).map((node) => node.id) : resolveList(index, "nodeIds", action.nodeIds, 2, 200);
                 if (action.layout && !AGENT_ARRANGE_LAYOUTS.includes(action.layout)) issue(index, "layout", "enum", `不支持的版式 ${JSON.stringify(action.layout)}`);
                 const targets = ids.flatMap((id) => (refs.nodes.has(id) ? [refs.nodes.get(id)!] : []));
-                if (all && targets.length < 2) issue(index, "nodeIds", "invalid", "画布上不足 2 个节点，不需要整理");
+                // 画布上不足 2 个节点时没有可整理的，直接忽略（不当作错误，免得为此多跑一轮修复）。本轮新产物由服务端自动排版。
                 if (targets.length < 2) break;
                 const connections = agentRunCanvasSnapshot(snapshot).connections;
                 const linked = connections.some((edge) => ids.includes(edge.fromNodeId) && ids.includes(edge.toNodeId));

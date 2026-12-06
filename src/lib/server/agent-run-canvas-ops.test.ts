@@ -89,3 +89,27 @@ function imageTask(patch: Partial<AgentRunTask>): AgentRunTask {
         ...patch,
     };
 }
+
+describe("产物版式", () => {
+    it("互不依赖的产物横排一行、依赖的放下一行，竖版按实际高度留行距；已有内容时整块放到下方", async () => {
+        const { agentRunOutputLayout, estimateAgentOutputSize } = await import("./agent-run-canvas-ops");
+        expect(estimateAgentOutputSize({ type: "image", ratio: "9:16" })).toEqual({ width: 330, height: 587 });
+        expect(estimateAgentOutputSize({ type: "image", ratio: "16:9" })).toEqual({ width: 587, height: 330 });
+        expect(estimateAgentOutputSize({ type: "audio", ratio: undefined })).toEqual({ width: 340, height: 120 });
+        const tasks = [
+            { id: "a", type: "image" as const, ratio: "9:16", count: 2, dependencies: [] },
+            { id: "b", type: "image" as const, ratio: "9:16", count: 1, dependencies: [] },
+            { id: "c", type: "text" as const, ratio: undefined, count: 1, dependencies: ["a"] },
+        ];
+        const empty = agentRunOutputLayout(tasks, [2, 1, 0], { nodes: [] });
+        expect(empty[0]!.outputs).toEqual([
+            { x: 800, y: 96 },
+            { x: 800 + 378, y: 96 },
+        ]);
+        expect(empty[1]!.outputs).toEqual([{ x: 800 + 2 * 378, y: 96 }]);
+        expect(empty[2]).toMatchObject({ slotted: true, taskX: 800, taskY: 96 + 587 + 96 });
+        const below = agentRunOutputLayout(tasks, [2, 1, 0], { nodes: [{ id: "x", type: "image", title: "x", x: 120, y: 50, width: 300, height: 400, metadata: {} }] });
+        expect(below[0]!.taskY).toBe(450 + 160);
+        expect(below[0]!.outputs[0]!.x).toBe(120 + 800);
+    });
+});

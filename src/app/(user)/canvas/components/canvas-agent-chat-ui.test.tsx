@@ -149,9 +149,10 @@ describe("Agent 过程区", () => {
         expect(markup).not.toContain("语气：口语化");
     });
 
-    it("规划进行中思考展开；模型没有返回思考时不显示思考区，草稿条目逐条显示", () => {
+    it("规划进行中思考默认收起、摘要行露出最近一句；模型没有返回思考时不显示思考区，草稿条目逐条显示", () => {
         const live = renderToStaticMarkup(<AgentProcessPanel process={{ ...finished, active: true, planFinal: false }} theme={canvasThemes.light} />);
-        expect(live).toMatch(/<details[^>]*open=""/);
+        expect(live).not.toMatch(/<details[^>]*open=""/);
+        expect(live).toContain("data-agent-thinking-preview");
         expect(live).toContain("思考中");
         expect(live).toContain('data-agent-plan-items="draft"');
         expect(live).toContain("语气：口语化");

@@ -205,7 +205,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             const payload = read<{ data?: { title?: string; attempts?: number; ops?: CanvasAgentOp[] } }>(event);
             if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             executionStarted = true;
-            reportStage({ key: "executing", text: `正在执行「${payload.data?.title || "创作任务"}」${payload.data?.attempts ? `（第 ${payload.data.attempts} 次）` : ""}` });
+            reportStage({ key: "executing", text: `正在执行「${payload.data?.title || "创作任务"}」${Number(payload.data?.attempts) > 1 ? `（第 ${payload.data!.attempts} 次尝试）` : ""}` });
         });
         listen("task.created", (event) => {
             const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
@@ -289,9 +289,10 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             handlers.onTerminalApplied?.();
             finish();
         });
-        listen("run.paused", () => {
+        listen("run.paused", (event) => {
+            const message = read<{ data?: { message?: string } }>(event).data?.message?.trim();
             setPaused(true);
-            reportStage({ key: "paused", text: "任务已暂停，当前进度已经为你保存" });
+            reportStage({ key: "paused", text: message || "任务已暂停，当前进度已经为你保存" });
         });
         listen("run.resumed", () => {
             /* 服务端确认报价后、或恢复执行器时都会发 run.resumed；只有之前真的暂停过才说「已继续」 */
