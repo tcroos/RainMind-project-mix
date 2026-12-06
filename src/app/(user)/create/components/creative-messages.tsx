@@ -615,7 +615,7 @@ function CreativeGenRoundActions({ run, userMessage, assistantMessage, downloads
                 disabled={!text.trim()}
                 onClick={() => {
                     if (!text.trim()) return;
-                    window.dispatchEvent(new CustomEvent(CREATIVE_REEDIT_EVENT, { detail: { text, mode, preferences, modelIds } }));
+                    window.dispatchEvent(new CustomEvent(CREATIVE_REEDIT_EVENT, { detail: { text, mode, preferences, modelIds, assetIds: referencedAssetIds } }));
                     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".creative-composer textarea")?.focus());
                 }}
             >

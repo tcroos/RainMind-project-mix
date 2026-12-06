@@ -77,6 +77,7 @@ export default function CreatePage() {
     const scrollingAwayFromLatestRef = useRef(false);
     const touchScrollYRef = useRef<number | undefined>(undefined);
     const promptValueRef = useRef("");
+    const restoreAttachmentsRef = useRef<(ids: string[]) => void>(() => undefined);
     const promptRevisionRef = useRef(0);
     const optimizingRef = useRef(false);
     const [prompt, setPrompt] = useState("");
@@ -771,14 +772,17 @@ export default function CreatePage() {
     }, [updatePrompt]);
 
     /* 重新编辑：回填提示词，并恢复该轮的创作类型、参数与模型 */
+    restoreAttachmentsRef.current = agent.restoreAttachments;
     useEffect(() => {
         const onReedit = (event: Event) => {
-            const detail = (event as CustomEvent<{ text?: string; mode?: CreativeGenerationMode; preferences?: CreativeGenerationPreferences; modelIds?: string[] }>).detail || {};
+            const detail = (event as CustomEvent<{ text?: string; mode?: CreativeGenerationMode; preferences?: CreativeGenerationPreferences; modelIds?: string[]; assetIds?: string[] }>).detail || {};
             if (typeof detail.text !== "string" || !detail.text.trim()) return;
             updatePrompt(detail.text);
             if (detail.mode) setCreationMode(detail.mode);
             if (detail.preferences) setGenerationPreferences(detail.preferences);
             if (detail.modelIds?.length) setSelectedModelIds(detail.modelIds);
+            // 恢复该轮引用素材：重新编辑后直接提交即可走图生图（edit）通道
+            restoreAttachmentsRef.current(Array.isArray(detail.assetIds) ? detail.assetIds : []);
             window.requestAnimationFrame(() => inputRef.current?.focus());
         };
         window.addEventListener(CREATIVE_REEDIT_EVENT, onReedit);

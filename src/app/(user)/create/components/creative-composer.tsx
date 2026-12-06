@@ -3,7 +3,7 @@
 import { Button, Input, Popover, Tooltip } from "antd";
 import type { TextAreaRef } from "antd/es/input/TextArea";
 import { ArrowUp, Boxes, Check, ChevronDown, ChevronLeft, ChevronRight, FileAudio, FileVideo, ImageIcon, Plus, Sparkles, Square, WandSparkles, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEventHandler, type PointerEventHandler, type RefObject, type WheelEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEventHandler, type PointerEventHandler, type RefObject, type WheelEvent } from "react";
 import { skillPresentation } from "@/lib/skill-presentation";
 
 import type { CreativeAsset, CreativeGenerationMode, CreativeGenerationPreferences } from "@/lib/creative-runtime-contract";
@@ -486,6 +486,27 @@ export function CreativeComposer({
         </div>
     );
 
+    const [dragOver, setDragOver] = useState(false);
+
+    const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+        if (!Array.from(event.dataTransfer.types).includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setDragOver(true);
+    };
+    const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node)) return;
+        setDragOver(false);
+    };
+    const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+        setDragOver(false);
+        const files = Array.from(event.dataTransfer.files).filter((file) => file.type.startsWith("image/"));
+        if (!files.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onPasteImages(files);
+    };
+
     return (
         <div
             className={cn(
@@ -498,8 +519,12 @@ export function CreativeComposer({
                 data-ready={ready}
                 data-compact={compact ? "true" : "false"}
                 data-floating={floating ? "true" : "false"}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
                 className={cn(
                     "creative-composer relative bg-[var(--surface-panel)] transition-[border-radius,padding,box-shadow] duration-200",
+                    dragOver && "ring-2 ring-[var(--brand-500)] ring-offset-2 ring-offset-[var(--surface-panel)]",
                     floating
                         ? "shadow-[0_1px_2px_rgba(17,17,19,0.05),0_12px_28px_-12px_rgba(17,17,19,0.20),0_28px_48px_-26px_rgba(17,17,19,0.16)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_2px_6px_rgba(0,0,0,0.5),0_16px_32px_-12px_rgba(0,0,0,0.62)]"
                         : "shadow-[0_1px_2px_rgba(17,17,19,0.04),0_18px_40px_-30px_rgba(17,17,19,0.20)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_18px_40px_-30px_rgba(0,0,0,0.65)]",
