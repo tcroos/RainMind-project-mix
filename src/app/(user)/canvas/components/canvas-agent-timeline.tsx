@@ -127,9 +127,17 @@ export function useTypewriter(text: string, animate: boolean) {
     return text.slice(0, Math.min(shown, text.length));
 }
 
+/**
+ * 中文与数字 / 英文之间的空格去掉：浏览器会自动在中西文之间留出间距（text-autospace），
+ * 模型原文自带的空格再叠上去会显得很宽；服务端落库的回复也是不带空格的写法。
+ */
+export function tightenCjkSpacing(text: string) {
+    return text.replace(/([\p{Script=Han}，。！？：；、）」』])[ \t]+(?=[A-Za-z0-9])/gu, "$1").replace(/([A-Za-z0-9%])[ \t]+(?=[\p{Script=Han}（「『])/gu, "$1");
+}
+
 function TimelineText({ item, streaming, theme, onSuggestion }: { item: TextItem; streaming: boolean; theme: Theme; onSuggestion?: (text: string) => void }) {
-    const visible = useTypewriter(item.text, streaming);
-    const typing = visible.length < item.text.length || (streaming && !item.done);
+    const visible = useTypewriter(tightenCjkSpacing(item.text), streaming);
+    const typing = visible.length < tightenCjkSpacing(item.text).length || (streaming && !item.done);
     return (
         <div data-agent-text={item.source} className="min-w-0 text-[14.5px] leading-6" style={{ color: theme.node.text }}>
             <AgentMarkdown className="min-w-0 text-left">{visible || " "}</AgentMarkdown>
@@ -149,7 +157,7 @@ function TimelineText({ item, streaming, theme, onSuggestion }: { item: TextItem
                             onClick={() => onSuggestion?.(suggestion)}
                         >
                             <MessageSquarePlus className="size-3.5 shrink-0" style={{ color: BRAND }} aria-hidden="true" />
-                            <span className="min-w-0">{suggestion}</span>
+                            <span className="min-w-0">{tightenCjkSpacing(suggestion)}</span>
                         </button>
                     ))}
                 </div>

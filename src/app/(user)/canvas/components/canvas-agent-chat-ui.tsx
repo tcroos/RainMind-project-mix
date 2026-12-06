@@ -138,12 +138,13 @@ export function AgentChatMessage({
     }
     /* 有时间线的消息（新版 Agent）：思考、对话、工具、计划、任务结果都按时间顺序在时间线里，正文只补时间线里没有的内容（如失败说明） */
     if (item.process?.timeline?.length && (item.role === "assistant" || item.role === "error")) {
+        const compact = (value: string) => value.replace(/\s+/gu, "");
         const timelineTexts = item.process.timeline.flatMap((entry) => (entry.kind === "text" ? [entry.text.trim()] : []));
         const hasTasks = item.process.timeline.some((entry) => entry.kind === "task");
         const extra = item.text.trim();
         const isError = item.role === "error";
         /* 运行中正文会被逐条进度句覆盖（任务卡已表达），只在结束后或出错时补显示 */
-        const showExtra = Boolean(extra) && (isError || !item.processLive) && !timelineTexts.includes(extra) && !(hasTasks && canvasAgentCompletionCount(extra) !== undefined) && extra !== item.reply?.trim();
+        const showExtra = Boolean(extra) && (isError || !item.processLive) && !timelineTexts.some((entry) => compact(entry) === compact(extra)) && !(hasTasks && canvasAgentCompletionCount(extra) !== undefined) && compact(extra) !== compact(item.reply || "");
         const retryRunId = messageRetryRunId(item.detail);
         return (
             <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
