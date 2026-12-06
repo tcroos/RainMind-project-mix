@@ -21,8 +21,8 @@ import { creativeSelectedModelProfile, type CreativeModelCapabilityOption } from
 
 export const OPEN_MODEL_PICKER_EVENT = "creative:open-model-picker";
 
-/* Lobe Icons 静态图标 CDN（国内用 npmmirror 镜像）；模型标识 -> 图标名 */
-const LOBE_ICON_CDN = "https://registry.npmmirror.com/@lobehub/icons-static-svg/1.107.0/files/icons";
+/* 模型图标（Lobe Icons 静态 SVG，已落地到 public/icons/models）；模型标识 -> 图标名 */
+const LOBE_ICON_CDN = "/icons/models";
 const MODEL_ICON_RULES: ReadonlyArray<[RegExp, string]> = [
     [/gpt-image|\bgpt\b|openai|sora|dall-e/i, "openai"],
     [/nano-banana|gemini|imagen|veo|google/i, "gemini"],
