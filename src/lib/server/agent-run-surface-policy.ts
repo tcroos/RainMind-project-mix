@@ -257,9 +257,12 @@ export function creativeAssetContext(asset: CreativeAsset, alias?: string) {
     return [alias ? `引用别名：@${alias}` : "", `资产 ID：${asset.id}`, `类型：${asset.type}`, `标题：${asset.title}`, content ? `文本：${content}` : "", url ? `媒体地址：${url}` : ""].filter(Boolean).join("；");
 }
 
-export function agentPlanReply(_plan: AgentPlan, tasks: AgentRunTask[], surface: CreativeSurface) {
+export function agentPlanReply(plan: AgentPlan, tasks: AgentRunTask[], surface: CreativeSurface) {
     const hasReferences = tasks.some((task) => task.targetNodeId || task.references?.length);
     if (surface === "canvas" && tasks.length === 1 && tasks[0]?.type === "text" && tasks[0].targetNodeId) return "已收到，我会直接修改当前提示词节点，不会自动生成图片。";
+    /* 规划模型写了回复（打算怎么做、为什么）就用它；模板只做兜底——以前一律换成模板，对话里看不到 Agent 的思路 */
+    const modelReply = plan.reply?.trim();
+    if (modelReply && Array.from(modelReply).length >= 4) return Array.from(modelReply).slice(0, 600).join("");
     if (surface === "canvas") return hasReferences ? "已收到，我会基于当前参考素材完成这次画布创作。" : "已收到，我会按你的要求完成这次画布创作。";
     if (surface === "drama") return hasReferences ? "已收到，我会基于当前项目素材继续创作。" : "已收到，我会按你的要求继续完成项目创作。";
     return hasReferences ? "已收到，我会基于当前参考素材完成这次创作。" : "已收到，我会按你的要求完成这次创作。";

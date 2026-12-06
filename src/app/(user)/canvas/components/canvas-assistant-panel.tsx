@@ -33,7 +33,7 @@ import { readCanvasAgentPanelPreference, recentCanvasAgentToggleIntent, resolveC
 import { reconcileCreativeGenerationPreferences } from "@/lib/creative-model-capabilities";
 import { clearCanvasAssistantRun, patchCanvasAssistantRun, restoreCanvasAssistantRunSession, setCanvasAssistantRun, type CanvasAssistantRunState, type CanvasAssistantRunStates } from "./canvas-assistant-run-state";
 import { estimateCanvasPlanTaskPoints } from "./canvas-agent-plan-points";
-import { canvasAgentResultMedia } from "./canvas-agent-result-media";
+import { canvasAgentResultCard, canvasAgentResultMedia } from "./canvas-agent-result-media";
 import { canvasAgentRevealIds } from "../utils/canvas-agent-viewport";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantMessage, type CanvasAssistantReference, type CanvasAssistantSession, type CanvasNodeData } from "../types";
@@ -202,6 +202,7 @@ export function CanvasAssistantPanel({
     };
     const locateResultNode = (nodeId: string) => onLocateNode(nodeId, { avoid: panelAvoidRect() });
     const resolveResultMedia = useCallback((nodeId: string) => canvasAgentResultMedia(nodesById.get(nodeId)), [nodesById]);
+    const resolveResultCard = useCallback((nodeId: string) => canvasAgentResultCard(nodesById.get(nodeId)), [nodesById]);
     const planTaskPoints = useMemo(
         () =>
             activeRunState?.run?.status === "awaiting_confirmation"
@@ -293,7 +294,7 @@ export function CanvasAssistantPanel({
     };
 
     /* 给计划回执（assistantId 那条消息）挂决策摘要 / 复盘建议；消息还没出现时先建一条空正文的回执，后续文案 upsert 会合并保留这些字段 */
-    const attachRunNotes = (sessionId: string, assistantId: string, runId: string, notes: Pick<CanvasAssistantMessage, "decisions" | "review" | "process">) => {
+    const attachRunNotes = (sessionId: string, assistantId: string, runId: string, notes: Pick<CanvasAssistantMessage, "decisions" | "review" | "process" | "reply">) => {
         updateSession(sessionId, (session) => {
             const exists = session.messages.some((item) => item.id === assistantId);
             return {
@@ -435,11 +436,12 @@ export function CanvasAssistantPanel({
                 await watchCanvasAgentRun(
                     runId,
                     {
-                        onPlan: (ops) => {
-                            /* 计划阶段只把 ops 落到画布；"收到，我会…"这类模板回执不写进对话，
-                             * 状态由下方的一行进度说明，避免对话流里堆无信息量的句子。 */
+                        onPlan: (ops, reply) => {
+                            /* 计划阶段把 ops 落到画布；规划模型写的回复（打算怎么做、为什么）作为这条助手消息的正文开头保留，
+                             * 不再丢掉——以前对话里只剩模板「已完成 N 个」，看不到 Agent 的思路。 */
                             onApplyOps(ops);
                             revealAgentNodes(ops);
+                            if (reply) attachRunNotes(sessionId, assistantId, runId, { reply });
                         },
                         onAssistant: (text, detail) => {
                             if (detail?.runId && detail.taskId) {
@@ -808,6 +810,7 @@ export function CanvasAssistantPanel({
                                         user={user}
                                         onLocateNode={locateResultNode}
                                         resolveResultMedia={resolveResultMedia}
+                                        resolveResultCard={resolveResultCard}
                                         onRetryTask={(runId, taskId) => void retryFailedTask(runId, taskId, message.id)}
                                         onEditMessage={() => {
                                             setPrompt(message.text);

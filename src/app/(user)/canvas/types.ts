@@ -289,6 +289,8 @@ export type CanvasAssistantMessage = {
     review?: CanvasAssistantReviewSuggestion;
     /** Agent 规划过程区：流式思考、读取画布步骤、计划草稿（由 SSE 事件归约，整体替换） */
     process?: CanvasAgentProcess;
+    /** 规划模型写给用户的回复（打算怎么做、为什么），计划到达时显示，结果出来后保留 */
+    reply?: string;
 };
 
 export type CanvasAssistantDecision = { label: string; value: string; reason?: string };

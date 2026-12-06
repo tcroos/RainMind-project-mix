@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from "react";
 import { Button, Popover, Tooltip } from "antd";
-import { ArrowUp, Check, CheckCircle2, Circle, CircleAlert, Crosshair, LoaderCircle, Pause, Play, Plus, RotateCcw, Wrench, X, XCircle } from "lucide-react";
+import { ArrowUp, Check, CheckCircle2, Circle, CircleAlert, Copy, Crosshair, Download, FileText, LoaderCircle, Music, Pause, Play, Plus, RotateCcw, Wrench, X, XCircle } from "lucide-react";
 
 import { AgentMessageActions } from "@/components/agent/agent-message-actions";
 import { AgentMarkdown } from "@/components/agent/agent-markdown";
@@ -52,9 +52,20 @@ export type CanvasAgentChatMessage = {
     decisions?: CanvasAssistantDecision[];
     review?: CanvasAssistantReviewSuggestion;
     process?: CanvasAgentProcess;
+    /** 规划模型写给用户的回复 */
+    reply?: string;
 };
 
 export type CanvasAgentResultMedia = { url: string; type: "image" | "video"; title?: string };
+/** 对话里的结果卡：一项产物（画布上的一个结果节点） */
+export type CanvasAgentResultCard = { nodeId: string; kind: "image" | "video" | "audio" | "text"; title?: string; url?: string; content?: string; status: "ready" | "loading" | "error" };
+
+/** 服务端收尾模板（「已完成 N 个创作任务。」+ 文本结果原文）：有结果卡时由卡片承载，正文不再重复。 */
+const COMPLETION_TEMPLATE = /^已完成 (\d+) 个创作任务。/u;
+export function canvasAgentCompletionCount(text: string) {
+    const match = COMPLETION_TEMPLATE.exec(text.trim());
+    return match ? Number(match[1]) : undefined;
+}
 
 export function AgentChatMessage({
     item,
@@ -66,6 +77,7 @@ export function AgentChatMessage({
     onRetryTask,
     onEditMessage,
     resolveResultMedia,
+    resolveResultCard,
 }: {
     item: CanvasAgentChatMessage;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
@@ -77,6 +89,8 @@ export function AgentChatMessage({
     onEditMessage?: (text: string) => void;
     /** 结果节点的预览（图片/视频地址）；有预览的结果显示缩略图，点击定位到画布节点 */
     resolveResultMedia?: (nodeId: string) => CanvasAgentResultMedia | undefined;
+    /** 结果卡（所有类型、含生成中/失败）；提供时取代缩略图那一排 */
+    resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined;
 }) {
     const isUser = item.role === "user";
     const isSystem = item.role === "system";
@@ -116,7 +130,11 @@ export function AgentChatMessage({
             </div>
         );
     }
-    const allResultNodeIds = objectField(item.detail, "taskType") === "text" ? [] : objectStringArray(item.detail, "nodeIds");
+    const resultCards = resolveResultCard ? objectStringArray(item.detail, "nodeIds").flatMap((nodeId) => resolveResultCard(nodeId) || []) : [];
+    const completionCount = canvasAgentCompletionCount(item.text);
+    /* 有结果卡时收尾模板由卡片承载；正文只留模型回复 */
+    const bodyText = resultCards.length && completionCount !== undefined ? "" : item.text;
+    const allResultNodeIds = resultCards.length || objectField(item.detail, "taskType") === "text" ? [] : objectStringArray(item.detail, "nodeIds");
     const resultThumbs = allResultNodeIds.flatMap((nodeId) => {
         const media = resolveResultMedia?.(nodeId);
         return media ? [{ nodeId, ...media }] : [];
@@ -127,8 +145,17 @@ export function AgentChatMessage({
         <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
             <div className="min-w-0 max-w-[92%] text-left text-[14.5px] leading-6" style={{ color }}>
                 {item.process ? <AgentProcessPanel process={item.process} theme={theme} /> : null}
+                {item.reply ? (
+                    <div className="mb-2 min-w-0" data-agent-reply>
+                        <AgentMarkdown className="min-w-0 text-left">{item.reply}</AgentMarkdown>
+                    </div>
+                ) : null}
                 <div className="flex min-w-0 items-start gap-1">
-                    {item.text.trim() || !item.process ? <AgentMarkdown className="min-w-0 flex-1 text-left">{modelUnavailable ? userFacingModelMessage(item.text) : item.text}</AgentMarkdown> : <div className="flex-1" />}
+                    {bodyText.trim() || (!item.process && !item.reply) ? (
+                        <AgentMarkdown className="min-w-0 flex-1 text-left">{modelUnavailable ? userFacingModelMessage(bodyText) : bodyText}</AgentMarkdown>
+                    ) : (
+                        <div className="flex-1" />
+                    )}
                     {resultNodeIds.length ? (
                         <div className="flex shrink-0 items-center gap-0.5">
                             {resultNodeIds.map((nodeId, index, nodeIds) => {
@@ -144,6 +171,7 @@ export function AgentChatMessage({
                         </div>
                     ) : null}
                 </div>
+                {resultCards.length ? <AgentResultCards cards={resultCards} completed={completionCount} theme={theme} onLocateNode={onLocateNode} /> : null}
                 <AgentPlanNotes decisions={item.decisions} review={item.review} muted={theme.node.muted} />
                 {resultThumbs.length ? (
                     <div className="mt-2 flex flex-wrap gap-1.5" data-agent-result-thumbs>
@@ -816,4 +844,131 @@ export function canvasAgentThinkingPreview(thinking: string, max = 48) {
         .filter(Boolean);
     const last = lines.at(-1) || "";
     return last.length > max ? `${last.slice(0, max)}…` : last;
+}
+
+/**
+ * 结果卡：图片/视频两列网格（单张时占满一行），文本给标题 + 正文摘要 + 复制，音频给播放器；
+ * 每张卡都能点回画布定位，生成中 / 失败直接在卡上显示状态。
+ */
+export function AgentResultCards({
+    cards,
+    completed,
+    theme,
+    onLocateNode,
+}: {
+    cards: CanvasAgentResultCard[];
+    completed?: number;
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    onLocateNode?: (nodeId: string) => void;
+}) {
+    const media = cards.filter((card) => card.kind === "image" || card.kind === "video");
+    const others = cards.filter((card) => card.kind === "text" || card.kind === "audio");
+    const failed = cards.filter((card) => card.status === "error").length;
+    const muted = theme.node.muted;
+    const header = completed !== undefined ? `已完成 ${completed} 项${failed ? ` · ${failed} 项失败` : ""}` : `生成结果 · ${cards.length} 项`;
+    return (
+        <div className="mt-1 flex flex-col gap-2" data-agent-result-cards>
+            <div className="text-[12px]" style={{ color: muted }}>
+                {header}
+            </div>
+            {media.length ? (
+                <div className={`grid gap-2 ${media.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
+                    {media.map((card) => (
+                        <div key={card.nodeId} className="group/card relative overflow-hidden rounded-xl border" style={{ borderColor: theme.node.stroke, background: theme.node.panel }} data-agent-result-card={card.kind}>
+                            <button
+                                type="button"
+                                className={`block w-full ${media.length === 1 ? "h-52" : "h-32"} focus-visible:outline focus-visible:outline-2`}
+                                onClick={() => onLocateNode?.(card.nodeId)}
+                                aria-label={`在画布中定位：${card.title || "生成结果"}`}
+                            >
+                                {card.status === "ready" && card.url ? (
+                                    card.kind === "video" ? (
+                                        <video src={card.url} muted playsInline preload="metadata" className="size-full object-cover" aria-hidden="true" />
+                                    ) : (
+                                        <img src={imagePreviewUrl(card.url, 512)} alt="" className="size-full object-cover" loading="lazy" draggable={false} />
+                                    )
+                                ) : (
+                                    <span className="grid size-full place-items-center text-[12px]" style={{ color: card.status === "error" ? "#dc2626" : muted }}>
+                                        {card.status === "error" ? (
+                                            <span className="inline-flex items-center gap-1">
+                                                <XCircle className="size-3.5" />
+                                                生成失败
+                                            </span>
+                                        ) : (
+                                            <span className="inline-flex items-center gap-1">
+                                                <LoaderCircle className="size-3.5 animate-spin" />
+                                                生成中
+                                            </span>
+                                        )}
+                                    </span>
+                                )}
+                            </button>
+                            <div className="flex min-w-0 items-center gap-1 px-2.5 py-1.5 text-[12px]" style={{ color: theme.node.text }}>
+                                <span className="min-w-0 flex-1 truncate">{card.title || "生成结果"}</span>
+                                {card.status === "ready" && card.url ? (
+                                    <a href={card.url} download target="_blank" rel="noreferrer" className="grid size-6 shrink-0 place-items-center rounded-md opacity-60 transition hover:opacity-100" aria-label={`下载：${card.title || "生成结果"}`}>
+                                        <Download className="size-3.5" />
+                                    </a>
+                                ) : null}
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            ) : null}
+            {others.map((card) =>
+                card.kind === "text" ? (
+                    <AgentTextResultCard key={card.nodeId} card={card} theme={theme} onLocateNode={onLocateNode} />
+                ) : (
+                    <div key={card.nodeId} className="flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-[12.5px]" style={{ borderColor: theme.node.stroke, background: theme.node.panel }} data-agent-result-card="audio">
+                        <Music className="size-4 shrink-0 opacity-70" />
+                        <span className="min-w-0 truncate">{card.title || "音频"}</span>
+                        {card.status === "ready" && card.url ? <audio src={card.url} controls preload="none" className="h-8 min-w-0 flex-1" /> : <span style={{ color: muted }}>{card.status === "error" ? "生成失败" : "生成中"}</span>}
+                    </div>
+                ),
+            )}
+        </div>
+    );
+}
+
+function AgentTextResultCard({ card, theme, onLocateNode }: { card: CanvasAgentResultCard; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onLocateNode?: (nodeId: string) => void }) {
+    const [copied, setCopied] = useState(false);
+    return (
+        <div className="min-w-0 rounded-xl border px-3 py-2.5" style={{ borderColor: theme.node.stroke, background: theme.node.panel }} data-agent-result-card="text">
+            <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium" style={{ color: theme.node.text }}>
+                <FileText className="size-3.5 shrink-0 opacity-70" />
+                <span className="min-w-0 flex-1 truncate">{card.title || "文本"}</span>
+                {card.content ? (
+                    <button
+                        type="button"
+                        className="grid size-6 shrink-0 place-items-center rounded-md opacity-60 transition hover:opacity-100"
+                        onClick={() => {
+                            void navigator.clipboard?.writeText(card.content || "").then(() => {
+                                setCopied(true);
+                                window.setTimeout(() => setCopied(false), 1200);
+                            });
+                        }}
+                        aria-label={`复制：${card.title || "文本"}`}
+                    >
+                        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                    </button>
+                ) : null}
+                <button type="button" className="grid size-6 shrink-0 place-items-center rounded-md opacity-60 transition hover:opacity-100" onClick={() => onLocateNode?.(card.nodeId)} aria-label={`在画布中定位：${card.title || "文本"}`}>
+                    <Crosshair className="size-3.5" />
+                </button>
+            </div>
+            <div className="mt-1.5 line-clamp-6 whitespace-pre-wrap break-words text-[13px] leading-[1.6]" style={{ color: card.status === "error" ? "#dc2626" : theme.node.text }}>
+                {card.content ? plainResultText(card.content) : card.status === "error" ? "生成失败" : "生成中…"}
+            </div>
+        </div>
+    );
+}
+
+/** 结果卡摘要只显示纯文本：去掉模型常带的 markdown 标记（**粗体**、# 标题、> 引用），完整内容在画布节点里 */
+export function plainResultText(content: string) {
+    return content
+        .replace(/\*\*(.+?)\*\*/gsu, "$1")
+        .replace(/^\s{0,3}#{1,6}\s+/gmu, "")
+        .replace(/^\s{0,3}>\s?/gmu, "")
+        .replace(/\*\*/gu, "")
+        .trim();
 }

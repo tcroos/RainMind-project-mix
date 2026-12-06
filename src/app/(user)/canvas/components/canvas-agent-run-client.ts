@@ -6,7 +6,8 @@ import { CANVAS_AGENT_PROCESS_EVENT_TYPES, emptyCanvasAgentProcess, hasCanvasAge
 import { ClientSessionExpiredError, stopIfClientSessionExpired } from "@/services/api/session-expiration";
 
 type RunHandlers = {
-    onPlan: (ops: CanvasAgentOp[], reply: string) => void;
+    /** reply：规划模型写给用户的回复；模型没写时为 undefined（不再塞模板回执） */
+    onPlan: (ops: CanvasAgentOp[], reply?: string) => void;
     onAssistant: (text: string, detail?: { nodeIds?: string[]; taskType?: "text" | "image" | "video" | "audio"; runId?: string; taskId?: string; title?: string }) => void;
     onStage: (stage: CanvasAgentRunStage) => void;
     onPaused: (paused: boolean) => void;
@@ -195,7 +196,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             const payload = read<{ data?: { ops?: CanvasAgentOp[]; reply?: string; decisions?: CanvasAgentDecision[] } }>(event);
             if (!appliedPlan && payload.data?.ops?.length) {
                 appliedPlan = true;
-                handlers.onPlan(filterOps(payload.data.ops), payload.data.reply || "创作计划已添加到画布，后台正在执行任务。");
+                handlers.onPlan(filterOps(payload.data.ops), payload.data.reply?.trim() || undefined);
                 const decisions = normalizeDecisions(payload.data.decisions);
                 if (decisions.length) handlers.onDecisions?.(decisions);
             }

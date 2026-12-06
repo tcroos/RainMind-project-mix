@@ -509,7 +509,6 @@ describe("executeAgentRun backend settings", () => {
                     position: { x: 800, y: 96 },
                     metadata: expect.objectContaining({ content: "欢迎使用 VOZEB PRO Agent" }),
                 }),
-                { type: "select_nodes", ids: ["output-agent-run-0-0"] },
             ]),
         );
         expect(mocks.run?.status).toBe("completed");
@@ -635,7 +634,7 @@ describe("executeAgentRun backend settings", () => {
         const createBody = JSON.parse(String(createCall?.[1]?.body)) as { config: { model: string } };
         expect(createBody.config.model).toBe("image-creative");
         const planEvent = mocks.events.find((event) => event.type === "canvas.ops") as { data?: { reply?: string } } | undefined;
-        expect(planEvent?.data?.reply).toBe("已收到，我会按你的要求完成这次画布创作。");
+        expect(planEvent?.data?.reply).toBe("我建议使用横版纪实构图，突出舞台、人物和现场氛围。");
         expect(mocks.run?.status).toBe("completed");
     });
 

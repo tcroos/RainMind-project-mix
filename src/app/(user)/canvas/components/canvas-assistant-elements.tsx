@@ -253,6 +253,7 @@ export function assistantMessageToChatMessage(message: CanvasAssistantMessage, o
         ...(attachments?.length ? { attachments } : {}),
         ...(message.decisions?.length ? { decisions: message.decisions } : {}),
         ...(message.review ? { review: message.review } : {}),
+        ...(message.reply?.trim() ? { reply: message.reply.trim() } : {}),
         /* 过程区只在本条消息对应的 run 仍在本页运行时才算「进行中」：存下来的旧过程（关页时没收尾）一律按已结束折叠展示 */
         ...(message.process && hasCanvasAgentProcessContent(message.process) ? { process: { ...message.process, active: Boolean(options.liveProcess && message.process.active) } } : {}),
     };

@@ -282,7 +282,7 @@ export function taskResultOps(runId: string, index: number, task: AgentRunTask) 
         return [nodeOp, { type: "connect_nodes", fromNodeId: taskNodeId, toNodeId: outputNodeId }, ...sourceNodeIds.map((sourceNodeId) => ({ type: "connect_nodes", fromNodeId: sourceNodeId, toNodeId: outputNodeId }))];
     });
     ops.push({ type: "update_node", id: taskNodeId, metadata: { agentTaskStatus: "completed", agentTaskOutputNodeIds: nodeIds, agentTaskAttempts: task.attempts, agentTaskError: "" } });
-    if (task.type === "text" && nodeIds.length) ops.push({ type: "select_nodes", ids: nodeIds });
+    // 不再自动选中新文本结果：选中会把它变成下一句话的引用（输入框上方冒出一个引用标签），用户并没要求。
     return { nodeIds, ops };
 }
 
