@@ -2,7 +2,7 @@
 
 import { Button, Popover } from "antd";
 import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal, Layers, Orbit } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 type ModelHealthMap = Record<string, { status: string; responseTimeMs: number | null; testedAt: number | null; channelName?: string }>;
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
