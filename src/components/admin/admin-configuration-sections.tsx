@@ -7,7 +7,7 @@ import { buildAdminSettingsPatch, resolveAdminSettingsAccess } from "@/component
 import { LabeledControl, SectionTitle, SettingInlineToggle, SettingToggle } from "@/components/admin/admin-settings-controls";
 import { SiteLogoPreview, SiteSettingStatus, siteSocialItems } from "@/components/admin/admin-site-preview";
 import { Button, Input, InputNumber, Switch, Tag } from "antd";
-import { Database, Globe2, Image as ImageIcon, Mail, Plus, Save, Search, Send, SlidersHorizontal, Sparkles, Trash2, Upload, UserCog } from "lucide-react";
+import { Activity, Database, Globe2, Image as ImageIcon, Mail, Plus, Save, Search, Send, SlidersHorizontal, Sparkles, Trash2, Upload, UserCog } from "lucide-react";
 
 import { SettingsAnchorItem, SettingsStatusTile } from "./admin-dashboard-elements";
 import type { AdminDashboardController } from "./use-admin-dashboard-controller";
@@ -304,6 +304,7 @@ export function AdminSettingsSection({ controller }: { controller: AdminDashboar
                                 {access.system ? <SettingsAnchorItem href="#admin-settings-account" icon={<UserCog className="size-4" />} title="账号与邮箱" detail="注册、SMTP、测试邮件" /> : null}
                                 {access.upstream ? <SettingsAnchorItem href="#admin-settings-generation" icon={<SlidersHorizontal className="size-4" />} title="生成控制" detail="默认值、并发上限" /> : null}
                                 {access.system ? <SettingsAnchorItem href="#admin-settings-lifecycle" icon={<Database className="size-4" />} title="数据维护" detail="到期记录、批次大小" /> : null}
+                                {access.system ? <SettingsAnchorItem href="/admin/newapi-health" icon={<Activity className="size-4" />} title="模型健康数据源" detail="new-api 网关与密钥" /> : null}
                             </nav>
                         </div>
                     </aside>
