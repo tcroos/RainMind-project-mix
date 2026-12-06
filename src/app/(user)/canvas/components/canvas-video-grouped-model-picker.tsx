@@ -6,6 +6,9 @@ import { modelOptionLabel, modelUserNote, type AiConfig, type ModelCapability } 
 import { MODEL_EMPTY_TRIGGER_LABEL, ModelEmptyState } from "@/components/model-empty-state";
 import { modelUnavailableMessage } from "@/lib/model-availability";
 import { videoModelFamily } from "@/lib/video-model-family";
+
+import { useModelHealth, ModelHealthBadgeCompact } from "@/components/model-health-badge";
+
 type Props = {
     config: AiConfig;
     value: string;
@@ -86,6 +89,7 @@ export function CanvasVideoGroupedModelPicker({ config, value, models, reference
     const [activeKey, setActiveKey] = useState("");
     const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
     const [notePopup, setNotePopup] = useState<{ text: string; left: number; top: number } | null>(null);
+    const modelHealth = useModelHealth();
     const triggerRef = useRef<HTMLButtonElement>(null);
     const groups = useMemo(() => groupVideoModels(config, models, referenceModels), [config, models, referenceModels]);
     const currentGroup = groups.find((group) => group.models.includes(value)) || groups[0];
@@ -168,7 +172,7 @@ export function CanvasVideoGroupedModelPicker({ config, value, models, reference
                           role="dialog"
                           aria-label="选择视频模型"
                           className="z-[1200] overflow-hidden rounded-xl border shadow-xl"
-                          style={{ position: "fixed", left: position.left, top: position.top, transform: "translateY(-100%)", width: groups.length ? 400 : "auto", height: groups.length ? 372 : "auto", fontSize: 13, lineHeight: "21px", background: panelBackground || "var(--popover)", borderColor: borderColor || "var(--border)", color: themeText }}
+                          style={{ position: "fixed", left: position.left, top: position.top, transform: "translateY(-100%)", width: groups.length ? 486 : "auto", height: groups.length ? 372 : "auto", fontSize: 13, lineHeight: "21px", background: panelBackground || "var(--popover)", borderColor: borderColor || "var(--border)", color: themeText }}
                           onPointerDown={(event) => event.stopPropagation()}
                       >
                           {groups.length === 0 ? <ModelEmptyState /> : (
@@ -219,6 +223,7 @@ export function CanvasVideoGroupedModelPicker({ config, value, models, reference
                                                   onClick={() => select(model)}
                                               >
                                                   <span className="min-w-0 flex-1 truncate">{modelOptionLabel(config, model)}</span>
+                                                  <ModelHealthBadgeCompact data={modelHealth[model.toLowerCase()]} compact />
                                                   {selected ? <Check className="size-3.5 shrink-0" aria-hidden /> : null}
                                               </button>
                                           );

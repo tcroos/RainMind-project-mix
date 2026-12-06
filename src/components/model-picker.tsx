@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import { MODEL_EMPTY_TRIGGER_LABEL, ModelEmptyState } from "@/components/model-empty-state";
 import { modelUnavailableMessage } from "@/lib/model-availability";
 import { cn } from "@/lib/utils";
+import { useModelHealth, ModelHealthBadgeCompact } from "@/components/model-health-badge";
 import { modelOptionLabel, modelOptionName, modelUserNote, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
 type ModelPickerProps = {
@@ -24,10 +25,12 @@ type ModelPickerProps = {
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     placement?: "topLeft" | "bottomLeft";
+    showHealth?: boolean;
 };
 
-export function ModelPicker({ config, value, onChange, capability, allowedModels, className, fullWidth = false, placeholder = "选择模型", onMissingConfig, showIcon = true, open: controlledOpen, onOpenChange, placement = "bottomLeft" }: ModelPickerProps) {
+export function ModelPicker({ config, value, onChange, capability, allowedModels, className, fullWidth = false, placeholder = "选择模型", onMissingConfig, showIcon = true, open: controlledOpen, onOpenChange, placement = "bottomLeft", showHealth = false }: ModelPickerProps) {
     const pickerId = useId();
+    const modelHealth = useModelHealth();
     const [localOpen, setLocalOpen] = useState(false);
     const open = controlledOpen ?? localOpen;
     const setOpen = (value: boolean) => {
@@ -80,7 +83,7 @@ export function ModelPicker({ config, value, onChange, capability, allowedModels
                 arrow={false}
                 onOpenChange={setOpen}
                 content={
-                    <div data-model-picker-menu role="listbox" className="max-h-64 min-w-40 overflow-y-auto">
+                    <div data-model-picker-menu role="listbox" className="max-h-64 min-w-56 overflow-y-auto">
                         {options.length === 0 ? <ModelEmptyState /> : null}
                         {options.map((model) => {
                             const note = modelUserNote(config, model);
@@ -102,6 +105,7 @@ export function ModelPicker({ config, value, onChange, capability, allowedModels
                                     }}
                                 >
                                     <span className="min-w-0 truncate">{modelOptionLabel(config, model)}</span>
+                                    {showHealth ? <ModelHealthBadgeCompact data={modelHealth[model.toLowerCase()]} compact /> : null}
                                     {current === model ? <CheckIcon className="size-3.5 shrink-0" aria-hidden /> : null}
                                 </button>
                             );
@@ -163,7 +167,7 @@ export function ModelPicker({ config, value, onChange, capability, allowedModels
             <SelectContent
                 data-model-picker-menu
                 data-canvas-no-zoom
-                className="z-[1200] max-h-[min(18rem,calc(100vh-96px))] w-[min(20rem,var(--radix-select-content-available-width))] min-w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-32px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"
+                className="z-[1200] max-h-[min(18rem,calc(100vh-96px))] w-[min(26rem,var(--radix-select-content-available-width))] min-w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-32px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"
                 position="popper"
                 align="start"
                 side={placement === "topLeft" ? "top" : "bottom"}
@@ -175,6 +179,7 @@ export function ModelPicker({ config, value, onChange, capability, allowedModels
                     options.map((model) => (
                         <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)} className="bg-[#f5f6f7] text-[#687481] data-[state=checked]:bg-[#eaf1f5] data-[state=checked]:font-medium data-[state=checked]:text-[#315d78] dark:bg-[#24282e] dark:text-[#f3f5f7] dark:data-[state=checked]:bg-[#2a3b46] dark:data-[state=checked]:text-[#f3f5f7]">
                             {showIcon ? <ModelLabel config={config} model={model} /> : modelOptionLabel(config, model)}
+                        {showHealth ? <ModelHealthBadgeCompact data={modelHealth[model.toLowerCase()]} compact /> : null}
                         </SelectItem>
                     ))
                 ) : (

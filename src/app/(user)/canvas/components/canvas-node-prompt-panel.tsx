@@ -440,6 +440,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                 allowedModels={imageTierModelIds}
                                 onChange={(model) => onConfigChange(node.id, canvasModelConfigPatch(config, model, "image"))}
                                 capability="image"
+                                showHealth
                                 onMissingConfig={() => openConfigDialog(true)}
                             />
                             <CanvasImageSettingsPopover
@@ -475,6 +476,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                                     allowedModels={videoTierModelIds}
                                     onChange={(model) => onConfigChange(node.id, canvasModelConfigPatch(config, model, "video"))}
                                     capability="video"
+                                    showHealth
                                     onMissingConfig={() => openConfigDialog(true)}
                                 />
                             ) : (
@@ -529,7 +531,7 @@ export function CanvasNodePromptPanel({ node, isRunning, onPromptChange, onConfi
                         </>
                     ) : mode === "audio" ? (
                         <>
-                            <ModelPicker placement="topLeft" showIcon={false} className="min-w-[9rem] flex-1" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} />
+                            <ModelPicker placement="topLeft" showIcon={false} className="min-w-[9rem] flex-1" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" showHealth onMissingConfig={() => openConfigDialog(true)} />
                             <CanvasAudioSettingsPopover
                                 config={config}
                                 buttonClassName="canvas-composer-settings !h-8 !min-w-[9rem] !max-w-full !flex-1 !justify-start !rounded-full !px-3"
