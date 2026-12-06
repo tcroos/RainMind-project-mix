@@ -211,6 +211,7 @@ const TYPE_LABELS: Record<string, string> = {
     move_nodes: "移动",
     connect_nodes: "连线",
     group_nodes: "编组",
+    arrange_nodes: "整理排版",
     image_tool: "图像工具",
 };
 

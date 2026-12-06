@@ -23,7 +23,7 @@ function strictObject(description: string, properties: Record<string, JsonSchema
     return { type: nullable ? ["object", "null"] : "object", description, properties, required: Object.keys(properties), additionalProperties: false };
 }
 
-export const AGENT_CANVAS_ACTIONS = ["read_nodes", "create_node", "update_node", "delete_nodes", "move_nodes", "connect_nodes", "group_nodes", "image_tool"] as const;
+export const AGENT_CANVAS_ACTIONS = ["read_nodes", "create_node", "update_node", "delete_nodes", "move_nodes", "connect_nodes", "group_nodes", "arrange_nodes", "image_tool"] as const;
 export type AgentCanvasActionName = (typeof AGENT_CANVAS_ACTIONS)[number];
 export const AGENT_IMAGE_TOOLS = ["mask_edit", "remove_background", "upscale", "multi_angle", "split_layers", "reverse_prompt"] as const;
 export type AgentImageToolName = (typeof AGENT_IMAGE_TOOLS)[number];
@@ -60,14 +60,15 @@ const canvasActionSchema = strictObject("一个画布结构操作。多个操作
         type: "string",
         enum: [...AGENT_CANVAS_ACTIONS],
         description:
-            "read_nodes=读取节点完整内容后在回复里说明；create_node=新建文本/空白节点；update_node=修改节点标题或文本内容；delete_nodes=删除节点（服务端强制用户二次确认）；move_nodes=移动节点到坐标；connect_nodes=从 fromNodeId 连线到 toNodeId；group_nodes=把 nodeIds 编成一组；image_tool=对图片节点调用画布已有图像工具",
+            "read_nodes=读取节点完整内容后在回复里说明；create_node=新建文本/空白节点；update_node=修改节点标题或文本内容；delete_nodes=删除节点（服务端强制用户二次确认）；move_nodes=移动节点到坐标；connect_nodes=从 fromNodeId 连线到 toNodeId；group_nodes=把 nodeIds 编成一组；arrange_nodes=整理排版（服务端按节点尺寸与连线自动算坐标，nodeIds 为空或 null=整理画布全部节点）；image_tool=对图片节点调用画布已有图像工具",
     },
     nodeIds: optStrArray("操作对象节点短 ID 列表（read_nodes/update_node/delete_nodes/move_nodes/group_nodes/image_tool 必填，update_node 与 image_tool 只能 1 个）", "节点短 ID，如 n2"),
     nodeType: optEnum([...AGENT_CANVAS_NODE_TYPES], "create_node 的节点类型；其他操作为 null"),
+    layout: optEnum(["flow", "grid", "row", "column"], "arrange_nodes 的版式：flow=按连线从左到右分层（有连线的工作流首选），grid=网格（素材、图集），row=横排一行，column=竖排一列；不确定填 null（有连线用 flow，否则 grid）；其他操作为 null"),
     title: optStr("create_node/update_node 的节点标题；group_nodes 的组名；其他为 null"),
     content: optStr("create_node/update_node 的文本内容（仅 text 节点）；其他为 null"),
     position: strictObject(
-        "create_node/move_nodes 的目标画布坐标（左上角，单位像素）；move_nodes 多个节点时依次向右排开；其他为 null",
+        "create_node/move_nodes 的目标画布坐标（左上角，单位像素）；move_nodes 多个节点时依次向右排开；arrange_nodes 可选，整理后这批节点的左上角（null=保持原来的左上角）；其他为 null",
         { x: { type: "number", description: "画布 x 坐标" }, y: { type: "number", description: "画布 y 坐标" } },
         true,
     ),

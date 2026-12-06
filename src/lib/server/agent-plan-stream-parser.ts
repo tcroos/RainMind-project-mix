@@ -133,7 +133,7 @@ export function agentPlanDraftItem(kind: AgentPlanDraftKind, index: number, valu
     const action = text(item.action);
     if (!action) return undefined;
     const nodeIds = Array.isArray(item.nodeIds) ? item.nodeIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim())).slice(0, 6) : [];
-    const title = text(item.title) || text(item.content) || text(item.instruction) || nodeIds.join("、") || [text(item.fromNodeId), text(item.toNodeId)].filter(Boolean).join(" → ");
+    const title = text(item.title) || text(item.content) || text(item.instruction) || nodeIds.join("、") || [text(item.fromNodeId), text(item.toNodeId)].filter(Boolean).join(" → ") || (action === "arrange_nodes" ? "整理全部节点" : "");
     return { kind, index, type: action, title: clip(title) };
 }
 
