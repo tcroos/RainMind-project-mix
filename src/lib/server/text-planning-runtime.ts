@@ -1,4 +1,5 @@
 import type { SystemModelChannel } from "@/lib/auth/store";
+import type { SystemChannelThinkingConfig } from "@/lib/auth/store-types";
 import { recordChannelRuntimeFailure, recordChannelRuntimeSuccess } from "@/lib/server/channel-runtime-health";
 import { fetchInternalApi } from "@/lib/server/internal-origin";
 import { resolveModelRequestTimeoutMs } from "@/lib/server/model-request-policy";
@@ -99,7 +100,31 @@ export function preferredTextPlanningProtocol(candidate: TextPlanningCandidate):
     return planningProtocolRequest(candidate, [], "json").protocol;
 }
 
-export async function requestStructuredText(input: StructuredTextRequest): Promise<TextPlanningCall> {
+/** 规划思考开关：模型级配置优先，其次渠道级；都没配时返回 undefined（不主动请求、上游返回则展示）。 */
+export function resolvePlanningThinking(candidate: TextPlanningCandidate): SystemChannelThinkingConfig | undefined {
+    return resolveChannelModelConfig(candidate.channel.advancedConfig, candidate.upstreamModel)?.thinking || candidate.channel.advancedConfig?.thinking;
+}
+
+/** 开关为关闭时去掉推理回调：上游即使返回推理内容也不转发给前端。 */
+function withThinkingVisibility<T extends { candidate: TextPlanningCandidate; onReasoningDelta?: (delta: string) => void }>(input: T): T {
+    return resolvePlanningThinking(input.candidate)?.enabled === false && input.onReasoningDelta ? { ...input, onReasoningDelta: undefined } : input;
+}
+
+/** 各协议请求推理内容的字段；只在开关明确开启时下发，避免不认识这些字段的网关报 400。 */
+function responsesReasoningFields(thinking: SystemChannelThinkingConfig | undefined) {
+    return thinking?.enabled === true ? { reasoning: { summary: "auto", ...(thinking.effort ? { effort: thinking.effort } : {}) } } : {};
+}
+
+function chatReasoningFields(thinking: SystemChannelThinkingConfig | undefined) {
+    return thinking?.enabled === true && thinking.effort ? { reasoning_effort: thinking.effort } : {};
+}
+
+function geminiThinkingConfig(thinking: SystemChannelThinkingConfig | undefined) {
+    return thinking?.enabled === true ? { thinkingConfig: { includeThoughts: true, ...(thinking.budgetTokens ? { thinkingBudget: thinking.budgetTokens } : {}) } } : undefined;
+}
+
+export async function requestStructuredText(rawInput: StructuredTextRequest): Promise<TextPlanningCall> {
+    const input = withThinkingVisibility(rawInput);
     const startedAt = Date.now();
     const messages = planningMessages(input);
     const requests = planningProtocolRequests(input, messages);
@@ -157,10 +182,11 @@ function planningProtocolRequest(candidate: TextPlanningCandidate, messages: Pla
     const stream = requestedStream && variant === "json" && streamEnabled && (resolved.kind === "chat" || resolved.kind === "responses" || hasExplicitStreamPath);
     const streamPath = resolved.kind === "gemini" ? interpolateModelPath(streaming?.path || resolved.path, candidate.upstreamModel) : streaming?.path || resolved.path;
     const streamFormat = streaming?.format || (resolved.kind === "gemini" ? "ndjson" : "sse");
-    if (resolved.kind === "responses") return responsesRequest(candidate.upstreamModel, messages, stream ? streamPath : resolved.path, variant === "tool" ? tool : undefined, variant, stream);
-    if (resolved.kind === "gemini") return geminiRequest(candidate.upstreamModel, messages, stream ? streamPath : resolved.path, variant === "tool" ? tool : undefined, variant, stream, streamFormat);
+    const thinking = resolvePlanningThinking(candidate);
+    if (resolved.kind === "responses") return responsesRequest(candidate.upstreamModel, messages, stream ? streamPath : resolved.path, variant === "tool" ? tool : undefined, variant, stream, thinking);
+    if (resolved.kind === "gemini") return geminiRequest(candidate.upstreamModel, messages, stream ? streamPath : resolved.path, variant === "tool" ? tool : undefined, variant, stream, streamFormat, thinking);
     if (resolved.kind === "custom") return customRequest(candidate.upstreamModel, stream ? streamPath : resolved.path, resolved.requestTemplate!, resolved.resultField!, messages, variant, stream, streamFormat);
-    return chatRequest(candidate.upstreamModel, messages, stream ? streamPath : resolved.path, variant === "tool" ? tool : undefined, variant, stream, streamFormat);
+    return chatRequest(candidate.upstreamModel, messages, stream ? streamPath : resolved.path, variant === "tool" ? tool : undefined, variant, stream, streamFormat, thinking);
 }
 
 function chatRequest(
@@ -171,6 +197,7 @@ function chatRequest(
     variant: ProtocolRequest["variant"] = "json",
     stream = false,
     streamFormat: ProtocolRequest["streamFormat"] = "sse",
+    thinking?: SystemChannelThinkingConfig,
 ): ProtocolRequest {
     return {
         protocol: "chat",
@@ -180,13 +207,14 @@ function chatRequest(
             model,
             messages: messages.map(chatMessage),
             ...(tool ? { tools: [{ type: "function", function: tool }], tool_choice: { type: "function", function: { name: tool.name } } } : variant === "json" || variant === "repair" ? { response_format: { type: "json_object" } } : {}),
+            ...chatReasoningFields(thinking),
             ...(stream ? { stream: true } : {}),
         },
         ...(stream ? { stream: true, streamFormat } : {}),
     };
 }
 
-function responsesRequest(model: string, messages: PlanningMessage[], path = "/responses", tool?: TextPlanningTool, variant: ProtocolRequest["variant"] = "json", stream = false): ProtocolRequest {
+function responsesRequest(model: string, messages: PlanningMessage[], path = "/responses", tool?: TextPlanningTool, variant: ProtocolRequest["variant"] = "json", stream = false, thinking?: SystemChannelThinkingConfig): ProtocolRequest {
     return {
         protocol: "responses",
         variant,
@@ -195,6 +223,7 @@ function responsesRequest(model: string, messages: PlanningMessage[], path = "/r
             model,
             input: messages.map(responsesMessage),
             ...(tool ? { tools: [{ type: "function", ...tool }], tool_choice: { type: "function", name: tool.name } } : variant === "json" || variant === "repair" ? { text: { format: { type: "json_object" } } } : {}),
+            ...responsesReasoningFields(thinking),
             ...(stream ? { stream: true } : {}),
         },
         ...(stream ? { stream: true, streamFormat: "sse" } : {}),
@@ -209,12 +238,16 @@ function geminiRequest(
     variant: ProtocolRequest["variant"] = "json",
     stream = false,
     streamFormat: ProtocolRequest["streamFormat"] = "ndjson",
+    thinking?: SystemChannelThinkingConfig,
 ): ProtocolRequest {
     const systemText = messages
         .filter((message) => message.role === "system")
         .map((message) => message.content)
         .join("\n\n");
     const path = configuredPath || `/models/${encodeURIComponent(model.replace(/^models\//, ""))}:generateContent`;
+    const thinkingConfig = geminiThinkingConfig(thinking);
+    const jsonOutput = !tool && (variant === "json" || variant === "repair");
+    const generationConfig = { ...(jsonOutput ? { responseMimeType: "application/json" } : {}), ...(thinkingConfig || {}) };
     return {
         protocol: "gemini",
         variant,
@@ -222,11 +255,8 @@ function geminiRequest(
         body: {
             contents: messages.filter((message) => message.role !== "system").map((message) => ({ role: message.role === "assistant" ? "model" : "user", parts: [{ text: message.content }, ...geminiImageParts(message.images)] })),
             ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
-            ...(tool
-                ? { tools: [{ functionDeclarations: [geminiFunctionDeclaration(tool)] }], toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [tool.name] } } }
-                : variant === "json" || variant === "repair"
-                  ? { generationConfig: { responseMimeType: "application/json" } }
-                  : {}),
+            ...(tool ? { tools: [{ functionDeclarations: [geminiFunctionDeclaration(tool)] }], toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: [tool.name] } } } : {}),
+            ...(Object.keys(generationConfig).length ? { generationConfig } : {}),
             ...(stream ? { stream: true } : {}),
         },
         ...(stream ? { stream: true, streamFormat } : {}),
@@ -737,7 +767,8 @@ function geminiImageParts(images?: string[]) {
  * function_call_output；gemini: functionCall + functionResponse）。custom 协议没有工具消息，调用方降级为单轮。
  * ---------------------------------------------------------------------------------------------- */
 
-export type PlanningToolCall = { id: string; name: string; arguments: string };
+/** signature：Gemini 思考模式下 functionCall part 附带的 thoughtSignature，下一轮必须原样带回，否则上游会拒绝。 */
+export type PlanningToolCall = { id: string; name: string; arguments: string; signature?: string };
 /** 多轮规划消息：assistant 可带 toolCalls；role=tool 的消息用 toolCallId / toolName 关联到对应调用。 */
 export type PlanningStepMessage = PlanningMessage & { toolCalls?: PlanningToolCall[]; toolCallId?: string; toolName?: string };
 export type PlanningStepRequest = Pick<StructuredTextRequest, "origin" | "cookie" | "candidate" | "headers" | "signal" | "stream" | "onStreamStart" | "onReasoningDelta" | "onInvalidResponse"> & {
@@ -770,7 +801,8 @@ export function isPlanningStepUnsupportedError(error: unknown) {
     return error instanceof TextPlanningRequestError && (error.reason === "invalid-structure" || [400, 404, 405, 415, 422, 501].includes(error.status));
 }
 
-export async function requestPlanningStep(input: PlanningStepRequest): Promise<PlanningStepResult> {
+export async function requestPlanningStep(rawInput: PlanningStepRequest): Promise<PlanningStepResult> {
+    const input = withThinkingVisibility(rawInput);
     const startedAt = Date.now();
     try {
         const request = planningStepProtocolRequest(input, input.stream === true);
@@ -852,6 +884,8 @@ function planningStepProtocolRequest(input: PlanningStepRequest, requestedStream
     const streamEnabled = streaming?.enabled === true || (streaming?.enabled !== false && resolved.kind !== "gemini");
     const stream = requestedStream && streamEnabled && (resolved.kind === "chat" || resolved.kind === "responses" || hasExplicitStreamPath);
     const model = input.candidate.upstreamModel;
+    const thinking = resolvePlanningThinking(input.candidate);
+    const geminiThinking = geminiThinkingConfig(thinking);
     const allowed = input.forceTool ? input.tools.filter((tool) => tool.name === input.forceTool) : input.tools;
     if (resolved.kind === "responses") {
         return {
@@ -863,6 +897,7 @@ function planningStepProtocolRequest(input: PlanningStepRequest, requestedStream
                 input: input.messages.flatMap(responsesStepItems),
                 tools: input.tools.map((tool) => ({ type: "function", ...tool })),
                 tool_choice: input.forceTool ? { type: "function", name: input.forceTool } : "required",
+                ...responsesReasoningFields(thinking),
                 ...(stream ? { stream: true } : {}),
             },
             ...(stream ? { stream: true, streamFormat: "sse" as const } : {}),
@@ -883,6 +918,7 @@ function planningStepProtocolRequest(input: PlanningStepRequest, requestedStream
                 ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
                 tools: [{ functionDeclarations: input.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: geminiSchema(tool.parameters) })) }],
                 toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: allowed.map((tool) => tool.name) } },
+                ...(geminiThinking ? { generationConfig: geminiThinking } : {}),
                 ...(stream ? { stream: true } : {}),
             },
             ...(stream ? { stream: true, streamFormat: streaming?.format || ("ndjson" as const) } : {}),
@@ -897,6 +933,7 @@ function planningStepProtocolRequest(input: PlanningStepRequest, requestedStream
             messages: input.messages.map(chatStepMessage),
             tools: input.tools.map((tool) => ({ type: "function", function: tool })),
             tool_choice: input.forceTool ? { type: "function", function: { name: input.forceTool } } : "required",
+            ...chatReasoningFields(thinking),
             ...(stream ? { stream: true } : {}),
         },
         ...(stream ? { stream: true, streamFormat: streaming?.format || ("sse" as const) } : {}),
@@ -927,7 +964,7 @@ function geminiStepContents(messages: PlanningStepMessage[]) {
     for (const message of messages) {
         if (message.role === "system") continue;
         if (message.role === "assistant" && message.toolCalls?.length) {
-            contents.push({ role: "model", parts: [...(message.content ? [{ text: message.content }] : []), ...message.toolCalls.map((call) => ({ functionCall: { name: call.name, args: parseObject(call.arguments) } }))] });
+            contents.push({ role: "model", parts: [...(message.content ? [{ text: message.content }] : []), ...message.toolCalls.map((call) => ({ functionCall: { name: call.name, args: parseObject(call.arguments) }, ...(call.signature ? { thoughtSignature: call.signature } : {}) }))] });
             continue;
         }
         if (message.role === "tool") {
@@ -965,7 +1002,7 @@ export function geminiSchema(schema: unknown): unknown {
     return output;
 }
 
-type StepCallDraft = { key: string; id: string; name: string; arguments: string; complete?: boolean };
+type StepCallDraft = { key: string; id: string; name: string; arguments: string; complete?: boolean; signature?: string };
 
 /** 各协议的多轮工具调用解析：流式行与完整响应共用；推理增量与工具参数增量通过回调转发。 */
 function createStepAccumulator(protocol: TextPlanningProtocol, input: PlanningStepRequest) {
@@ -1024,6 +1061,7 @@ function createStepAccumulator(protocol: TextPlanningProtocol, input: PlanningSt
             if (fn && typeof fn.name === "string") {
                 geminiCount += 1;
                 const draft = call(`gemini-${geminiCount}`, { id: typeof fn.id === "string" ? fn.id : undefined, name: fn.name });
+                if (typeof part.thoughtSignature === "string" && part.thoughtSignature) draft.signature = part.thoughtSignature;
                 replaceArguments(draft, JSON.stringify(record(fn.args) || {}));
             }
         }
@@ -1083,7 +1121,7 @@ function createStepAccumulator(protocol: TextPlanningProtocol, input: PlanningSt
         result() {
             const ordered = Array.from(calls.values()).filter((item) => item.name);
             return {
-                calls: ordered.map((item, index) => ({ id: item.id || `call-${index + 1}`, name: item.name, arguments: item.arguments.trim() || "{}" })),
+                calls: ordered.map((item, index) => ({ id: item.id || `call-${index + 1}`, name: item.name, arguments: item.arguments.trim() || "{}", ...(item.signature ? { signature: item.signature } : {}) })),
                 content: content.trim(),
             };
         },
