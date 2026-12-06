@@ -516,23 +516,17 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
     const sec = health.avgLatencyMs > 0 ? `${(health.avgLatencyMs / 1000).toFixed(2)}s` : "—";
     return (
         <span
-            className="ml-1.5 inline-flex shrink-0 items-center gap-2 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5"
+            className="ml-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5"
             title={`${label} · 成功率 ${rateText} · 平均耗时 ${sec}`}
         >
-            <span className="inline-flex flex-col gap-0.5">
-                <span className={`inline-flex items-baseline gap-1 text-[11px] font-medium leading-none ${textColor}`}>
-                    <span>{label}</span>
-                    <span className="tabular-nums">{rateText}</span>
-                </span>
-                <span className="flex h-3 w-12 items-end gap-px" role="img" aria-label="成功率">
-                    {health.hourlyRates.map((r, i) => (
-                        <span key={i} className={`h-3 w-[3px] shrink-0 rounded-[1px] ${barFor(r)}`} aria-hidden="true" />
-                    ))}
-                </span>
-            </span>
-            <span className="inline-flex flex-col gap-0.5">
-                <span className="text-[10px] leading-none text-[var(--ink-2)]">耗时</span>
-                <span className="font-mono text-[11px] tabular-nums text-[var(--ink-1)]">{sec}</span>
+            <span className={`text-[11px] font-medium leading-none ${textColor}`}>{label}</span>
+            <span className={`text-[11px] font-medium leading-none tabular-nums ${textColor}`}>{rateText}</span>
+            <span className="text-[10px] leading-none text-[var(--ink-2)]">耗时</span>
+            <span className="font-mono text-[11px] leading-none tabular-nums text-[var(--ink-1)]">{sec}</span>
+            <span className="flex h-3 w-12 items-end gap-px" role="img" aria-label="成功率">
+                {health.hourlyRates.map((r, i) => (
+                    <span key={i} className={`h-3 w-[3px] shrink-0 rounded-[1px] ${barFor(r)}`} aria-hidden="true" />
+                ))}
             </span>
         </span>
     );
