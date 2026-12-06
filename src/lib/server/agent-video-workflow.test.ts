@@ -164,7 +164,7 @@ describe("确认问题单独提问 / 重画时保留其他回答", () => {
         expect(isStageConfirmationQuestion(confirm, "characters")).toBe(true);
         expect(isStageConfirmationQuestion({ ...confirm, stage: undefined })).toBe(true);
         expect(isStageConfirmationQuestion(scenes, "characters")).toBe(false);
-        expect(isStageConfirmationQuestion({ id: "q", question: "分镜", stage: "characters", shots: [{ title: "a", content: "b", seconds: 3 }] }, "characters")).toBe(false);
+        expect(isStageConfirmationQuestion({ question: "分镜", stage: "characters", shots: [{ title: "a", content: "b", seconds: 3 }] }, "characters")).toBe(false);
         expect(isRedrawAnswer({ answer: "重画角色·小林" })).toBe(true);
         expect(isRedrawAnswer({ answer: "满意，继续场景" })).toBe(false);
         expect(isRedrawAnswer({ answer: "重画", mode: "delegate" })).toBe(false);
