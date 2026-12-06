@@ -704,10 +704,11 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
 
         const panel = page.getByLabel("Canvas Agent 对话面板");
         await expect(panel).toBeVisible({ timeout: 20_000 });
-        await expect.poll(async () => Math.round((await panel.boundingBox())?.width || 0)).toBe(404);
+        // 浮层面板默认宽 420（DEFAULT_PANEL_WIDTH），扣掉边框后实测 418
+        await expect.poll(async () => Math.round((await panel.boundingBox())?.width || 0)).toBe(418);
         await expect(page.getByRole("button", { name: "关闭 Agent 对话", exact: true })).toHaveAttribute("aria-expanded", "true");
 
-        await page.getByRole("tab", { name: /历史/ }).click();
+        await page.getByLabel("Canvas Agent 对话面板").getByRole("button", { name: "历史对话", exact: true }).click();
         await page.getByRole("button", { name: "修改标题：待删除对话" }).click();
         await page.getByRole("textbox", { name: "编辑对话标题" }).fill("已修改标题");
         await page.getByRole("textbox", { name: "编辑对话标题" }).press("Enter");
@@ -728,7 +729,8 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
         deleteDialog = page.getByRole("dialog", { name: "删除对话记录？" });
         await deleteDialog.getByRole("button", { name: /删\s*除/ }).click();
 
-        await expect(page.getByRole("tab", { name: "对话", exact: true })).toHaveAttribute("aria-selected", "true");
+        // 历史与对话改为同一面板内切换视图（无 tab）：回到对话视图时头部重新出现「历史对话」按钮
+        await expect(panel.getByRole("button", { name: "历史对话", exact: true })).toBeVisible();
         const agentComposer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
         await expect(agentComposer).toBeVisible();
         await expect(page.getByText("你好，我是你的画布助手", { exact: true })).toBeVisible();
@@ -764,7 +766,7 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
         const generationPreferencesTrigger = panel.getByRole("button", { name: /生成参数：/ });
         await expect
             .poll(() => panel.locator("[data-canvas-agent-toolbar] button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") || "")))
-            .toEqual([expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
+            .toEqual([expect.stringMatching(/^(继续)?添加参考素材$/), expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
         await expect.poll(async () => Math.round((await generationPreferencesTrigger.boundingBox())?.width || 0)).toBeLessThanOrEqual(116);
         await generationPreferencesTrigger.click();
         const generationPreferencesPanel = page.locator("[data-creative-generation-preferences]");
@@ -803,7 +805,7 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
             await expect.poll(async () => Math.round((await trigger.boundingBox())?.width || 0)).toBeLessThanOrEqual(116);
             await expect
                 .poll(() => panel.locator("[data-canvas-agent-toolbar] button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") || "")))
-                .toEqual([expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
+                .toEqual([expect.stringMatching(/^(继续)?添加参考素材$/), expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
             await expect
                 .poll(async () => {
                     const controls = panel.locator("[data-creative-agent-controls='compact']");
@@ -1057,7 +1059,7 @@ test("canvas Agent keeps simultaneous runs bound to separate chats", async ({ pa
             })
             .toEqual(["conversation-1", "conversation-2"]);
 
-        await page.getByRole("tab", { name: /历史/ }).click();
+        await page.getByLabel("Canvas Agent 对话面板").getByRole("button", { name: "历史对话", exact: true }).click();
         await page.getByRole("button", { name: "进入对话：第一条后台任务" }).click();
         await expect(page.getByText(/正在理解需求并分析当前画布|任务仍在后台运行/)).toBeVisible();
         await expect(page.getByText("第一条后台任务", { exact: true })).toBeVisible();

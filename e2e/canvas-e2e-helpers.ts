@@ -59,7 +59,15 @@ export async function expectNoHorizontalOverflow(page: Page, label: string) {
 export async function openCanvasAgent(page: Page) {
     const panel = page.getByLabel("Canvas Agent 对话面板");
     if (await panel.isVisible().catch(() => false)) return panel;
-    await page.getByRole("button", { name: "打开 Agent 对话", exact: true }).click({ timeout: 20_000 });
+    // 呼吸球有常驻的呼吸动画，Playwright 判定为「不稳定」会一直重试；等它可见后强制点击。
+    const orb = page.getByRole("button", { name: "打开 Agent 对话", exact: true });
+    await expect(orb).toBeVisible({ timeout: 20_000 });
+    // 页面刚水合时第一次点击可能被吞掉：没展开就再点一次（只在仍是「打开」状态时点，避免把面板关掉）
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (await panel.isVisible().catch(() => false)) break;
+        if ((await orb.getAttribute("aria-expanded").catch(() => null)) !== "true") await orb.click({ force: true });
+        await panel.waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
+    }
     await expect(panel).toBeVisible({ timeout: 20_000 });
     return panel;
 }

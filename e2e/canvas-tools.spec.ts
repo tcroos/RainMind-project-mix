@@ -203,7 +203,8 @@ test("canvas Agent can reference images beyond the first fifty without stalling"
             await option.click();
         }
 
-        await expect(composer).toHaveValue("@图片1 @图片2 @图片3 ");
+        // 别名与画布角标同号（按画布内图片序号），不再按本次引用顺序从 1 重排
+        await expect(composer).toHaveValue("@图片52 @图片59 @图片64 ");
         await expect(panel.locator('[data-canvas-agent-input-row] img[alt="image-64"]')).toBeVisible();
         await composer.fill(`${await composer.inputValue()}${Array.from({ length: 18 }, (_, index) => `\n保持参考主体一致，补充第 ${index + 1} 条镜头运动说明。`).join("")}`);
         await expect.poll(() => composer.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
