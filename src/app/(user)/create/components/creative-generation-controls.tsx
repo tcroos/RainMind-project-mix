@@ -510,7 +510,6 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
     if (!health || !health.hourlyRates?.length) return null;
     const rate = health.successRate;
     const label = rate >= 95 ? "正常" : rate >= 85 ? "拥挤" : "异常";
-    const textColor = "text-[var(--ink-1)]";
     const barFor = (r: number) => (r >= 95 ? "bg-emerald-500" : r >= 85 ? "bg-amber-500" : "bg-red-500");
     const rateText = `${rate.toFixed(2)}%`;
     const sec = health.avgLatencyMs > 0 ? `${(health.avgLatencyMs / 1000).toFixed(2)}s` : "—";
@@ -519,13 +518,13 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
             className="ml-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5"
             title={`${label} · 成功率 ${rateText} · 平均耗时 ${sec}`}
         >
-            <span className={`whitespace-nowrap text-[11px] font-medium leading-none ${textColor}`}>{label} {rateText}</span>
+            <span className="whitespace-nowrap font-mono text-[11px] leading-none tabular-nums text-[var(--ink-1)]">{label} {rateText}</span>
             <span className="flex h-3 w-12 items-center gap-px" role="img" aria-label="成功率">
                 {health.hourlyRates.map((r, i) => (
                     <span key={i} className={`h-3 w-[3px] shrink-0 rounded-[1px] ${barFor(r)}`} aria-hidden="true" />
                 ))}
             </span>
-            <span className="whitespace-nowrap font-mono text-[11px] leading-none tabular-nums text-[var(--ink-2)]">{sec}</span>
+            <span className="whitespace-nowrap font-mono text-[11px] leading-none tabular-nums text-[var(--ink-1)]">{sec}</span>
         </span>
     );
 }
