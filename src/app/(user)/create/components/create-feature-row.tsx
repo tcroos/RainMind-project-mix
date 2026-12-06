@@ -58,7 +58,7 @@ export const NEW_BLANK_CANVAS_HREF = "/canvas?mode=new";
 
 /* 注意：antd 的 a 标签基础样式不在 CSS layer 里，会压过 Tailwind 的背景/文字色，所以整卡背景色加了 !。 */
 /**
- * 第一列「新建画布创作」点阵卡：浅色是浅灰卡（深灰圆角方块「+」+ 深字），深色是炭灰卡（稍亮灰方块 + 白字）。
+ * 第一列「新建画布创作」点阵卡：浅色是浅灰卡（深色圆角方块「+」+ 深字），深色是炭灰卡（亮色方块 + 白字）。
  * 居中纵向排布，整卡可点，直接新建一张空白画布并进入（/canvas?mode=new）。
  */
 function StartCard() {
@@ -78,7 +78,7 @@ function StartCard() {
                 className="pointer-events-none absolute inset-0 hidden dark:block"
                 style={{ backgroundImage: "radial-gradient(rgba(255,255,255,0.12) 1px, transparent 1.2px)", backgroundSize: "14px 14px" }}
             />
-            <span className="relative z-10 grid size-14 place-items-center rounded-[16px] bg-[#565b63] text-white shadow-[0_6px_16px_-8px_rgba(0,0,0,0.28)] transition-transform duration-300 group-hover:scale-[1.04] dark:bg-[#3d4148] dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08),0_6px_16px_-8px_rgba(0,0,0,0.5)]">
+            <span className="relative z-10 grid size-14 place-items-center rounded-[16px] bg-[#2a2a2e] text-white shadow-[0_8px_20px_-10px_rgba(0,0,0,0.5)] transition-transform duration-300 group-hover:scale-[1.04] dark:bg-[#2f2f34] dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08),0_8px_20px_-10px_rgba(0,0,0,0.6)]">
                 <Plus className="size-6" strokeWidth={2.2} />
             </span>
             <span className="relative z-10 text-[15px] font-medium text-[var(--ink-1)]">新建画布创作</span>
