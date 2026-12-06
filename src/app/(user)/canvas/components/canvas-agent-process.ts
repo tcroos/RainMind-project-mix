@@ -41,7 +41,7 @@ export type CanvasAgentTimelineItem =
     | { kind: "text"; key: string; text: string; source: "model" | "reply" | "reflection" | "final"; suggestions?: string[]; done?: boolean }
     | { kind: "step"; key: string }
     | { kind: "plan"; key: string }
-    | { kind: "task"; key: string; taskId: string; title: string; type?: string; status: CanvasAgentTaskStatus; nodeIds: string[]; error?: string; completedCount?: number; totalCount?: number }
+    | { kind: "task"; key: string; taskId: string; title: string; type?: string; status: CanvasAgentTaskStatus; nodeIds: string[]; error?: string; completedCount?: number; totalCount?: number; /** 计划里的序号（镜头顺序） */ order?: number }
     | { kind: "note"; key: string; text: string };
 export type CanvasAgentProcess = {
     thinking: string;
@@ -357,7 +357,9 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
                 };
                 return previous.map((item) => (item.key === key ? updated : item));
             }
-            return push({ kind: "task", key, taskId, title: text(data.title) || "创作任务", ...(text(data.type) ? { type: text(data.type) } : {}), status, nodeIds, ...counts, ...(status === "failed" && text(data.error) ? { error: clip(text(data.error), 160) } : {}) });
+            const order = taskOrder(data);
+            const card: Extract<CanvasAgentTimelineItem, { kind: "task" }> = { kind: "task", key, taskId, title: text(data.title) || "创作任务", ...(text(data.type) ? { type: text(data.type) } : {}), status, nodeIds, ...counts, ...(status === "failed" && text(data.error) ? { error: clip(text(data.error), 160) } : {}), ...(order !== undefined ? { order } : {}) };
+            return insertTaskCard(closeThinking(previous, at), card).slice(-CANVAS_AGENT_TIMELINE_LIMIT);
         }
         case "run.review.correcting": {
             const count = Number(data.taskCount);
@@ -383,6 +385,29 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
         default:
             return previous;
     }
+}
+
+/** 任务在计划里的序号：新事件带 taskIndex；旧事件从 taskNodeId（task-<runId>-<index>）末尾取。 */
+function taskOrder(data: Record<string, unknown>) {
+    const direct = Number(data.taskIndex);
+    if (typeof data.taskIndex === "number" && Number.isInteger(direct) && direct >= 0) return direct;
+    const match = /-(\d+)$/u.exec(text(data.taskNodeId));
+    return match ? Number(match[1]) : undefined;
+}
+
+/**
+ * 任务卡按计划顺序（镜头 1、2、3…）排列，而不是按开始执行的先后：新卡片紧跟在末尾那一组连续任务卡里时，
+ * 插到序号比它大的第一张卡前面；末尾不是任务卡（中间插了说明 / 备注）就照常追加。没有序号的卡保持到达顺序。
+ */
+export function insertTaskCard(items: CanvasAgentTimelineItem[], card: Extract<CanvasAgentTimelineItem, { kind: "task" }>) {
+    if (card.order === undefined) return [...items, card];
+    let start = items.length;
+    while (start > 0 && items[start - 1].kind === "task") start -= 1;
+    for (let index = start; index < items.length; index += 1) {
+        const item = items[index];
+        if (item.kind === "task" && item.order !== undefined && item.order > card.order) return [...items.slice(0, index), card, ...items.slice(index)];
+    }
+    return [...items, card];
 }
 
 /** 新条目追加前：还在进行的思考段落标记结束（用于「已思考 N 秒」与自动折叠）。 */

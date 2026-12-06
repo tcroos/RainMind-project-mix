@@ -140,6 +140,15 @@ describe("Agent 对话时间线", () => {
         expect(state.planItems.map((item) => canvasAgentPlanItemStatus(item, state.timeline))).toEqual(["done", "failed"]);
     });
 
+    it("镜头任务卡按计划顺序排列，不按开始先后（taskIndex；旧事件从 taskNodeId 取序号）", () => {
+        const shot = (id: number, index: number, legacy = false): CanvasAgentProcessEvent => ({ id, type: "task.running", data: { taskId: `t${index}`, title: `镜头${index + 1}`, type: "video", ...(legacy ? { taskNodeId: `task-run-1-${index}` } : { taskIndex: index }) } });
+        const state = run([{ id: 1, type: "canvas.ops", data: { ops: [], reply: "按镜头生成" } }, shot(2, 0), shot(3, 1), shot(4, 3), shot(5, 2, true), shot(6, 4)]);
+        expect(state.timeline?.filter((item) => item.kind === "task").map((item) => (item.kind === "task" ? item.title : ""))).toEqual(["镜头1", "镜头2", "镜头3", "镜头4", "镜头5"]);
+        // 中间插进了备注：后面的任务卡另起一组，照常追加
+        const split = run([shot(2, 1), { id: 3, type: "run.quote.confirmed" }, shot(4, 0)]);
+        expect(split.timeline?.map((item) => item.kind)).toEqual(["task", "note", "task"]);
+    });
+
     it("重放与逐条去重得到同一条时间线；run.planning 重新开始时清空", () => {
         const once = run(flow);
         const duplicated = run([...flow.slice(0, 8), ...flow.slice(2, 8), ...flow.slice(8)]);

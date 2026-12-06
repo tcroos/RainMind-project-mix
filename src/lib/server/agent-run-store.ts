@@ -467,6 +467,8 @@ export async function updateAgentRunTaskById(id: string, taskId: string, patch: 
                     data: {
                         taskId,
                         taskNodeId: `task-${id}-${taskIndex}`,
+                        /** 任务在计划里的序号（镜头顺序）：前端时间线按它排任务卡，不按开始先后 */
+                        taskIndex,
                         outputNodeIds: output?.nodeIds,
                         ops: output?.ops,
                         assetIds: task.assetIds,
