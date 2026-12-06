@@ -31,6 +31,7 @@ import { CanvasAgentMentionPicker, CanvasAgentMentionPreview } from "./canvas-ag
 import { canvasAgentProgressSteps, type CanvasAgentRunStage } from "./canvas-agent-progress";
 import type { CanvasAssistantDecision, CanvasAssistantReviewSuggestion } from "../types";
 import { canvasAgentPlanItemLabel, canvasAgentThinkingSeconds, type CanvasAgentProcess } from "./canvas-agent-process";
+import { AgentTimeline } from "./canvas-agent-timeline";
 
 export type CanvasAgentChatAttachment = {
     id: string;
@@ -52,6 +53,8 @@ export type CanvasAgentChatMessage = {
     decisions?: CanvasAssistantDecision[];
     review?: CanvasAssistantReviewSuggestion;
     process?: CanvasAgentProcess;
+    /** 这条消息对应的 run 仍在本页运行：时间线最后一项按「流式中」展示 */
+    processLive?: boolean;
     /** 规划模型写给用户的回复 */
     reply?: string;
 };
@@ -78,6 +81,7 @@ export function AgentChatMessage({
     onEditMessage,
     resolveResultMedia,
     resolveResultCard,
+    onSuggestion,
 }: {
     item: CanvasAgentChatMessage;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
@@ -91,6 +95,8 @@ export function AgentChatMessage({
     resolveResultMedia?: (nodeId: string) => CanvasAgentResultMedia | undefined;
     /** 结果卡（所有类型、含生成中/失败）；提供时取代缩略图那一排 */
     resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined;
+    /** 点击收尾发言下的「下一步建议」 */
+    onSuggestion?: (text: string) => void;
 }) {
     const isUser = item.role === "user";
     const isSystem = item.role === "system";
@@ -126,6 +132,42 @@ export function AgentChatMessage({
                 <div className="flex items-center gap-2 pr-1 text-[11px] leading-4" style={{ color: theme.node.muted }}>
                     {item.meta ? <span className="opacity-70">{item.meta}</span> : null}
                     <AgentMessageActions text={item.text} onEdit={onEditMessage} align="end" className="text-current" style={{ color: theme.node.muted }} />
+                </div>
+            </div>
+        );
+    }
+    /* 有时间线的消息（新版 Agent）：思考、对话、工具、计划、任务结果都按时间顺序在时间线里，正文只补时间线里没有的内容（如失败说明） */
+    if (item.process?.timeline?.length && (item.role === "assistant" || item.role === "error")) {
+        const timelineTexts = item.process.timeline.flatMap((entry) => (entry.kind === "text" ? [entry.text.trim()] : []));
+        const hasTasks = item.process.timeline.some((entry) => entry.kind === "task");
+        const extra = item.text.trim();
+        const isError = item.role === "error";
+        /* 运行中正文会被逐条进度句覆盖（任务卡已表达），只在结束后或出错时补显示 */
+        const showExtra = Boolean(extra) && (isError || !item.processLive) && !timelineTexts.includes(extra) && !(hasTasks && canvasAgentCompletionCount(extra) !== undefined) && extra !== item.reply?.trim();
+        const retryRunId = messageRetryRunId(item.detail);
+        return (
+            <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
+                <div className="min-w-0 w-full max-w-[96%] text-left text-[14.5px] leading-6" style={{ color }}>
+                    <AgentTimeline process={item.process} live={Boolean(item.processLive)} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} onSuggestion={onSuggestion} />
+                    {showExtra ? (
+                        <div className="mt-2 min-w-0" style={{ color: isError ? color : theme.node.text }} data-agent-extra={isError ? "error" : "text"}>
+                            {isError && item.title ? <div className="text-[13px] font-medium">{item.title}</div> : null}
+                            <AgentMarkdown className="min-w-0 text-left">{modelUnavailable ? userFacingModelMessage(extra) : extra}</AgentMarkdown>
+                        </div>
+                    ) : null}
+                    {isError && retryRunId && !modelUnavailable ? (
+                        <button
+                            type="button"
+                            className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-red-600 transition hover:opacity-70"
+                            onClick={() => onRetryTask?.(String(retryRunId), objectField(item.detail, "taskId") ? String(objectField(item.detail, "taskId")) : undefined)}
+                        >
+                            <RotateCcw className="size-3.5" />
+                            {objectField(item.detail, "taskId") ? "只重试此任务" : "重试"}
+                        </button>
+                    ) : null}
+                    <AgentPlanNotes decisions={item.decisions} review={item.review} muted={theme.node.muted} />
+                    {item.meta ? <div className="mt-1 text-[11px] opacity-45">{item.meta}</div> : null}
+                    <AgentMessageActions text={[...timelineTexts.slice(-1), showExtra ? extra : ""].filter(Boolean).join("\n\n") || item.text} align="start" className="text-current" style={{ color: theme.node.muted }} />
                 </div>
             </div>
         );
@@ -831,6 +873,11 @@ function objectField(value: unknown, key: string) {
     return value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
 }
 
+/** 失败消息上的可重试 run（重试按钮用） */
+function messageRetryRunId(detail: unknown) {
+    return objectField(detail, "runId");
+}
+
 function objectStringArray(value: unknown, key: string) {
     const field = objectField(value, key);
     return Array.isArray(field) ? field.filter((item): item is string => typeof item === "string" && Boolean(item)) : [];
@@ -855,9 +902,12 @@ export function AgentResultCards({
     completed,
     theme,
     onLocateNode,
+    header: headerOverride,
 }: {
     cards: CanvasAgentResultCard[];
     completed?: number;
+    /** false：不显示「生成结果 · N 项」标题行（时间线任务卡里已有标题） */
+    header?: false;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     onLocateNode?: (nodeId: string) => void;
 }) {
@@ -868,9 +918,11 @@ export function AgentResultCards({
     const header = completed !== undefined ? `已完成 ${completed} 项${failed ? ` · ${failed} 项失败` : ""}` : `生成结果 · ${cards.length} 项`;
     return (
         <div className="mt-1 flex flex-col gap-2" data-agent-result-cards>
-            <div className="text-[12px]" style={{ color: muted }}>
-                {header}
-            </div>
+            {headerOverride === false ? null : (
+                <div className="text-[12px]" style={{ color: muted }}>
+                    {header}
+                </div>
+            )}
             {media.length ? (
                 <div className={`grid gap-2 ${media.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
                     {media.map((card) => (

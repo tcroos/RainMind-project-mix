@@ -9,6 +9,7 @@ import { canvasZ } from "@/lib/canvas-layers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { nanoid } from "nanoid";
 import { answerCreativeAgentRunQuestion, steerCreativeAgentRun } from "@/services/api/creative";
+import { requoteCreativeAgentRunVideo } from "@/services/api/creative";
 import { confirmCreativeAgentRun, controlCreativeAgentRun, createCreativeAgentRun, getCreativeAgentRun, listCreativeAgentRuns, reportCreativeAgentCanvasApplied, reportCreativeAgentLiveCanvas, retryCreativeAgentTask } from "@/services/api/creative";
 import { updateCreativeConversation } from "@/services/api/creative";
 import { deleteCanvasAssistantConversations } from "@/services/api/canvas-projects";
@@ -23,7 +24,7 @@ import { createCanvasLiveReporter, planningCanvasRunIds } from "./canvas-agent-l
 import { withCanvasAgentRunWatch } from "./canvas-agent-run-watch-guard";
 import type { CanvasAgentRunStage } from "./canvas-agent-progress";
 import { friendlyAgentError } from "@/components/agent/agent-message-format";
-import { canSteerCanvasAgentProcess, compactCanvasAgentProcess, pendingCanvasAgentQuestion, type CanvasAgentProcessQuestion } from "./canvas-agent-process";
+import { canvasAgentTimelineScrollSignature, canSteerCanvasAgentProcess, compactCanvasAgentProcess, pendingCanvasAgentQuestion, type CanvasAgentProcessQuestion } from "./canvas-agent-process";
 import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
 import { AgentChatComposer, AgentChatMessage } from "./canvas-agent-chat-ui";
 import { useCanvasAgentAttachments } from "./use-canvas-agent-attachments";
@@ -40,7 +41,7 @@ import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantMessage, typ
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { canvasAgentReferenceAliases, collectCanvasAgentMentionAssets, remapCanvasAgentReferences } from "./canvas-agent-mention";
 import { CanvasAgentGenerationSettings } from "./canvas-agent-generation-settings";
-import { CreativeRunQuoteConfirmation } from "@/components/agent/creative-run-quote-confirmation";
+import { CanvasAgentVideoConfirmCard, type CanvasAgentVideoRequote } from "./canvas-agent-video-confirm-card";
 import { CreativeRunDeleteConfirmation } from "@/components/agent/creative-run-delete-confirmation";
 
 const PANEL_MOTION_SECONDS = CANVAS_AGENT_PANEL_MOTION_MS / 1000;
@@ -247,7 +248,8 @@ export function CanvasAssistantPanel({
         ...selectedMediaReferences.map((item) => ({ id: item.id, name: item.title, url: item.dataUrl!, type: item.type === CanvasNodeType.Video ? ("video" as const) : ("image" as const), label: referenceAliases.get(item.id), status: "ready" as const })),
         ...uploads.filter((item) => !item.nodeId || !readyReferenceIds.includes(item.nodeId)),
     ];
-    const messageScrollKey = messages.map((item) => `${item.id}:${item.text.length}`).join("|") + `:${isRunning}:${runStage.key}`;
+    /* 时间线（流式正文、任务卡、建议）变化也要跟随到底部 */
+    const messageScrollKey = messages.map((item) => `${item.id}:${item.text.length}:${canvasAgentTimelineScrollSignature(item.process)}`).join("|") + `:${isRunning}:${runStage.key}:${activeRunState?.run?.status || ""}`;
     const { scrollRef, showLatestButton, requestLatest, scrollToLatest, handleScroll } = useCanvasAgentMessageScroll(view === "chat", messageScrollKey, messages.length ? "latest" : "top");
     const selectedSkill = skills.find((skill) => skill.id === selectedSkillId);
     const selectedModels = models.filter((model) => selectedModelIds.includes(model.id));
@@ -666,6 +668,32 @@ export function CanvasAssistantPanel({
         }
     };
 
+    /* 视频确认卡改参数：服务端按新参数重新报价，卡片换成新报价（仍需再点确认） */
+    const requoteRunVideo = async (patch: CanvasAgentVideoRequote) => {
+        const session = activeSession;
+        const runState = activeRunState;
+        const run = runState?.run;
+        if (!session || !runState?.runId || run?.status !== "awaiting_confirmation" || runState.quoteAction || runState.requotingTaskId) return;
+        updateSessionRun(session.id, run.id, { requotingTaskId: patch.taskId, quoteActionError: undefined });
+        try {
+            const requoted = await requoteCreativeAgentRunVideo(run.id, patch, session.conversationId);
+            updateSessionRun(session.id, run.id, { run: requoted, requotingTaskId: undefined, previousQuoteTotal: undefined });
+        } catch (error) {
+            const latestRun = await getCreativeAgentRun(run.id).catch(() => undefined);
+            updateSessionRun(session.id, run.id, { ...(latestRun ? { run: latestRun } : {}), requotingTaskId: undefined, quoteActionError: error instanceof Error ? error.message : "重新报价失败，请稍后再试。" });
+        }
+    };
+
+    /* 点击收尾发言下的下一步建议：空闲时直接发送；运行中只填进输入框 */
+    const sendSuggestion = (text: string) => {
+        if (isRunning) {
+            setPrompt(text);
+            return;
+        }
+        setPrompt("");
+        void sendMessage(text, []);
+    };
+
     /* 删除节点二次确认：带上服务端下发的 deleteDigest（绑定节点 ID + 名称）；同一计划还有视频报价时一并带上报价 digest */
     const confirmRunDelete = async () => {
         const session = activeSession;
@@ -811,6 +839,7 @@ export function CanvasAssistantPanel({
                                         onLocateNode={locateResultNode}
                                         resolveResultMedia={resolveResultMedia}
                                         resolveResultCard={resolveResultCard}
+                                        onSuggestion={sendSuggestion}
                                         onRetryTask={(runId, taskId) => void retryFailedTask(runId, taskId, message.id)}
                                         onEditMessage={() => {
                                             setPrompt(message.text);
@@ -834,15 +863,17 @@ export function CanvasAssistantPanel({
                                             onCancel={() => void cancelRunQuote()}
                                         />
                                     ) : activeRunState?.run?.status === "awaiting_confirmation" ? (
-                                        <CreativeRunQuoteConfirmation
-                                            quotes={activeRunState.run.videoQuotes || []}
-                                            totalPoints={activeRunState.run.videoQuoteTotalPoints || 0}
-                                            tasks={activeRunState.run.tasks}
+                                        <CanvasAgentVideoConfirmCard
+                                            run={activeRunState.run}
+                                            models={models}
+                                            theme={theme}
                                             taskPoints={planTaskPoints}
                                             previousTotalPoints={activeRunState.previousQuoteTotal}
+                                            requotingTaskId={activeRunState.requotingTaskId}
                                             confirming={activeRunState.quoteAction === "confirm"}
                                             cancelling={activeRunState.quoteAction === "cancel"}
                                             error={activeRunState.quoteActionError}
+                                            onRequote={(patch) => void requoteRunVideo(patch)}
                                             onConfirm={() => void confirmRunQuote()}
                                             onCancel={() => void cancelRunQuote()}
                                         />

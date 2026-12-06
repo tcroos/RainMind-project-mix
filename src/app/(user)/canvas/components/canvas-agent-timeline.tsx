@@ -1,0 +1,265 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { Brain, Check, ChevronRight, Circle, Eye, FileText, Film, HelpCircle, ImageIcon, LayoutGrid, ListChecks, LoaderCircle, MessageSquarePlus, Music, ScanSearch, Sparkles, Wrench, XCircle } from "lucide-react";
+
+import { AgentMarkdown } from "@/components/agent/agent-markdown";
+import type { canvasThemes } from "@/lib/canvas-theme";
+import { canvasAgentPlanItemLabel, canvasAgentPlanItemStatus, type CanvasAgentProcess, type CanvasAgentProcessStep, type CanvasAgentTimelineItem } from "./canvas-agent-process";
+import { AgentResultCards, type CanvasAgentResultCard } from "./canvas-agent-chat-ui";
+
+type Theme = (typeof canvasThemes)[keyof typeof canvasThemes];
+type TaskItem = Extract<CanvasAgentTimelineItem, { kind: "task" }>;
+type TextItem = Extract<CanvasAgentTimelineItem, { kind: "text" }>;
+type ThinkingItem = Extract<CanvasAgentTimelineItem, { kind: "thinking" }>;
+
+const BRAND = "#e2671f";
+
+/**
+ * Agent 一轮对话的时间线：思考（流式时展开、结束后自动收起）→ 对你说的话（打字效果）→ 工具卡（读取画布 / 查看图片…）
+ * → 计划卡（条目随任务执行更新状态）→ 任务卡（生成中 → 完成 / 失败，结果卡就地展示）→ 收尾发言 + 下一步建议。
+ * live：这条消息对应的 run 仍在本页运行（决定最后一项是否在「流式中」）。
+ */
+export function AgentTimeline({
+    process,
+    live,
+    theme,
+    resolveResultCard,
+    onLocateNode,
+    onSuggestion,
+}: {
+    process: CanvasAgentProcess;
+    live: boolean;
+    theme: Theme;
+    resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined;
+    onLocateNode?: (nodeId: string) => void;
+    onSuggestion?: (text: string) => void;
+}) {
+    const timeline = process.timeline || [];
+    const steps = new Map(process.steps.map((step) => [step.key, step]));
+    return (
+        <div data-agent-timeline className="flex min-w-0 flex-col gap-2.5">
+            {timeline.map((item, index) => {
+                const isLast = index === timeline.length - 1;
+                const streaming = live && isLast;
+                switch (item.kind) {
+                    case "thinking":
+                        return <TimelineThinking key={item.key} item={item} streaming={streaming && item.endedAt === undefined} theme={theme} />;
+                    case "text":
+                        return <TimelineText key={item.key} item={item} streaming={live && (!item.done || isLast)} theme={theme} onSuggestion={onSuggestion} />;
+                    case "step": {
+                        const step = steps.get(item.key);
+                        return step ? <TimelineToolCard key={item.key} step={step} theme={theme} /> : null;
+                    }
+                    case "plan":
+                        return <TimelinePlanCard key={item.key} process={process} theme={theme} />;
+                    case "task":
+                        return <TimelineTaskCard key={item.key} item={item} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} />;
+                    case "note":
+                        return (
+                            <div key={item.key} data-agent-timeline-note className="flex items-center gap-1.5 text-[12px]" style={{ color: theme.node.muted }}>
+                                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                                <span className="min-w-0">{item.text}</span>
+                            </div>
+                        );
+                    default:
+                        return null;
+                }
+            })}
+        </div>
+    );
+}
+
+function TimelineThinking({ item, streaming, theme }: { item: ThinkingItem; streaming: boolean; theme: Theme }) {
+    const [open, setOpen] = useState(streaming);
+    const wasStreaming = useRef(streaming);
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        // 流式时展开；结束的那一刻自动收起（用户之后手动展开不受影响）。
+        if (streaming && !wasStreaming.current) setOpen(true);
+        if (!streaming && wasStreaming.current) setOpen(false);
+        wasStreaming.current = streaming;
+    }, [streaming]);
+    useEffect(() => {
+        if (!streaming) return;
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [streaming]);
+    const end = streaming ? now : (item.endedAt ?? item.startedAt);
+    const seconds = item.startedAt !== undefined && end !== undefined ? Math.max(1, Math.round((end - item.startedAt) / 1000)) : undefined;
+    const scrollRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (streaming && open && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }, [item.text, streaming, open]);
+    return (
+        <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} data-agent-thinking data-active={streaming ? "true" : "false"} className="text-[12.5px] leading-5">
+            <summary className="flex cursor-pointer select-none list-none items-center gap-1.5" style={{ color: theme.node.muted }}>
+                {streaming ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden="true" /> : <Brain className="size-3.5 shrink-0" aria-hidden="true" />}
+                <span className="shrink-0">{streaming ? `思考中${seconds ? ` · ${seconds} 秒` : ""}` : `已思考${seconds ? ` ${seconds} 秒` : ""}`}</span>
+                <ChevronRight className={`size-3.5 shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" />
+            </summary>
+            <div ref={scrollRef} className="thin-scrollbar mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-2.5" style={{ color: theme.node.muted, borderColor: theme.node.stroke }}>
+                {item.text}
+            </div>
+        </details>
+    );
+}
+
+/** 打字效果：流式中的正文按字符逐步追上已到达的内容；历史消息直接整段显示。 */
+export function useTypewriter(text: string, animate: boolean) {
+    const [shown, setShown] = useState(() => (animate ? 0 : text.length));
+    const animating = useRef(animate);
+    if (animate) animating.current = true;
+    useEffect(() => {
+        if (!animating.current) {
+            setShown(text.length);
+            return;
+        }
+        if (shown >= text.length) {
+            if (!animate) animating.current = false;
+            return;
+        }
+        const remaining = text.length - shown;
+        const step = Math.max(1, Math.ceil(remaining / 12));
+        const timer = window.setTimeout(() => setShown((current) => Math.min(text.length, current + step)), 24);
+        return () => window.clearTimeout(timer);
+    }, [animate, shown, text.length]);
+    return text.slice(0, Math.min(shown, text.length));
+}
+
+function TimelineText({ item, streaming, theme, onSuggestion }: { item: TextItem; streaming: boolean; theme: Theme; onSuggestion?: (text: string) => void }) {
+    const visible = useTypewriter(item.text, streaming);
+    const typing = visible.length < item.text.length || (streaming && !item.done);
+    return (
+        <div data-agent-text={item.source} className="min-w-0 text-[14.5px] leading-6" style={{ color: theme.node.text }}>
+            <AgentMarkdown className="min-w-0 text-left">{visible || " "}</AgentMarkdown>
+            {typing ? <span className="ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 animate-pulse rounded-full" style={{ background: BRAND }} aria-hidden="true" /> : null}
+            {item.suggestions?.length && !typing ? (
+                <div className="mt-2.5 flex flex-col items-start gap-1.5" data-agent-suggestions>
+                    <div className="text-[12px]" style={{ color: theme.node.muted }}>
+                        接下来可以
+                    </div>
+                    {item.suggestions.map((suggestion) => (
+                        <button
+                            key={suggestion}
+                            type="button"
+                            data-agent-suggestion
+                            className="inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-left text-[12.5px] leading-5 transition hover:opacity-80"
+                            style={{ borderColor: theme.node.stroke, background: theme.node.panel, color: theme.node.text }}
+                            onClick={() => onSuggestion?.(suggestion)}
+                        >
+                            <MessageSquarePlus className="size-3.5 shrink-0" style={{ color: BRAND }} aria-hidden="true" />
+                            <span className="min-w-0">{suggestion}</span>
+                        </button>
+                    ))}
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+const TOOL_LABELS: Record<string, { label: string; icon: typeof Eye }> = {
+    read_canvas: { label: "读取画布", icon: ScanSearch },
+    read_nodes: { label: "读取节点", icon: FileText },
+    view_images: { label: "查看图片", icon: Eye },
+    ask_user: { label: "提问", icon: HelpCircle },
+    steer: { label: "你的补充", icon: MessageSquarePlus },
+    arrange_nodes: { label: "整理排版", icon: LayoutGrid },
+};
+
+export function canvasAgentToolLabel(name: string) {
+    return TOOL_LABELS[name]?.label || "调用工具";
+}
+
+function TimelineToolCard({ step, theme }: { step: CanvasAgentProcessStep; theme: Theme }) {
+    const meta = TOOL_LABELS[step.name] || { label: "调用工具", icon: Wrench };
+    const Icon = meta.icon;
+    const failed = step.status === "failed";
+    return (
+        <details data-agent-tool-card={step.status} className="group/tool min-w-0 rounded-xl border text-[12.5px] leading-5" style={{ borderColor: theme.node.stroke, background: theme.node.panel }}>
+            <summary className="flex cursor-pointer select-none list-none items-center gap-2 px-3 py-2" style={{ color: theme.node.text }}>
+                <span className="grid size-6 shrink-0 place-items-center rounded-md" style={{ background: theme.toolbar.activeBg, color: failed ? "#dc2626" : theme.node.muted }}>
+                    <Icon className="size-3.5" aria-hidden="true" />
+                </span>
+                <span className="shrink-0 font-medium">{meta.label}</span>
+                <span className="min-w-0 flex-1 truncate" style={{ color: theme.node.muted }}>
+                    {step.summary}
+                </span>
+                <StatusIcon status={step.status} />
+            </summary>
+            {step.result ? (
+                <div className="border-t px-3 py-2" style={{ borderColor: theme.node.stroke, color: failed ? "#dc2626" : theme.node.muted }}>
+                    {step.result}
+                </div>
+            ) : null}
+        </details>
+    );
+}
+
+function TimelinePlanCard({ process, theme }: { process: CanvasAgentProcess; theme: Theme }) {
+    const items = process.planFinal ? process.planItems.filter((item) => item.kind !== "decision") : process.planItems;
+    if (!items.length) return null;
+    return (
+        <div data-agent-plan-card={process.planFinal ? "final" : "draft"} className="min-w-0 rounded-xl border px-3 py-2.5 text-[13px] leading-5" style={{ borderColor: theme.node.stroke, background: theme.node.panel, color: theme.node.text }}>
+            <div className="mb-1.5 flex items-center gap-1.5 text-[12px] font-medium" style={{ color: theme.node.muted }}>
+                <ListChecks className="size-3.5" aria-hidden="true" />
+                {process.planFinal ? "计划" : "正在制定计划…"}
+            </div>
+            <ol className="flex flex-col gap-1">
+                {items.map((item) => {
+                    const status = process.planFinal ? canvasAgentPlanItemStatus(item, process.timeline) : undefined;
+                    return (
+                        <li key={`${item.kind}-${item.index}`} data-agent-plan-item={item.kind} data-status={status || "none"} className="flex min-w-0 items-start gap-2">
+                            <span className="mt-0.5 shrink-0">{status ? <StatusIcon status={status} /> : <Circle className="size-3.5 opacity-40" aria-hidden="true" />}</span>
+                            <span className="min-w-0 break-words" style={{ color: status === "pending" ? theme.node.muted : undefined }}>
+                                {canvasAgentPlanItemLabel(item)}
+                            </span>
+                        </li>
+                    );
+                })}
+            </ol>
+        </div>
+    );
+}
+
+const TASK_LABELS: Record<string, { label: string; icon: typeof ImageIcon }> = {
+    image: { label: "生成图片", icon: ImageIcon },
+    video: { label: "生成视频", icon: Film },
+    text: { label: "撰写文本", icon: FileText },
+    audio: { label: "生成音频", icon: Music },
+};
+
+function TimelineTaskCard({ item, theme, resolveResultCard, onLocateNode }: { item: TaskItem; theme: Theme; resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined; onLocateNode?: (nodeId: string) => void }) {
+    const meta = TASK_LABELS[item.type || ""] || { label: "执行任务", icon: Sparkles };
+    const Icon = meta.icon;
+    const cards = resolveResultCard ? item.nodeIds.flatMap((nodeId) => resolveResultCard(nodeId) || []) : [];
+    const progress = item.status === "running" && item.totalCount && item.totalCount > 1 ? ` · ${item.completedCount || 0}/${item.totalCount}` : "";
+    return (
+        <div data-agent-task-card={item.status} className="min-w-0 rounded-xl border px-3 py-2.5" style={{ borderColor: item.status === "failed" ? "rgba(220,38,38,.28)" : theme.node.stroke, background: theme.node.panel }}>
+            <div className="flex min-w-0 items-center gap-2 text-[12.5px] leading-5" style={{ color: theme.node.text }}>
+                <span className="grid size-6 shrink-0 place-items-center rounded-md" style={{ background: theme.toolbar.activeBg, color: item.status === "failed" ? "#dc2626" : BRAND }}>
+                    <Icon className="size-3.5" aria-hidden="true" />
+                </span>
+                <span className="shrink-0 font-medium">{meta.label}</span>
+                <span className="min-w-0 flex-1 truncate" style={{ color: theme.node.muted }}>
+                    {item.title}
+                    {progress}
+                </span>
+                <StatusIcon status={item.status} />
+            </div>
+            {item.status === "failed" && item.error ? <div className="mt-1.5 text-[12px] leading-5 text-red-600">{item.error}</div> : null}
+            {cards.length ? (
+                <div className="mt-2">
+                    <AgentResultCards cards={cards} theme={theme} onLocateNode={onLocateNode} header={false} />
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+function StatusIcon({ status }: { status: "running" | "done" | "failed" | "pending" }) {
+    if (status === "running") return <LoaderCircle className="size-3.5 shrink-0 animate-spin" style={{ color: BRAND }} aria-label="进行中" />;
+    if (status === "done") return <Check className="size-3.5 shrink-0 text-emerald-600" aria-label="已完成" />;
+    if (status === "failed") return <XCircle className="size-3.5 shrink-0 text-red-600" aria-label="失败" />;
+    return <Circle className="size-3.5 shrink-0 opacity-40" aria-label="等待中" />;
+}

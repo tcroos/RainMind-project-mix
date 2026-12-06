@@ -4,6 +4,9 @@
  * 由 SSE 事件纯函数归约而来：同一组事件无论一次收到、断线后按 Last-Event-ID 续收、还是刷新后从头重放，
  * 得到的状态都一样（按事件 id 去重；时间取服务端 createdAt，不取本地时钟）。面板只做整体替换，不做追加，
  * 因此重放不会出现重复的思考文本。
+ *
+ * timeline：按事件到达顺序排列的对话时间线（思考 / 对用户说的话 / 工具步骤 / 计划卡 / 任务卡 / 备注），
+ * 面板按它逐项渲染，像一段边说边做的对话；步骤与计划条目的详情仍在 steps / planItems 里，时间线只记位置与引用。
  */
 
 export type CanvasAgentProcessStep = { key: string; name: string; summary: string; status: "running" | "done" | "failed"; result?: string };
@@ -17,8 +20,18 @@ export type CanvasAgentProcessQuestion = {
     expiresAt?: number;
     answers?: Array<{ id: string; answer: string }>;
 };
+export type CanvasAgentTaskStatus = "running" | "done" | "failed";
+export type CanvasAgentTimelineItem =
+    | { kind: "thinking"; key: string; text: string; startedAt?: number; endedAt?: number }
+    | { kind: "text"; key: string; text: string; source: "model" | "reply" | "reflection" | "final"; suggestions?: string[]; done?: boolean }
+    | { kind: "step"; key: string }
+    | { kind: "plan"; key: string }
+    | { kind: "task"; key: string; taskId: string; title: string; type?: string; status: CanvasAgentTaskStatus; nodeIds: string[]; error?: string; completedCount?: number; totalCount?: number }
+    | { kind: "note"; key: string; text: string };
 export type CanvasAgentProcess = {
     thinking: string;
+    /** 按时间顺序的对话时间线；旧数据没有该字段时面板退回旧布局 */
+    timeline?: CanvasAgentTimelineItem[];
     question?: CanvasAgentProcessQuestion;
     /** 模型开始输出（model_connected）或第一段思考到达的服务端时间 */
     startedAt?: number;
@@ -36,6 +49,8 @@ export type CanvasAgentProcess = {
 export const CANVAS_AGENT_PROCESS_THINKING_LIMIT = 8000;
 const MAX_STEPS = 24;
 const MAX_PLAN_ITEMS = 30;
+export const CANVAS_AGENT_TIMELINE_LIMIT = 80;
+export const CANVAS_AGENT_TIMELINE_TEXT_LIMIT = 6000;
 
 export const CANVAS_AGENT_PROCESS_EVENT_TYPES = [
     "run.planning",
@@ -47,6 +62,18 @@ export const CANVAS_AGENT_PROCESS_EVENT_TYPES = [
     "run.planning.plan_draft_reset",
     "run.planning.steer",
     "run.planning.question",
+    "run.agent.text",
+    "task.running",
+    "task.created",
+    "task.child.completed",
+    "task.child.failed",
+    "task.completed",
+    "task.failed",
+    "run.review.correcting",
+    "run.quote.confirmed",
+    "run.reflection.started",
+    "run.reflection.completed",
+    "run.reflection.failed",
     "canvas.ops",
     "run.planned",
     "run.quote_confirmation_required",
@@ -64,12 +91,22 @@ export function emptyCanvasAgentProcess(): CanvasAgentProcess {
 }
 
 export function hasCanvasAgentProcessContent(process: CanvasAgentProcess | undefined) {
-    return Boolean(process && (process.thinking || process.steps.length || process.planItems.length));
+    return Boolean(process && (process.thinking || process.steps.length || process.planItems.length || process.timeline?.length));
 }
 
 export type CanvasAgentProcessEvent = { id?: string | number; type: string; data?: unknown; createdAt?: number };
 
 export function reduceCanvasAgentProcess(state: CanvasAgentProcess, event: CanvasAgentProcessEvent): CanvasAgentProcess {
+    const id = Number(event.id);
+    if (Number.isFinite(id) && id > 0 && state.lastEventId !== undefined && id <= state.lastEventId) return state;
+    const core = reduceProcessCore(state, event);
+    if (event.type === "run.planning") return { ...core, timeline: [] };
+    const timeline = reduceTimeline(state.timeline || [], core, event);
+    if (core === state && timeline === (state.timeline || [])) return state;
+    return { ...core, timeline, ...(Number.isFinite(id) && id > 0 ? { lastEventId: id } : {}) };
+}
+
+function reduceProcessCore(state: CanvasAgentProcess, event: CanvasAgentProcessEvent): CanvasAgentProcess {
     const id = Number(event.id);
     if (Number.isFinite(id) && id > 0) {
         if (state.lastEventId !== undefined && id <= state.lastEventId) return state;
@@ -188,7 +225,143 @@ export function compactCanvasAgentProcess(process: CanvasAgentProcess): CanvasAg
         thinking: process.thinking.length > CANVAS_AGENT_PROCESS_THINKING_LIMIT ? `…${process.thinking.slice(process.thinking.length - CANVAS_AGENT_PROCESS_THINKING_LIMIT)}` : process.thinking,
         steps: process.steps.slice(-MAX_STEPS),
         planItems: process.planItems.slice(0, MAX_PLAN_ITEMS),
+        ...(process.timeline ? { timeline: compactTimeline(process.timeline) } : {}),
     };
+}
+
+function compactTimeline(timeline: CanvasAgentTimelineItem[]) {
+    return timeline.slice(-CANVAS_AGENT_TIMELINE_LIMIT).map((item) => ((item.kind === "text" || item.kind === "thinking") && item.text.length > CANVAS_AGENT_TIMELINE_TEXT_LIMIT ? { ...item, text: `…${item.text.slice(item.text.length - CANVAS_AGENT_TIMELINE_TEXT_LIMIT)}` } : item));
+}
+
+/** 已完成的完成模板（「已完成 N 个创作任务。」）：时间线里有任务卡时不再重复展示。 */
+const COMPLETION_TEMPLATE = /^已完成 \d+ 个创作任务。/u;
+
+/**
+ * 时间线归约：在核心状态（思考 / 步骤 / 计划）更新之后，按事件类型把新内容追加到时间线末尾，或原地更新已有条目
+ * （任务卡状态、计划卡内容、正文增量）。只追加、不重排：同一组事件重放得到同一条时间线。
+ */
+function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentProcess, event: CanvasAgentProcessEvent): CanvasAgentTimelineItem[] {
+    const data = record(event.data);
+    const at = typeof event.createdAt === "number" && Number.isFinite(event.createdAt) ? event.createdAt : undefined;
+    const last = previous[previous.length - 1];
+    const push = (item: CanvasAgentTimelineItem) => [...closeThinking(previous, at), item].slice(-CANVAS_AGENT_TIMELINE_LIMIT);
+    const has = (key: string) => previous.some((item) => item.key === key);
+    const ensurePlan = (items: CanvasAgentTimelineItem[]) => (state.planItems.length && !items.some((item) => item.kind === "plan") ? [...closeThinking(items, at), { kind: "plan" as const, key: "plan" }] : items);
+    const addText = (key: string, text: string, source: Extract<CanvasAgentTimelineItem, { kind: "text" }>["source"], extra: Partial<Extract<CanvasAgentTimelineItem, { kind: "text" }>> = {}) => (text && !has(key) ? push({ kind: "text", key, text, source, done: true, ...extra }) : previous);
+    switch (event.type) {
+        case "run.planning.thinking": {
+            const delta = typeof data.text === "string" ? data.text : "";
+            if (!delta) return previous;
+            if (last?.kind === "thinking" && last.endedAt === undefined) return [...previous.slice(0, -1), { ...last, text: clipTail(last.text + delta) }];
+            return [...closeThinking(previous, at), { kind: "thinking" as const, key: `thinking:${previous.length}`, text: delta, ...(at !== undefined ? { startedAt: at } : {}) }].slice(-CANVAS_AGENT_TIMELINE_LIMIT);
+        }
+        case "run.agent.text": {
+            const delta = typeof data.text === "string" ? data.text : "";
+            const messageId = text(data.id) || "message";
+            if (!delta) return previous;
+            const source = messageId === "reflection" ? "reflection" : "model";
+            const base = `text:${messageId}`;
+            if (last?.kind === "text" && (last.key === base || last.key.startsWith(`${base}#`)) && !last.done) return [...previous.slice(0, -1), { ...last, text: clipTail(last.text + delta) }];
+            const key = has(base) ? `${base}#${previous.length}` : base;
+            return push({ kind: "text", key, text: delta, source });
+        }
+        case "run.planning.tool_call":
+        case "run.planning.tool_result":
+        case "run.planning.steer":
+        case "run.planning.question": {
+            const added = state.steps.filter((step) => !has(step.key)).map((step) => ({ kind: "step" as const, key: step.key }));
+            return added.length ? [...closeThinking(previous, at), ...added].slice(-CANVAS_AGENT_TIMELINE_LIMIT) : previous;
+        }
+        case "run.planning.plan_item":
+            return ensurePlan(previous);
+        case "run.planning.plan_draft_reset":
+            // 草稿被作废（观察后重规划 / 换渠道）：撤掉计划卡，等新草稿出现时再追加到当时的位置。
+            if (!state.planItems.length) return previous.filter((item) => item.kind !== "plan");
+            return ensurePlan(previous);
+        case "canvas.ops":
+        case "run.quote_confirmation_required":
+        case "run.delete_confirmation_required": {
+            let next = ensurePlan(previous);
+            const reply = text(data.reply);
+            if (reply && !next.some((item) => item.key === "text:reply")) next = [...closeThinking(next, at), { kind: "text" as const, key: "text:reply", text: reply, source: "reply" as const, done: true }];
+            if (event.type === "canvas.ops" && data.quoteConfirmed === true && !next.some((item) => item.key === "note:quote-confirmed")) next = [...next, { kind: "note" as const, key: "note:quote-confirmed", text: "已确认视频参数与报价，开始生成" }];
+            return closeThinking(next, at).slice(-CANVAS_AGENT_TIMELINE_LIMIT);
+        }
+        case "run.quote.confirmed":
+            return has("note:quote-confirmed") ? previous : push({ kind: "note", key: "note:quote-confirmed", text: "已确认视频参数与报价，开始生成" });
+        case "task.running":
+        case "task.created":
+        case "task.child.completed":
+        case "task.child.failed":
+        case "task.completed":
+        case "task.failed": {
+            const taskId = text(data.taskId);
+            if (!taskId) return previous;
+            const key = `task:${taskId}`;
+            const nodeIds = Array.isArray(data.outputNodeIds) ? data.outputNodeIds.map(text).filter(Boolean) : [];
+            const status: CanvasAgentTaskStatus = event.type === "task.completed" ? "done" : event.type === "task.failed" ? "failed" : "running";
+            const counts = { ...(Number.isFinite(Number(data.completedCount)) ? { completedCount: Number(data.completedCount) } : {}), ...(Number.isFinite(Number(data.totalCount)) ? { totalCount: Number(data.totalCount) } : {}) };
+            const existing = previous.find((item): item is Extract<CanvasAgentTimelineItem, { kind: "task" }> => item.kind === "task" && item.key === key);
+            if (existing) {
+                const updated = {
+                    ...existing,
+                    status: event.type === "task.child.completed" || event.type === "task.child.failed" || event.type === "task.created" ? existing.status : status,
+                    nodeIds: nodeIds.length ? Array.from(new Set([...existing.nodeIds, ...nodeIds])) : existing.nodeIds,
+                    ...counts,
+                    ...(status === "failed" && text(data.error) ? { error: clip(text(data.error), 160) } : status === "running" && event.type === "task.running" ? { error: undefined } : {}),
+                };
+                return previous.map((item) => (item.key === key ? updated : item));
+            }
+            return push({ kind: "task", key, taskId, title: text(data.title) || "创作任务", ...(text(data.type) ? { type: text(data.type) } : {}), status, nodeIds, ...counts, ...(status === "failed" && text(data.error) ? { error: clip(text(data.error), 160) } : {}) });
+        }
+        case "run.review.correcting": {
+            const count = Number(data.taskCount);
+            return push({ kind: "note", key: `note:correcting:${previous.length}`, text: Number.isFinite(count) && count > 0 ? `检查发现 ${count} 项可以更好，正在按建议重做` : "检查发现可以更好的地方，正在按建议重做" });
+        }
+        case "run.reflection.completed": {
+            const suggestions = Array.isArray(data.suggestions) ? data.suggestions.map(text).filter(Boolean).slice(0, 3) : [];
+            return previous.map((item) => (item.kind === "text" && item.source === "reflection" ? { ...item, done: true, ...(suggestions.length ? { suggestions } : {}) } : item));
+        }
+        case "run.reflection.failed":
+            return previous.filter((item) => !(item.kind === "text" && item.source === "reflection"));
+        case "run.completed": {
+            const done = closeTexts(closeThinking(previous, at));
+            if (done.some((item) => item.kind === "text" && item.source === "reflection")) return done;
+            const reply = text(data.reply);
+            const hasTasks = done.some((item) => item.kind === "task");
+            if (!reply || (hasTasks && COMPLETION_TEMPLATE.test(reply)) || done.some((item) => item.kind === "text" && item.text.trim() === reply)) return done;
+            return [...done, { kind: "text" as const, key: "text:final", text: reply, source: "final" as const, done: true }];
+        }
+        case "run.failed":
+        case "run.cancelled":
+            return closeTexts(closeThinking(previous, at));
+        default:
+            return previous;
+    }
+}
+
+/** 新条目追加前：还在进行的思考段落标记结束（用于「已思考 N 秒」与自动折叠）。 */
+function closeThinking(items: CanvasAgentTimelineItem[], at?: number) {
+    const last = items[items.length - 1];
+    if (last?.kind === "thinking" && last.endedAt === undefined) return [...items.slice(0, -1), { ...last, endedAt: at ?? last.startedAt ?? 0 }];
+    if (last?.kind === "text" && !last.done && last.source !== "reflection") return [...items.slice(0, -1), { ...last, done: true }];
+    return items;
+}
+
+function closeTexts(items: CanvasAgentTimelineItem[]) {
+    return items.map((item) => (item.kind === "text" && !item.done ? { ...item, done: true } : item));
+}
+
+function clipTail(value: string) {
+    return value.length > CANVAS_AGENT_TIMELINE_TEXT_LIMIT ? `…${value.slice(value.length - CANVAS_AGENT_TIMELINE_TEXT_LIMIT)}` : value;
+}
+
+/** 计划卡条目的执行状态：产物按标题对上任务卡，对不上时按产物顺序对应第 N 张任务卡。 */
+export function canvasAgentPlanItemStatus(item: CanvasAgentPlanDraftItem, timeline: CanvasAgentTimelineItem[] | undefined): CanvasAgentTaskStatus | "pending" | undefined {
+    if (item.kind !== "deliverable") return undefined;
+    const tasks = (timeline || []).filter((entry): entry is Extract<CanvasAgentTimelineItem, { kind: "task" }> => entry.kind === "task");
+    const matched = tasks.find((task) => task.title === item.title) || tasks[item.index];
+    return matched ? matched.status : "pending";
 }
 
 /** 思考用时（秒）：从模型开始输出到最后一段思考；还在思考时用传入的当前时间。 */
@@ -235,6 +408,20 @@ function markSteers(steps: CanvasAgentProcessStep[], ids: Set<string>, result: s
 
 function clip(value: string, max: number) {
     return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+/** 时间线的滚动签名：条目数 + 正文总长 + 任务状态 + 建议数，任何一项变化都让面板跟随到最新。 */
+export function canvasAgentTimelineScrollSignature(process: CanvasAgentProcess | undefined) {
+    const timeline = process?.timeline;
+    if (!timeline?.length) return "";
+    let chars = 0;
+    let states = "";
+    for (const item of timeline) {
+        if (item.kind === "text" || item.kind === "thinking") chars += item.text.length;
+        if (item.kind === "task") states += item.status[0] + item.nodeIds.length;
+        if (item.kind === "text" && item.suggestions) states += `s${item.suggestions.length}`;
+    }
+    return `${timeline.length}.${chars}.${states}.${process?.planItems.length || 0}`;
 }
 
 /** 正在等用户回答的反问（面板据此显示问答卡片）。 */

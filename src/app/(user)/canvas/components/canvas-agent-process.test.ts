@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canvasAgentPlanItemLabel, canvasAgentThinkingSeconds, compactCanvasAgentProcess, emptyCanvasAgentProcess, hasCanvasAgentProcessContent, reduceCanvasAgentProcess, type CanvasAgentProcessEvent } from "./canvas-agent-process";
+import { canvasAgentPlanItemLabel, canvasAgentPlanItemStatus, canvasAgentThinkingSeconds, compactCanvasAgentProcess, emptyCanvasAgentProcess, hasCanvasAgentProcessContent, reduceCanvasAgentProcess, type CanvasAgentProcessEvent } from "./canvas-agent-process";
 
 const events: CanvasAgentProcessEvent[] = [
     { id: "1", type: "run.planning", createdAt: 1_000 },
@@ -105,5 +105,88 @@ describe("过程区：插话与反问", async () => {
         let other = reduce(empty(), { id: 1, type: "run.planning.question", data: { id: "ask-2", status: "pending", questions: [{ id: "q1", question: "?" }] } });
         other = reduce(other, { id: 2, type: "run.failed", data: {} });
         expect(other.question?.status).toBe("expired");
+    });
+});
+
+describe("Agent 对话时间线", () => {
+    const run = (events: CanvasAgentProcessEvent[]) => events.reduce(reduceCanvasAgentProcess, emptyCanvasAgentProcess());
+    const flow: CanvasAgentProcessEvent[] = [
+        { id: 1, type: "run.planning" },
+        { id: 2, type: "run.planning.thinking", data: { text: "想一下" }, createdAt: 1_000 },
+        { id: 3, type: "run.agent.text", data: { id: "t0", text: "我先看看" }, createdAt: 2_000 },
+        { id: 4, type: "run.agent.text", data: { id: "t0", text: "画布。" } },
+        { id: 5, type: "run.planning.tool_call", data: { id: "c1", name: "read_canvas", summary: "读取画布概览" } },
+        { id: 6, type: "run.planning.tool_result", data: { id: "c1", name: "read_canvas", summary: "共 2 个节点", ok: true } },
+        { id: 7, type: "run.planning.thinking", data: { text: "可以了" }, createdAt: 3_000 },
+        { id: 8, type: "run.agent.text", data: { id: "t1", text: "安排两项。" }, createdAt: 4_000 },
+        { id: 9, type: "run.planning.plan_item", data: { kind: "deliverable", index: 0, type: "image", title: "赛博朋克猫" } },
+        { id: 10, type: "run.planning.plan_draft_reset", data: { reason: "final", items: [{ kind: "deliverable", index: 0, type: "image", title: "赛博朋克猫" }, { kind: "deliverable", index: 1, type: "text", title: "配文" }] } },
+        { id: 11, type: "canvas.ops", data: { ops: [], reply: "我会画一只猫并配一段文字。" } },
+        { id: 12, type: "task.running", data: { taskId: "a", title: "赛博朋克猫", type: "image", outputNodeIds: ["n-a"] } },
+        { id: 13, type: "task.running", data: { taskId: "b", title: "配文", type: "text", outputNodeIds: ["n-b"] } },
+        { id: 14, type: "task.completed", data: { taskId: "a", title: "赛博朋克猫", type: "image", outputNodeIds: ["n-a"] } },
+        { id: 15, type: "task.failed", data: { taskId: "b", title: "配文", type: "text", error: "上游超时" } },
+    ];
+
+    it("按事件顺序排出 思考 → 正文 → 工具卡 → 思考 → 正文 → 计划卡 → 回复 → 任务卡，任务状态原地更新", () => {
+        const state = run(flow);
+        expect(state.timeline?.map((item) => item.kind)).toEqual(["thinking", "text", "step", "thinking", "text", "plan", "text", "task", "task"]);
+        const [thinking, text, , , , , reply, taskA, taskB] = state.timeline!;
+        expect(thinking).toMatchObject({ text: "想一下", startedAt: 1_000, endedAt: 2_000 });
+        expect(text).toMatchObject({ key: "text:t0", text: "我先看看画布。", source: "model", done: true });
+        expect(reply).toMatchObject({ key: "text:reply", source: "reply" });
+        expect(taskA).toMatchObject({ kind: "task", status: "done", nodeIds: ["n-a"] });
+        expect(taskB).toMatchObject({ kind: "task", status: "failed", error: "上游超时", nodeIds: ["n-b"] });
+        expect(state.planItems.map((item) => canvasAgentPlanItemStatus(item, state.timeline))).toEqual(["done", "failed"]);
+    });
+
+    it("重放与逐条去重得到同一条时间线；run.planning 重新开始时清空", () => {
+        const once = run(flow);
+        const duplicated = run([...flow.slice(0, 8), ...flow.slice(2, 8), ...flow.slice(8)]);
+        expect(duplicated.timeline).toEqual(once.timeline);
+        expect(reduceCanvasAgentProcess(once, { id: 99, type: "run.planning" }).timeline).toEqual([]);
+    });
+
+    it("观察后作废草稿：计划卡撤下，新草稿出现时追加到当时的位置", () => {
+        const state = run([
+            { id: 1, type: "run.planning.plan_item", data: { kind: "deliverable", index: 0, title: "草稿" } },
+            { id: 2, type: "run.planning.plan_draft_reset", data: { reason: "observation" } },
+            { id: 3, type: "run.planning.tool_call", data: { id: "c", name: "read_nodes", summary: "读取" } },
+            { id: 4, type: "run.planning.plan_item", data: { kind: "deliverable", index: 0, title: "正式" } },
+        ]);
+        expect(state.timeline?.map((item) => item.kind)).toEqual(["step", "plan"]);
+    });
+
+    it("收尾发言：流式正文 + 建议；失败时撤掉半截发言并显示完成回复；有发言时不重复完成文案", () => {
+        const base = run(flow.slice(0, 14));
+        const reflected = run([
+            ...flow.slice(0, 14),
+            { id: 20, type: "run.reflection.started" },
+            { id: 21, type: "run.agent.text", data: { id: "reflection", text: "猫画好了，" } },
+            { id: 22, type: "run.agent.text", data: { id: "reflection", text: "构图偏满。" } },
+            { id: 23, type: "run.reflection.completed", data: { suggestions: ["改成侧脸", "加一行英文"] } },
+            { id: 24, type: "run.completed", data: { reply: "猫画好了，构图偏满。", reflection: { suggestions: ["改成侧脸"] } } },
+        ]);
+        expect(reflected.timeline?.at(-1)).toMatchObject({ kind: "text", source: "reflection", text: "猫画好了，构图偏满。", suggestions: ["改成侧脸", "加一行英文"], done: true });
+        expect(reflected.timeline?.filter((item) => item.kind === "text" && item.source === "final")).toHaveLength(0);
+
+        const failed = [
+            { id: 20, type: "run.agent.text", data: { id: "reflection", text: "半截" } },
+            { id: 21, type: "run.reflection.failed" },
+            { id: 22, type: "run.completed", data: { reply: "已完成 1 个创作任务。" } },
+        ].reduce(reduceCanvasAgentProcess, base);
+        expect(failed.timeline?.some((item) => item.kind === "text" && item.source === "reflection")).toBe(false);
+        // 完成模板由任务卡表达，不再追加
+        expect(failed.timeline?.at(-1)?.kind).toBe("task");
+    });
+
+    it("视频报价确认：计划回复先出现，确认后记一条备注；压缩只保留尾部", () => {
+        const state = run([
+            { id: 1, type: "run.quote_confirmation_required", data: { quoteDigest: "d", reply: "我会生成一段 5 秒视频。" } },
+            { id: 2, type: "canvas.ops", data: { ops: [], reply: "我会生成一段 5 秒视频。", quoteConfirmed: true } },
+        ]);
+        expect(state.timeline?.map((item) => item.key)).toEqual(["text:reply", "note:quote-confirmed"]);
+        const long = { ...state, timeline: [{ kind: "text" as const, key: "x", text: "字".repeat(9000), source: "model" as const }] };
+        expect((compactCanvasAgentProcess(long).timeline![0] as { text: string }).text.length).toBeLessThan(6100);
     });
 });

@@ -538,8 +538,9 @@ describe("Canvas Agent 事件流", () => {
         expect(last.steps).toHaveLength(1);
         expect(last.planItems).toHaveLength(1);
         expect(replay.at(-1)).toEqual(live.at(-1));
-        // run.planning / model_connected 还没有内容时不推送
-        expect(live).toHaveLength(6);
+        // run.planning / model_connected 还没有内容时不推送；run.completed 的回复进时间线（多一次推送）
+        expect(live).toHaveLength(7);
+        expect((live.at(-1) as { timeline: Array<{ kind: string; key: string }> }).timeline.map((item) => item.key)).toEqual(["thinking:0", "0:c1", "plan", "text:final"]);
     });
 
     it("does not render planning process when replaying a finished run's results (B1)", async () => {
