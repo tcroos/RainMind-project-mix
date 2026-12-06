@@ -570,7 +570,7 @@ function ReadyImage({ slot, width, alt }: { slot: Extract<CreativeStackSlot, { k
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在挂载时检查一次缓存
     }, []);
     // eslint-disable-next-line @next/next/no-img-element -- 生成结果来自用户媒体与模型产物，走自家预览接口，不走 next/image 白名单
-    return <img ref={ref} src={src} alt={alt} loading={loaded ? "eager" : "lazy"} decoding="async" draggable={false} className={styles.media} data-loaded={loaded} onLoad={markLoaded} onError={() => setLoaded(true)} />;
+    return <img ref={ref} src={src} alt={alt} loading={loaded ? "eager" : "lazy"} decoding="async" className={styles.media} data-loaded={loaded} onLoad={markLoaded} onError={() => setLoaded(true)} />;
 }
 
 const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;

@@ -178,7 +178,13 @@ export function CreativeComposer({
         },
         [inputRef],
     );
-    const referenceAliasAssets = useMemo(() => Array.from(new Map([...referenceAssets, ...attachments].map((asset) => [asset.id, asset])).values()), [attachments, referenceAssets]);
+    /* @ 候选只列用户主动添加到对话框的素材（拖拽/粘贴上传），不列历史生成结果。
+     * 历史生成的素材带 sourceRunId/messageId，用户上传的不带。
+     * referenceAssets 是会话全部素材（含历史生成），必须过滤掉生成产物。 */
+    const referenceAliasAssets = useMemo(
+        () => Array.from(new Map([...attachments, ...referenceAssets.filter((asset) => !asset.sourceRunId && !asset.messageId)].map((asset) => [asset.id, asset])).values()),
+        [attachments, referenceAssets],
+    );
     const mentionCandidates = useMemo(() => creativeAssetMentionCandidates(referenceAliasAssets, mentionQuery || "").filter((asset) => asset.type === "image" || asset.type === "video"), [mentionQuery, referenceAliasAssets]);
     const referenceAssetsById = useMemo(() => new Map(referenceAliasAssets.map((asset) => [asset.id, asset])), [referenceAliasAssets]);
     const referenceAliases = useMemo(() => creativeAssetReferenceAliases(referenceAliasAssets, selectedAssetIds), [referenceAliasAssets, selectedAssetIds]);
@@ -500,10 +506,11 @@ export function CreativeComposer({
     };
     const handleDrop = (event: DragEvent<HTMLDivElement>) => {
         setDragOver(false);
-        const files = Array.from(event.dataTransfer.files).filter((file) => file.type.startsWith("image/"));
+        const files = Array.from(event.dataTransfer.files);
         if (!files.length) return;
         event.preventDefault();
         event.stopPropagation();
+        if (compact) onExpand?.();
         onPasteImages(files);
     };
 
@@ -643,8 +650,8 @@ export function CreativeComposer({
                             open={modePickerOpen}
                             onOpenChange={setModePickerOpen}
                             content={
-                                <div className="hide-scrollbar max-h-[calc(100vh-160px)] w-[calc(100vw-56px)] max-w-[300px] overflow-y-auto py-1 sm:w-72 sm:max-w-none">
-                                    <p className="px-2 pb-2 text-sm font-semibold text-[#20242a] dark:text-[#f3f5f7]">创作类型</p>
+                                <div className="hide-scrollbar max-h-[calc(100vh-160px)] w-[240px] overflow-y-auto p-1.5">
+                                    <p className="px-2.5 pb-2 pt-1.5 text-xs font-medium text-[#8b949f] dark:text-[#7f8996]">创作类型</p>
                                     <div className="space-y-1">
                                         {visibleModeOptions.map((option) => {
                                             const selected = option.value === creationMode;
@@ -653,27 +660,19 @@ export function CreativeComposer({
                                                     key={option.value}
                                                     type="button"
                                                     className={cn(
-                                                        "flex min-h-12 w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-[#eef3f6] dark:hover:bg-[#29323a]",
-                                                        selected ? "text-[#20242a] dark:text-white" : "text-[#4f5a67] dark:text-[#bec6cf]",
+                                                        "flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left text-sm font-medium transition",
+                                                        selected ? "bg-[#eef1f4] text-[#20242a] dark:bg-[#343b44] dark:text-white" : "text-[#4f5a67] hover:bg-[#f4f6f8] dark:text-[#bec6cf] dark:hover:bg-[#242930]",
                                                     )}
                                                     onClick={() => {
                                                         onChangeCreationMode(option.value);
                                                         setModePickerOpen(false);
                                                     }}
                                                 >
-                                                    <span
-                                                        className={cn(
-                                                            "grid size-8 shrink-0 place-items-center rounded-lg",
-                                                            selected ? "bg-white text-[#28738e] shadow-sm dark:bg-[#394550] dark:text-[#8ec7da]" : "bg-[#f2f4f6] text-[#7b8692] dark:bg-[#30363e] dark:text-[#a0aab5]",
-                                                        )}
-                                                    >
+                                                    <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg", selected ? "bg-white text-[#28738e] shadow-sm dark:bg-[#3d4752] dark:text-[#8ec7da]" : "bg-[#f0f3f6] text-[#7b8692] dark:bg-[#2e353d] dark:text-[#a0aab5]")}>
                                                         <CreativeModeIcon mode={option.value} />
                                                     </span>
-                                                    <span className="min-w-0 flex-1">
-                                                        <span className="block text-xs font-medium">{option.label}</span>
-                                                        <span className="mt-0.5 block truncate text-[11px] text-[#8b949f] dark:text-[#7f8996]">{option.description}</span>
-                                                    </span>
-                                                    {selected ? <Check className="size-4 shrink-0" /> : null}
+                                                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                                                    {selected ? <Check className="size-[18px] shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
                                                 </button>
                                             );
                                         })}

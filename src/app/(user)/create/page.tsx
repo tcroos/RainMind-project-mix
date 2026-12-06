@@ -835,32 +835,6 @@ export default function CreatePage() {
         return () => window.removeEventListener("keydown", onKey);
     }, []);
 
-    /* 拖拽上传：把图片 / 视频 / 音频拖到页面任意位置就加为参考素材 */
-    const [dragActive, setDragActive] = useState(false);
-    const dragDepthRef = useRef(0);
-    const dragHandlers = {
-        onDragEnter: (event: React.DragEvent) => {
-            if (!Array.from(event.dataTransfer.types).includes("Files")) return;
-            event.preventDefault();
-            dragDepthRef.current += 1;
-            setDragActive(true);
-        },
-        onDragOver: (event: React.DragEvent) => {
-            if (Array.from(event.dataTransfer.types).includes("Files")) event.preventDefault();
-        },
-        onDragLeave: () => {
-            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-            if (!dragDepthRef.current) setDragActive(false);
-        },
-        onDrop: (event: React.DragEvent) => {
-            if (!event.dataTransfer.files.length) return;
-            event.preventDefault();
-            dragDepthRef.current = 0;
-            setDragActive(false);
-            void uploadAttachments(Array.from(event.dataTransfer.files));
-        },
-    };
-
     const composer = (
         <CreativeComposer
             inputRef={inputRef}
@@ -971,15 +945,7 @@ export default function CreatePage() {
     );
 
     return (
-        <main className="relative flex h-full min-h-0 flex-col overflow-hidden text-[var(--ink-1)]" {...dragHandlers}>
-            {dragActive ? (
-                <div data-testid="create-drop-overlay" className="pointer-events-none absolute inset-3 z-[60] grid place-items-center rounded-3xl border-2 border-dashed border-[var(--brand-500)] bg-[var(--surface-canvas)]/80 backdrop-blur-sm">
-                    <div className="text-center">
-                        <p className="text-[18px] font-semibold text-[var(--ink-1)]">松开即可添加为参考素材</p>
-                        <p className="mt-1 text-[13px] text-[var(--ink-3)]">支持图片、视频和音频</p>
-                    </div>
-                </div>
-            ) : null}
+        <main className="relative flex h-full min-h-0 flex-col overflow-hidden text-[var(--ink-1)]">
             <CreateDotField />
             <div className="relative flex min-h-0 flex-1">
                 {/* 右侧浮层是覆盖层，不挤压对话区宽度 */}
