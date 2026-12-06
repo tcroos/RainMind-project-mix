@@ -34,10 +34,24 @@ function fallbackGroup(model: string) {
     if (/^wan(?:3\.0|3)(?:-|$)/i.test(model)) return { key: "wan3.0", label: "Wan 3.0" };
     return { key: OTHER_MODEL_KEY, label: "其他模型" };
 }
+function friendlyGroupName(group: string): string {
+    // 已是友好名（含中文/空格/大写）则原样返回
+    if (/[\u4e00-\u9fa5\s]/.test(group) || /[A-Z]/.test(group)) return group;
+    // id 样式：用 videoModelFamily 映射到友好名
+    const family = videoModelFamily(group);
+    if (family) return family.name;
+    // seedance-2-0 这类转换：seedance-2-0 -> Seedance 2.0
+    const spaced = group.replace(/-/g, " ").replace(/\b0\b/g, "0");
+    return spaced.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 function modelGroup(config: AiConfig, model: string) {
     const logical = config.logicalModels.find((item) => item.id.toLowerCase() === model.toLowerCase());
     if (logical?.group?.trim()) {
-        return { key: `group:${logical.group.trim().toLowerCase()}`, label: logical.group.trim(), order: logical.groupOrder, explicit: true };
+        const rawGroup = logical.group.trim();
+        // 兜底：后台若把 group 填成 id 样式（如 seedance-2-0），转成友好名显示
+        const friendly = friendlyGroupName(rawGroup);
+        return { key: `group:${rawGroup.toLowerCase()}`, label: friendly, order: logical.groupOrder, explicit: true };
     }
     const base = model.toLowerCase().replace(RESOLUTION_OR_VARIANT_SUFFIX, "");
     const baseFamily = /^minimax-h3-max$/i.test(model) ? undefined : videoModelFamily(base);
