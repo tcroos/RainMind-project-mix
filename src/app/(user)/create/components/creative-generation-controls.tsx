@@ -184,14 +184,14 @@ export function CreativeGenerationControls({
                 styles={{ container: { padding: 12, borderRadius: 16 } }}
                 content={
                     <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[380px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
-                        <div className="mb-2.5 flex flex-wrap gap-1.5">
+                        <div className="mb-2.5 flex flex-wrap gap-2">
                             {modelCapabilities.length > 1
                                 ? modelCapabilities.map((capability) => (
                                       <button
                                           key={capability}
                                           type="button"
                                           className={cn(
-                                              "h-7 rounded-lg px-2.5 text-[11px] font-medium transition",
+                                              "h-8 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition",
                                               activeCapability === capability ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                           )}
                                           onClick={() => setPreferredCapability(capability)}
@@ -208,7 +208,7 @@ export function CreativeGenerationControls({
                                           type="button"
                                           aria-pressed={tier.id === activeImageTierId}
                                           className={cn(
-                                              "h-7 rounded-lg px-2.5 text-[11px] font-medium transition",
+                                              "h-8 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition",
                                               tier.id === activeImageTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                           )}
                                           onClick={() => {
@@ -231,7 +231,7 @@ export function CreativeGenerationControls({
                                           type="button"
                                           aria-pressed={tier.id === activeVideoTierId}
                                           className={cn(
-                                              "h-7 rounded-lg px-2.5 text-[11px] font-medium transition",
+                                              "h-8 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition",
                                               tier.id === activeVideoTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                           )}
                                           onClick={() => {
