@@ -88,7 +88,7 @@ export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
     if (event.type === "canvas.ops") {
         const data = recordValue(event.data);
         const decisions = publicAgentRunDecisions(arrayValue(data.decisions));
-        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
+        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(data.quoteConfirmed === true ? { quoteConfirmed: true } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
     }
     if (event.type === "run.delete_confirmation_required") {
         const data = recordValue(event.data);

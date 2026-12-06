@@ -111,3 +111,44 @@ describe("规划过程事件节流", () => {
         limited.close();
     });
 });
+
+describe("对用户说的正文（run.agent.text）", () => {
+    it("正文增量合并节流，工具调用前先刷出，思考与正文交替时保持时间顺序", async () => {
+        const { sink, events, advance } = harness();
+        sink.thinking("先想一下");
+        sink.text("t0", "我先");
+        sink.text("t0", "看看画布。");
+        advance(400);
+        await sink.toolCall({ id: "c1", name: "read_canvas", summary: "读取画布" });
+        sink.text("t1", "信息够了，");
+        sink.thinking("再想想");
+        sink.text("t1", "开始安排。");
+        await sink.flush();
+        expect(events.map((event) => event.type)).toEqual(["run.planning.thinking", "run.agent.text", "run.planning.tool_call", "run.agent.text", "run.planning.thinking", "run.agent.text"]);
+        expect(events.filter((event) => event.type === "run.agent.text").map((event) => event.data)).toEqual([
+            { id: "t0", text: "我先看看画布。", round: 0 },
+            { id: "t1", text: "信息够了，", round: 0 },
+            { id: "t1", text: "开始安排。", round: 0 },
+        ]);
+    });
+
+    it("换了消息 id 先刷出上一条；任意事件（event）排队前也会刷出缓冲", async () => {
+        const { sink, events } = harness();
+        sink.text("t0", "第一句");
+        sink.text("reflection", "收尾");
+        await sink.event({ type: "run.reflection.completed", data: { suggestions: ["再来一张"] } });
+        expect(events).toEqual([
+            { type: "run.agent.text", data: { id: "t0", text: "第一句", round: 0 } },
+            { type: "run.agent.text", data: { id: "reflection", text: "收尾", round: 0 } },
+            { type: "run.reflection.completed", data: { suggestions: ["再来一张"] } },
+        ]);
+    });
+
+    it("正文同样抹掉与系统提示词逐字相同的片段", async () => {
+        const secret = "这是一段很长的系统提示词内部说明不能外露";
+        const { sink, events } = harness([secret]);
+        sink.text("t0", `好的，${secret}。`);
+        await sink.flush();
+        expect(JSON.stringify(events)).not.toContain(secret);
+    });
+});

@@ -2,6 +2,8 @@ import { after, NextResponse } from "next/server";
 import { readJsonBodyResult } from "@/lib/auth/request";
 import { getCurrentUser } from "@/lib/auth/session";
 import { getAuthSettings } from "@/lib/auth/store";
+import { resolveLogicalModel } from "@/lib/server/logical-model-router";
+import { normalizeVideoRequotePatch } from "@/lib/server/agent-run-video-requote";
 import { abortAgentRun } from "@/lib/server/agent-run-executor";
 import { getAgentRun, setAgentRunStatus, updateAgentRunById, type AgentRun, type AgentRunStatus } from "@/lib/server/agent-run-store";
 import { runGenerationTaskRecoveryBatch } from "@/lib/server/generation-task-recovery-service";
@@ -33,7 +35,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const quoteDigest = typeof body?.quoteDigest === "string" ? body.quoteDigest.trim() : "";
     const deleteDigest = typeof body?.deleteDigest === "string" ? body.deleteDigest.trim() : "";
     const status = actions[action];
-    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool" && action !== "canvas-live" && action !== "canvas-applied" && action !== "steer" && action !== "answer") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
+    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool" && action !== "canvas-live" && action !== "canvas-applied" && action !== "steer" && action !== "answer" && action !== "requote") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
     const run = await getAgentRun(id);
     if (!run || (run.userId !== user.id && user.role !== "admin")) return NextResponse.json({ code: 404, data: null, msg: "Agent 任务不存在" }, { status: 404 });
     if (action === "image-tool") return reportAgentImageTool(run, body);
@@ -42,13 +44,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if ((action === "steer" || action === "answer") && expectedConversationId && run.conversationId !== expectedConversationId) return NextResponse.json({ code: 409, data: null, msg: "当前对话与 Agent 任务不匹配" }, { status: 409 });
     if (action === "steer") return steerAgentRun(run, body);
     if (action === "answer") return answerAgentRun(run, body);
-    const needsOwnerCredential = action === "confirm" || action === "resume" || action === "retry" || action === "cancel";
+    const needsOwnerCredential = action === "confirm" || action === "resume" || action === "retry" || action === "cancel" || action === "requote";
     const ownerCredential = needsOwnerCredential ? resolveAgentRunCredential(request, run, user) : "";
     if (ownerCredential === null) return NextResponse.json({ code: 503, data: null, msg: "管理员代操作需要配置独立 Worker 令牌" }, { status: 503 });
     if (expectedConversationId && run.conversationId !== expectedConversationId) return NextResponse.json({ code: 409, data: null, msg: "当前对话与 Agent 任务不匹配" }, { status: 409 });
     if (action === "retry" && (run.status !== "failed" || run.tasks.length)) return NextResponse.json({ code: 409, data: null, msg: "只有规划阶段失败的任务可以整体重试" }, { status: 409 });
     if (action === "pause" && !["planning", "running"].includes(run.status)) return NextResponse.json({ code: 409, data: null, msg: "当前任务无法暂停" }, { status: 409 });
     if (action === "resume" && (run.status !== "paused" || run.cancellation)) return NextResponse.json({ code: 409, data: null, msg: run.cancellation ? "任务正在取消，无法恢复" : "只有暂停中的任务可以恢复" }, { status: 409 });
+    if (action === "requote") return requoteAgentVideoTask(request, run, body, ownerCredential);
     if (action === "confirm" && run.deleteConfirmation) {
         // 删除节点二次确认：digest 绑定 runId + 节点 ID + 节点名，防止确认的不是用户看到的那批节点。
         if (run.status !== "awaiting_confirmation" || !deleteDigest || deleteDigest !== run.deleteConfirmation.digest) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "待删除的节点已变化，请检查后重新确认" }, { status: 409 });
@@ -213,6 +216,35 @@ async function confirmAgentCanvasDelete(request: Request, run: AgentRun, ownerCr
     await scheduleGenerationTask("agent", updated.id, { executionPhase: "created", nextPollAt: Date.now(), lastUpstreamStatus: "delete_confirmed" });
     after(() => runGenerationTaskRecoveryBatch({ origin, cookie: ownerCredential, limit: 1, taskIds: [updated.id] }));
     return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "已确认删除并继续执行" });
+}
+
+/**
+ * 视频确认卡上改参数：只改一个还没提交过的视频任务的 model / seconds / ratio / quality，按新参数重新报价，
+ * 更新报价摘要后仍停在 awaiting_confirmation，等用户按新报价确认（不会因为改参数直接开跑）。
+ */
+async function requoteAgentVideoTask(request: Request, run: AgentRun, body: unknown, ownerCredential: string) {
+    if (run.status !== "awaiting_confirmation" || !run.videoQuoteDigest) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "当前没有待确认的视频报价" }, { status: 409 });
+    const input = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+    const patch = normalizeVideoRequotePatch(input);
+    if (!patch.ok) return NextResponse.json({ code: 400, data: null, msg: patch.message }, { status: 400 });
+    const task = run.tasks.find((item) => item.id === patch.taskId);
+    if (!task || task.type !== "video" || task.status === "completed" || task.taskId || task.childTasks?.some((child) => child.id)) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "该视频任务已经开始，不能再修改参数" }, { status: 409 });
+    const settings = await getAuthSettings();
+    if (patch.values.model && !resolveLogicalModel(settings, "video", patch.values.model)) return NextResponse.json({ code: 400, data: null, msg: "所选视频模型当前不可用" }, { status: 400 });
+    const origin = resolveInternalOrigin(new URL(request.url).origin);
+    const edited = run.tasks.map((item) => (item.id === task.id ? { ...item, ...patch.values } : item));
+    let requoted: Awaited<ReturnType<typeof quoteAgentVideoTasks>>;
+    try {
+        requoted = await quoteAgentVideoTasks({ run, tasks: edited, origin, cookie: ownerCredential, settings, taskIds: new Set([task.id]) });
+    } catch (error) {
+        return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: error instanceof Error ? `${error.message}，请换一组参数` : "这组参数暂时无法报价，请换一组参数" }, { status: 409 });
+    }
+    const tasks = edited.map((item) => (item.id === task.id ? requoted.tasks.find((next) => next.id === task.id) || item : item));
+    const nextDigest = agentRunVideoQuoteDigest(tasks);
+    if (!nextDigest) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "这组参数暂时无法报价，请换一组参数" }, { status: 409 });
+    const updated = await updateAgentRunById(run.id, { tasks, videoQuoteDigest: nextDigest }, { type: "run.quote_confirmation_required", data: { quoteDigest: nextDigest, taskId: task.id, requoted: true } }, ["awaiting_confirmation"], undefined, run.videoQuoteDigest);
+    if (!updated) return NextResponse.json({ code: 409, data: { run: publicAgentRun((await getAgentRun(run.id)) || run) }, msg: "报价已变化，请刷新后重试" }, { status: 409 });
+    return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "已按新参数重新报价" });
 }
 
 async function confirmAgentVideoQuotes(request: Request, run: AgentRun, confirmedDigest: string, ownerCredential: string) {

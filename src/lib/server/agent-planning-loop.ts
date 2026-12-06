@@ -53,8 +53,8 @@ export type PlanningLoopInput = {
     /** 原生多轮一步（react 模式）。 */
     requestStep: (
         messages: PlanningStepMessage[],
-        context: PlanningLoopRoundContext & { tools: TextPlanningTool[]; onToolArgumentsDelta: (callKey: string, name: string, delta: string) => void },
-    ) => Promise<{ calls: PlanningToolCall[]; billing: AgentFunctionCallResult }>;
+        context: PlanningLoopRoundContext & { tools: TextPlanningTool[]; onToolArgumentsDelta: (callKey: string, name: string, delta: string) => void; onContentDelta: (delta: string) => void },
+    ) => Promise<{ calls: PlanningToolCall[]; billing: AgentFunctionCallResult; content?: string }>;
     /** 单轮 JSON 规划请求（single 模式与 react 降级）。 */
     requestPlan: (messages: PlanningStepMessage[], context: PlanningLoopRoundContext & { onArgumentsDelta: (delta: string) => void }) => Promise<AgentFunctionCallResult>;
     executeTool: (call: PlanningToolCall, options: { imagesSupported: boolean }) => Promise<PlannerToolResult>;
@@ -81,17 +81,27 @@ export type PlanningLoopResult = {
     draftItems: AgentPlanDraftItem[];
 };
 
+/**
+ * 让模型像对话一样边说边做：每一步在工具调用之前先用中文对用户说一两句话（正文会以 run.agent.text 流式展示）。
+ * 每一步仍必须调用工具；正文里不要出现 JSON、提示词原文或内部字段。
+ */
+export const AGENT_NARRATION_INSTRUCTION =
+    "每一步都必须调用工具。调用工具之前，先用一两句简短、口语化的中文直接对用户说明你接下来要做什么、为什么（例如「我先看看画布上已有的内容。」「信息够了，我来安排：先画一张主图，再写配文。」）；不要复述系统说明，不要在正文里写 JSON、字段名或工具名。";
+
+export const AGENT_NARRATION_REMINDER = "再次提醒：本轮回复先输出一两句对用户说的中文（说明你接下来要做什么），然后再调用工具；调用 create_agent_plan 之前也要先用一句话告诉用户你的安排。这句话是给用户看的，和计划 JSON 里的 reply 字段分开。";
+
 const FORCE_FINAL_NOTE = "只读观察次数已用完。请立即调用 create_agent_plan 给出完整的最终计划，不要再调用其他工具。";
 
 function withReactInstruction(messages: PlanningStepMessage[], remainingRounds: number, canAsk = false) {
     const instruction = reactPlanningInstruction(Math.max(0, remainingRounds), canAsk);
-    if (messages[0]?.role === "system") return [{ ...messages[0], content: `${instruction}\n\n${messages[0].content}` }, ...messages.slice(1)];
-    return [{ role: "system", content: instruction }, ...messages];
+    // 「先说再做」的要求同时放在系统消息末尾：规划提示词很长，只放开头时模型常常直接调用工具、一句话也不说。
+    if (messages[0]?.role === "system") return [{ ...messages[0], content: `${instruction}\n\n${messages[0].content}\n\n${AGENT_NARRATION_REMINDER}` }, ...messages.slice(1)];
+    return [{ role: "system", content: `${instruction}\n\n${AGENT_NARRATION_REMINDER}` }, ...messages];
 }
 
 export function reactPlanningInstruction(maxObservationRounds: number, canAsk = false) {
     const ask = canAsk ? "需求存在会明显改变结果、又无法从画布推断的关键分歧时，可以调用 ask_user 向用户提问并等待回答（尽量给出候选选项；能合理假设就不要问）。" : "";
-    return `你可以分多轮工作：先调用只读工具 read_canvas（分页浏览画布概览）、read_nodes（读取节点全文）、view_images（查看图片节点）观察画布，信息足够后调用 create_agent_plan 提交唯一的最终计划。只读工具不会修改画布；最多还能观察 ${maxObservationRounds} 轮，用完后必须直接给出计划。信息已经足够时不要为了观察而观察，直接调用 create_agent_plan。${ask}每次回复都必须是工具调用，不要输出自然语言。`;
+    return `你可以分多轮工作：先调用只读工具 read_canvas（分页浏览画布概览）、read_nodes（读取节点全文）、view_images（查看图片节点）观察画布，信息足够后调用 create_agent_plan 提交唯一的最终计划。只读工具不会修改画布；最多还能观察 ${maxObservationRounds} 轮，用完后必须直接给出计划。信息已经足够时不要为了观察而观察，直接调用 create_agent_plan。${ask}${AGENT_NARRATION_INSTRUCTION}`;
 }
 
 export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<PlanningLoopResult> {
@@ -187,7 +197,8 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
                 const request = (useTextOnly: boolean, scope: string) => {
                     audit.rounds += 1;
                     const outgoing = withReactInstruction(useTextOnly ? textOnlyMessages(messages) : messages, maxObservationRounds - audit.observationRounds, canAsk);
-                    return input.requestStep(outgoing, { round, keyScope: scope, forceTool, textOnly: useTextOnly, tools, onToolArgumentsDelta: (key, name, delta) => name === input.finalTool.name && feed(key, delta) });
+                    const narrate = createNarrationGate((delta) => input.sink?.text(`t${round}`, delta));
+                    return input.requestStep(outgoing, { round, keyScope: scope, forceTool, textOnly: useTextOnly, tools, onToolArgumentsDelta: (key, name, delta) => name === input.finalTool.name && feed(key, delta), onContentDelta: narrate });
                 };
                 let step: Awaited<ReturnType<PlanningLoopInput["requestStep"]>> | undefined;
                 try {
@@ -293,14 +304,14 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             if (!observation) {
                 const superseded = await steerSupersedes(call, () => {
                     if (final.id === "content") messages.push({ role: "assistant", content: final.arguments.slice(0, 12_000) });
-                    else messages.push({ role: "assistant", content: "", toolCalls: [final] }, { role: "tool", toolCallId: final.id, toolName: final.name, content: "计划未提交：用户刚补充了新要求，见下一条消息。" });
+                    else messages.push({ role: "assistant", content: narrationText(step.content), toolCalls: [final] }, { role: "tool", toolCallId: final.id, toolName: final.name, content: "计划未提交：用户刚补充了新要求，见下一条消息。" });
                 });
                 return superseded ? undefined : call;
             }
             await supersedePlan(call, observation);
             const note = `计划未提交：你要修改的节点还没有读过原文。以下是这些节点的完整内容：\n${observation.text.slice(0, 12_000)}\n\n请基于原文重新调用 create_agent_plan，不要再为同一批节点写 read_nodes。`;
             if (final.id === "content") messages.push({ role: "assistant", content: final.arguments.slice(0, 12_000) }, { role: "user", content: note });
-            else messages.push({ role: "assistant", content: "", toolCalls: [final] }, { role: "tool", toolCallId: final.id, toolName: final.name, content: note });
+            else messages.push({ role: "assistant", content: narrationText(step.content), toolCalls: [final] }, { role: "tool", toolCallId: final.id, toolName: final.name, content: note });
             return undefined;
         }
         if (forced) {
@@ -315,7 +326,7 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
         const calls = step.calls.slice(0, 6);
         // 只有提问的一步不占观察轮数（等用户回答不是观察画布）。
         if (!calls.every((call) => call.name === ASK_USER_TOOL_NAME)) audit.observationRounds += 1;
-        messages.push({ role: "assistant", content: "", toolCalls: calls });
+        messages.push({ role: "assistant", content: narrationText(step.content), toolCalls: calls });
         const images: string[] = [];
         for (const call of calls) {
             audit.toolCalls += 1;
@@ -349,11 +360,42 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
     }
 }
 
+/**
+ * 正文闸门：正文以 { / [ / ``` 开头时是网关把计划 JSON 塞进了正文（没走工具调用），整轮不当作对用户说的话展示。
+ * 开头的空白先攒着，确定不是 JSON 后再一并放行。
+ */
+export function createNarrationGate(emit: (delta: string) => void) {
+    let state: "pending" | "open" | "closed" = "pending";
+    let pending = "";
+    return (delta: string) => {
+        if (!delta || state === "closed") return;
+        if (state === "open") return emit(delta);
+        pending += delta;
+        const lead = pending.trimStart();
+        if (!lead) return;
+        if (lead.startsWith("`") && lead.length < 3) return;
+        if (/^(\{|\[|`{3})/u.test(lead)) {
+            state = "closed";
+            pending = "";
+            return;
+        }
+        state = "open";
+        emit(lead);
+        pending = "";
+    };
+}
+
+/** 回灌进多轮对话的 assistant 正文：只保留真正对用户说的话（计划 JSON 走工具调用，不重复）。 */
+export function narrationText(content: string | undefined) {
+    const text = (content || "").trim();
+    return !text || /^(\{|\[|`{3})/u.test(text) ? "" : text.slice(0, 2_000);
+}
+
 /** 多轮对话改写为纯文本（去图片、工具消息转写），用于修复轮等只支持普通消息的请求。 */
 export function flattenPlanningTranscript(messages: PlanningStepMessage[]) {
     return messages.flatMap((message): Array<{ role: string; content: string }> => {
         if (message.role === "tool") return [{ role: "user", content: `工具 ${message.toolName || "tool"} 的结果：${message.content.slice(0, 12_000)}` }];
-        if (message.role === "assistant" && message.toolCalls?.length) return [{ role: "assistant", content: message.toolCalls.map((call) => `调用工具 ${call.name}：${call.arguments.slice(0, 2_000)}`).join("\n") }];
+        if (message.role === "assistant" && message.toolCalls?.length) return [{ role: "assistant", content: [message.content, ...message.toolCalls.map((call) => `调用工具 ${call.name}：${call.arguments.slice(0, 2_000)}`)].filter(Boolean).join("\n") }];
         if (message.images?.length) return [{ role: message.role, content: `${message.content}（图片已在之前的轮次中查看）` }];
         return [{ role: message.role, content: message.content }];
     });

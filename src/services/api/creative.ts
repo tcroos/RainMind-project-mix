@@ -154,6 +154,15 @@ export function confirmCreativeAgentRun(runId: string, digest: string | undefine
     }).then((data) => data.run);
 }
 
+/** 视频确认卡改参数：按新的模型 / 时长 / 画幅 / 清晰度重新报价（仍需用户再确认才开始生成）。 */
+export function requoteCreativeAgentRunVideo(runId: string, patch: { taskId: string; model?: string; seconds?: number; ratio?: string; quality?: string }, expectedConversationId?: string) {
+    return request<{ run: CreativeAgentRun }>(`/api/agent/runs/${encodeURIComponent(runId)}/requote`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...patch, ...(expectedConversationId ? { conversationId: expectedConversationId } : {}) }),
+    }).then((data) => data.run);
+}
+
 /** 画布图像工具（run_image_tool）执行结果回写到 Agent run；只做记录，失败不影响画布本地状态。 */
 export function reportCreativeAgentImageTool(runId: string, report: { nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string }) {
     return request<{ run: CreativeAgentRun }>(`/api/agent/runs/${encodeURIComponent(runId)}/image-tool`, {

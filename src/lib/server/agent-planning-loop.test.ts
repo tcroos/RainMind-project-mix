@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { TextPlanningRequestError, type PlanningStepMessage, type PlanningToolCall } from "@/lib/server/text-planning-runtime";
 import type { AgentFunctionCallResult } from "./agent-function-call";
-import { flattenPlanningTranscript, runAgentPlanningLoop, type PlanningLoopInput } from "./agent-planning-loop";
+import { createNarrationGate, flattenPlanningTranscript, narrationText, runAgentPlanningLoop, type PlanningLoopInput } from "./agent-planning-loop";
 
 const finalTool = { name: "create_agent_plan", description: "计划", parameters: { type: "object" } };
 const planArgs = JSON.stringify({ intent: "generation", deliverables: [{ title: "主视觉", type: "image" }] });
@@ -192,5 +192,48 @@ describe("画布规划多轮 ReAct 循环", () => {
             { role: "user", content: "工具 read_nodes 的结果：{}" },
             { role: "user", content: "图片（图片已在之前的轮次中查看）" },
         ]);
+    });
+});
+
+describe("边说边做：规划轮的正文流", () => {
+    it("每轮工具调用前的正文以 t<round> 流给 sink，并作为 assistant 正文回灌进下一轮", async () => {
+        const texts: Array<[string, string]> = [];
+        const sink = { text: (id: string, delta: string) => texts.push([id, delta]), setRound: () => undefined, planItem: async () => undefined, planDraftReset: async () => undefined, toolCall: async () => undefined, toolResult: async () => undefined, flush: async () => undefined } as unknown as NonNullable<PlanningLoopInput["sink"]>;
+        const script: Array<{ content: string; calls: PlanningToolCall[] }> = [
+            { content: "我先看看画布上有什么。", calls: [read("c1")] },
+            { content: "好，我来安排一张主视觉。", calls: [final()] },
+        ];
+        let index = 0;
+        const seen: PlanningStepMessage[][] = [];
+        const { input } = harness([], {
+            sink,
+            requestStep: async (messages, context) => {
+                seen.push(messages);
+                const next = script[index++]!;
+                for (const char of next.content) context.onContentDelta(char);
+                return { calls: next.calls, content: next.content, billing: { arguments: "", pointsCost: 1, pointsRecordId: `p${index}` } };
+            },
+        });
+        await runAgentPlanningLoop(input);
+        expect(texts.filter(([id]) => id === "t0").map(([, delta]) => delta).join("")).toBe("我先看看画布上有什么。");
+        expect(texts.filter(([id]) => id === "t1").map(([, delta]) => delta).join("")).toBe("好，我来安排一张主视觉。");
+        expect(seen[1]!.find((message) => message.role === "assistant")).toMatchObject({ content: "我先看看画布上有什么。", toolCalls: [read("c1")] });
+        // 说明里要求先说再调工具，不再要求「不要输出自然语言」
+        expect(seen[0]![0]!.content).toContain("先用一两句简短");
+        expect(seen[0]![0]!.content).not.toContain("不要输出自然语言");
+    });
+
+    it("正文闸门：以 JSON / 代码围栏开头的正文（网关把计划塞进正文）整轮不展示", () => {
+        const out: string[] = [];
+        const json = createNarrationGate((delta) => out.push(delta));
+        ["  ", "{", '"intent"', ":1}"].forEach(json);
+        const fence = createNarrationGate((delta) => out.push(delta));
+        ["`", "``json", "{}"].forEach(fence);
+        expect(out).toEqual([]);
+        const prose = createNarrationGate((delta) => out.push(delta));
+        ["\n", "我先", "看看。"].forEach(prose);
+        expect(out).toEqual(["我先", "看看。"]);
+        expect(narrationText('{"a":1}')).toBe("");
+        expect(narrationText(" 好的 ")).toBe("好的");
     });
 });

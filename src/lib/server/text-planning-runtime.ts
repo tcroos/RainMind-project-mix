@@ -780,6 +780,8 @@ export type PlanningStepRequest = Pick<StructuredTextRequest, "origin" | "cookie
     finalTool: string;
     /** 某个工具调用参数的原始增量（按 callKey 区分并行调用）。 */
     onToolArgumentsDelta?: (callKey: string, name: string, delta: string) => void;
+    /** 模型这一步在工具调用之外输出的正文增量（「我先看看画布」这类对用户说的话）；不含推理。 */
+    onContentDelta?: (delta: string) => void;
 };
 export type PlanningStepResult = { calls: PlanningToolCall[]; content: string; headers: Headers; protocol: TextPlanningProtocol; elapsedMs: number; transport: "stream" | "complete"; fallbackReason?: string };
 
@@ -1012,6 +1014,11 @@ function createStepAccumulator(protocol: TextPlanningProtocol, input: PlanningSt
     const reasoning = (delta: string) => {
         if (delta) input.onReasoningDelta?.(delta);
     };
+    const appendContent = (delta: string) => {
+        if (!delta) return;
+        content += delta;
+        input.onContentDelta?.(delta);
+    };
     const call = (key: string, patch: { id?: string; name?: string }) => {
         const current = calls.get(key) || { key, id: "", name: "", arguments: "" };
         if (patch.id && !current.id) current.id = patch.id;
@@ -1041,8 +1048,7 @@ function createStepAccumulator(protocol: TextPlanningProtocol, input: PlanningSt
             if (streamed) appendArguments(draft, args);
             else replaceArguments(draft, args);
         });
-        if (typeof message.content === "string") content += message.content;
-        else content += textContent(message.content);
+        appendContent(typeof message.content === "string" ? message.content : textContent(message.content));
     };
     const responsesItem = (item: Record<string, unknown> | undefined, outputIndex?: unknown) => {
         if (!item) return;
@@ -1056,7 +1062,7 @@ function createStepAccumulator(protocol: TextPlanningProtocol, input: PlanningSt
         const parts = records(record(firstRecord(payload.candidates)?.content)?.parts);
         for (const part of parts) {
             if (part.thought === true && typeof part.text === "string") reasoning(part.text);
-            else if (typeof part.text === "string") content += part.text;
+            else if (typeof part.text === "string") appendContent(part.text);
             const fn = record(part.functionCall);
             if (fn && typeof fn.name === "string") {
                 geminiCount += 1;
@@ -1080,7 +1086,7 @@ function createStepAccumulator(protocol: TextPlanningProtocol, input: PlanningSt
                 else if (type.includes("function_call_arguments")) {
                     const key = `resp-${typeof value.item_id === "string" ? value.item_id : String(value.output_index ?? 0)}`;
                     appendArguments(call(key, {}), value.delta);
-                } else if (type.includes("output_text")) content += value.delta;
+                } else if (type.includes("output_text")) appendContent(value.delta);
                 return;
             }
             if (type === "response.function_call_arguments.done" && typeof value.arguments === "string") {
@@ -1097,8 +1103,8 @@ function createStepAccumulator(protocol: TextPlanningProtocol, input: PlanningSt
                 output.forEach((item) => responsesItem(item));
                 if (!type) {
                     reasoning(readProtocolReasoning(response, "responses"));
-                    content += output.flatMap((item) => (item.type === "message" ? records(item.content).map((part) => (typeof part.text === "string" ? part.text : "")) : [])).join("");
-                    if (typeof response.output_text === "string") content += response.output_text;
+                    const messageText = output.flatMap((item) => (item.type === "message" ? records(item.content).map((part) => (typeof part.text === "string" ? part.text : "")) : [])).join("");
+                    appendContent(messageText || (typeof response.output_text === "string" ? response.output_text : ""));
                 }
             }
             return;

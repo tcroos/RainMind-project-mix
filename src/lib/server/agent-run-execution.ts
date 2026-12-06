@@ -32,6 +32,7 @@ import { ModelUnavailableError } from "@/lib/model-availability";
 
 export { planToOps, taskResultOps } from "./agent-run-canvas-ops";
 import { planReviewCorrection } from "./agent-run-review-correction";
+import { refundReflectionCall, runAgentReflection } from "./agent-run-reflection";
 export { acceptsMediaReference, mergeTaskReferences, requestedTextLimit, reviewCorrection, taskImageUrls, taskReferences, taskResultItems, textConstraintInstruction } from "./agent-run-execution-helpers";
 
 class AgentChildTaskTerminalError extends Error {}
@@ -420,7 +421,9 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                     if (!emitted) return;
                     completedRun = emitted;
                 }
-                const reply = `${agentRunCompletionReply(completedRun)}${projectHandoff ? `\n\n已创建${projectHandoff.surface === "canvas" ? "画布" : "短剧"}项目「${projectHandoff.title}」，可以从当前对话直接打开。` : ""}`;
+                // 复盘发言：模型看到真实产物后流式说一段收尾话 + 下一步建议；失败或关闭时用原有完成文案。
+                const reflection = completedRun.surface === "canvas" ? await runAgentReflection({ run: completedRun, origin, cookie, settings, emit: (event) => updateAgentRunById(runId, {}, event, ["running"], executionId) }) : undefined;
+                const reply = `${reflection?.message || agentRunCompletionReply(completedRun)}${projectHandoff ? `\n\n已创建${projectHandoff.surface === "canvas" ? "画布" : "短剧"}项目「${projectHandoff.title}」，可以从当前对话直接打开。` : ""}`;
                 const backgroundReview = !shouldBlockOnReview(completedRun) && !completedRun.reviewed;
                 const finished = await updateAgentRunById(
                     runId,
@@ -430,10 +433,12 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                         ...(backgroundReview ? { reviewStatus: "review_pending" as const, reviewAttempts: completedRun.reviewAttempts || 0 } : {}),
                         timings: { ...(completedRun.timings || { requestAcceptedAt: completedRun.createdAt }), allResultsReadyAt: completedRun.timings?.allResultsReadyAt || Date.now(), runCompletedAt: Date.now() },
                     },
-                    { type: "run.completed", data: { completed: completedRun.tasks.length, assetIds: completedRun.assetIds, projectHandoff, reply } },
+                    { type: "run.completed", data: { completed: completedRun.tasks.length, assetIds: completedRun.assetIds, projectHandoff, reply, ...(reflection ? { reflection: { suggestions: reflection.suggestions } } : {}) } },
                     ["running"],
                     executionId,
                 );
+                // 发言没能随完成落库（run 已被取消 / 接管）：这次复盘调用不收费。
+                if (!finished && reflection) await refundReflectionCall(completedRun.userId, reflection.model, reflection.call).catch((error: unknown) => console.error("Agent reflection refund failed", error instanceof Error ? error.message : error));
                 if (finished && backgroundReview) await scheduleGenerationTask("agent", runId, { executionPhase: "review_pending", nextPollAt: Date.now(), lastUpstreamStatus: "review_pending" });
                 return;
             }
@@ -576,7 +581,8 @@ export async function requestPlanningStepCall(input: {
     onStreamStart?: () => Promise<void> | void;
     onReasoningDelta?: (delta: string) => void;
     onToolArgumentsDelta?: (callKey: string, name: string, delta: string) => void;
-}): Promise<{ calls: PlanningToolCall[]; billing: AgentFunctionCallResult }> {
+    onContentDelta?: (delta: string) => void;
+}): Promise<{ calls: PlanningToolCall[]; billing: AgentFunctionCallResult; content?: string }> {
     const headers = runtimeRequestHeaders(input.cookie, {
         "Content-Type": "application/json",
         "Idempotency-Key": input.pointsIdempotencyKey,
@@ -597,9 +603,10 @@ export async function requestPlanningStepCall(input: {
         onStreamStart: input.onStreamStart,
         onReasoningDelta: input.onReasoningDelta,
         onToolArgumentsDelta: input.onToolArgumentsDelta,
+        onContentDelta: input.onContentDelta,
         onInvalidResponse: (responseHeaders) => refundTextResponse(input.userId, input.billingModel, responseHeaders),
     });
-    return { calls: step.calls, billing: readFunctionCallResult(JSON.stringify(step.calls), step.headers, step.protocol, step.elapsedMs, step.transport, step.fallbackReason) };
+    return { calls: step.calls, billing: readFunctionCallResult(JSON.stringify(step.calls), step.headers, step.protocol, step.elapsedMs, step.transport, step.fallbackReason), ...(step.content ? { content: step.content } : {}) };
 }
 
 export function responseOutputText(payload: { output_text?: string; output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }> }) {

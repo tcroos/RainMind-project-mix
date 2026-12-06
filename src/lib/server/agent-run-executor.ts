@@ -118,7 +118,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             const planned = await updateAgentRunById(
                 run.id,
                 { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, pendingCanvasPlan: pendingCanvasPlan(quotePlan.videoQuoteDigest, event), foundation: plan.foundation, decisions, reviewed: false, plannerAudit: buildAgentRunPlannerAudit({ mode: "direct", skills }), timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
-                quotePlan.videoQuoteDigest ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest } } : event,
+                quotePlan.videoQuoteDigest ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest, ...(plan.reply?.trim() ? { reply: plan.reply.trim() } : {}) } } : event,
                 ["running"],
                 executionId,
             );
@@ -254,6 +254,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                                 onStreamStart: onModelConnected,
                                 onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined,
                                 onToolArgumentsDelta: context.onToolArgumentsDelta,
+                                onContentDelta: context.onContentDelta,
                             }),
                         requestPlan: (messages, context) => requestPlan(messages, context.keyScope, context.onArgumentsDelta),
                         executeTool: (call, options) =>
@@ -444,7 +445,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             deleteConfirmation
                 ? { type: "run.delete_confirmation_required", data: { deleteDigest: deleteConfirmation.digest, nodes: deleteConfirmation.nodes.map(({ title, type, ref }) => ({ title, type, ref })), message: deleteConfirmation.message, quoteDigest: quotePlan.videoQuoteDigest, reply } }
                 : quotePlan.videoQuoteDigest
-                  ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest } }
+                  ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest, ...(reply ? { reply } : {}) } }
                   : event,
             ["running"],
             executionId,
