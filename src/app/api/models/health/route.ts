@@ -10,5 +10,5 @@ export async function GET() {
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ code: 401, data: null, msg: "请先登录" }, { status: 401 });
     const data = await getNewApiModelHealth();
-    return NextResponse.json({ code: 0, data: { health: data, configured: isNewApiHealthConfigured() }, msg: "OK" });
+    return NextResponse.json({ code: 0, data: { health: data, configured: await isNewApiHealthConfigured() }, msg: "OK" });
 }

@@ -10,6 +10,8 @@
  *   VOZEB_PRO_NEWAPI_TOKEN     例 nap_xxx
  */
 
+import { getNewApiConfig } from "@/lib/server/newapi-config-store";
+
 export type ModelHealth = {
     successRate: number;             // new-api 算好的 24h 成功率 0-100
     avgLatencyMs: number;            // new-api 算好的平均延迟 ms
@@ -31,15 +33,12 @@ const HOURS = 24;
 let cache: { at: number; data: ModelHealthMap } | null = null;
 let inflight: Promise<ModelHealthMap> | null = null;
 
-function config() {
-    return {
-        baseUrl: (process.env.VOZEB_PRO_NEWAPI_BASE_URL || "").trim().replace(/\/+$/, ""),
-        token: (process.env.VOZEB_PRO_NEWAPI_TOKEN || "").trim(),
-    };
+async function config() {
+    return getNewApiConfig();
 }
 
-export function isNewApiHealthConfigured() {
-    const { baseUrl, token } = config();
+export async function isNewApiHealthConfigured() {
+    const { baseUrl, token } = await config();
     return Boolean(baseUrl && token);
 }
 
@@ -71,7 +70,7 @@ export async function getNewApiModelHealth(): Promise<ModelHealthMap> {
 
     inflight = (async () => {
         try {
-            const { baseUrl, token } = config();
+            const { baseUrl, token } = await config();
             if (!baseUrl || !token) {
                 cache = { at: Date.now(), data: {} };
                 return cache.data;
