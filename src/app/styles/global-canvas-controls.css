@@ -640,35 +640,38 @@
 }
 
 /* 输入卡工具行：图标键统一 32px / 圆角 10px、悬停浅底；生成参数胶囊去掉描边，和图标键同高同基线 */
-.canvas-agent-composer-card [data-canvas-agent-toolbar] [data-creative-agent-controls] {
-    gap: 2px;
-}
+/* 放在 base 层：Tailwind 的 !important 工具类在 utilities 层，层内 important 按层序倒置，只有更早的层能盖过它们 */
+@layer base {
+    .canvas-agent-composer-card [data-canvas-agent-toolbar] [data-creative-agent-controls] {
+        gap: 2px;
+    }
 
-.canvas-agent-composer-card [data-canvas-agent-toolbar] [data-creative-agent-controls] .ant-btn {
-    height: 32px !important;
-    width: 32px !important;
-    min-width: 32px !important;
-    border-radius: 10px !important;
-}
+    .canvas-agent-composer-card [data-canvas-agent-toolbar] [data-creative-agent-controls] .ant-btn {
+        height: 32px !important;
+        width: 32px !important;
+        min-width: 32px !important;
+        border-radius: 10px !important;
+    }
 
-.canvas-agent-composer-card [data-canvas-agent-toolbar] [data-creative-agent-controls] .ant-btn[aria-label^="生成参数"] {
-    width: auto !important;
-    max-width: 128px !important;
-    padding: 0 8px !important;
-    gap: 5px !important;
-    border-color: transparent !important;
-    background: transparent !important;
-    font-size: 12.5px;
-}
+    .canvas-agent-composer-card [data-canvas-agent-toolbar] [data-creative-agent-controls] .ant-btn[aria-label^="生成参数"] {
+        width: auto !important;
+        max-width: 128px !important;
+        padding: 0 8px !important;
+        gap: 5px !important;
+        border-color: transparent !important;
+        background: transparent !important;
+        font-size: 12.5px;
+    }
 
-.canvas-agent-composer-card [data-canvas-agent-toolbar] .ant-btn:hover,
-.canvas-agent-composer-card [data-canvas-agent-toolbar] .canvas-agent-composer-icon:not(:disabled):hover {
-    background: rgba(15, 23, 42, 0.055) !important;
-}
+    .canvas-agent-composer-card [data-canvas-agent-toolbar] .ant-btn:hover,
+    .canvas-agent-composer-card [data-canvas-agent-toolbar] .canvas-agent-composer-icon:not(:disabled):hover {
+        background: rgba(15, 23, 42, 0.055) !important;
+    }
 
-.dark .canvas-agent-composer-card [data-canvas-agent-toolbar] .ant-btn:hover,
-.dark .canvas-agent-composer-card [data-canvas-agent-toolbar] .canvas-agent-composer-icon:not(:disabled):hover {
-    background: rgba(255, 255, 255, 0.08) !important;
+    .dark .canvas-agent-composer-card [data-canvas-agent-toolbar] .ant-btn:hover,
+    .dark .canvas-agent-composer-card [data-canvas-agent-toolbar] .canvas-agent-composer-icon:not(:disabled):hover {
+        background: rgba(255, 255, 255, 0.08) !important;
+    }
 }
 
 .canvas-agent-composer-card .canvas-agent-send:not(:disabled):hover {

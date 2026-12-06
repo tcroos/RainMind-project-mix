@@ -15,9 +15,10 @@ export type AgentInputKey = { key: string; shiftKey?: boolean; altKey?: boolean;
 /** 组字结束后多久之内的 Enter 视为确认候选词（Safari）。 */
 export const AGENT_INPUT_COMPOSITION_GRACE_MS = 40;
 
-export function agentInputKeyAction(event: AgentInputKey, composition: { active?: boolean; endedAt?: number; now?: number } = {}): "submit" | "newline" | "none" {
+export function agentInputKeyAction(event: AgentInputKey, composition: { endedAt?: number; now?: number } = {}): "submit" | "newline" | "none" {
     if (event.key !== "Enter") return "none";
-    if (event.isComposing || event.keyCode === 229 || composition.active) return "none";
+    // 只信事件自带的组字标记：自记的「组字中」状态在 compositionend 丢失时（失焦、程序改值）会把 Enter 永久卡住
+    if (event.isComposing || event.keyCode === 229) return "none";
     if (composition.endedAt !== undefined && (composition.now ?? Date.now()) - composition.endedAt < AGENT_INPUT_COMPOSITION_GRACE_MS) return "none";
     if (event.shiftKey || event.altKey) return "newline";
     return "submit";
@@ -29,22 +30,20 @@ export function agentInputHeight(scrollHeight: number, min: number, max: number)
     return { height, scroll: scrollHeight > max + 1 };
 }
 
-/** 跟踪输入法组字状态；把返回的 handlers 挂到输入框上，keyAction 用于 onKeyDown。 */
+/** 跟踪输入法组字结束的时刻；把返回的 handlers 挂到输入框上，keyAction 用于 onKeyDown。 */
 export function useAgentInputComposition() {
-    const activeRef = useRef(false);
     const endedAtRef = useRef<number | undefined>(undefined);
     const onCompositionStart = useCallback(() => {
-        activeRef.current = true;
+        endedAtRef.current = undefined;
     }, []);
     const onCompositionEnd = useCallback((_event?: CompositionEvent<HTMLElement>) => {
-        activeRef.current = false;
         endedAtRef.current = Date.now();
     }, []);
     const keyAction = useCallback(
         (event: KeyboardEvent<HTMLElement>) =>
             agentInputKeyAction(
                 { key: event.key, shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode },
-                { active: activeRef.current, endedAt: endedAtRef.current },
+                { endedAt: endedAtRef.current },
             ),
         [],
     );

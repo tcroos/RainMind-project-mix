@@ -59,7 +59,7 @@ describe("Canvas Agent current-turn references", () => {
         const source = await readFile(resolve(process.cwd(), "src/app/(user)/canvas/components/canvas-agent-chat-ui.tsx"), "utf8");
         const composer = source.slice(source.indexOf("data-canvas-agent-composer"), source.indexOf("export function AgentPanelTabs"));
 
-        expect(composer).toContain("relative size-10");
+        expect(composer).toContain("relative size-12");
         // 素材条与正文改为上下两行：素材整行占宽，正文在下一行
         expect(composer).toContain("flex min-w-0 flex-col");
         expect(composer).toContain("hide-scrollbar flex w-full");
@@ -84,7 +84,7 @@ describe("Canvas Agent current-turn references", () => {
         const assistantSource = await readFile(resolve(process.cwd(), "src/app/(user)/canvas/components/canvas-assistant-panel.tsx"), "utf8");
         const settingsSource = await readFile(resolve(process.cwd(), "src/components/agent/compact-agent-generation-settings.tsx"), "utf8");
         const inputRow = chatSource.slice(chatSource.indexOf("data-canvas-agent-input-row"), chatSource.indexOf("data-canvas-agent-toolbar"));
-        const toolbar = chatSource.slice(chatSource.indexOf('className="mt-2 flex min-w-0'), chatSource.indexOf("export function AgentPanelTabs"));
+        const toolbar = chatSource.slice(chatSource.indexOf('className="mt-1 flex h-8 min-w-0'), chatSource.indexOf("export function AgentPanelTabs"));
         const controls = controlsSource.slice(controlsSource.indexOf("const mutedStyle"), controlsSource.indexOf("function capabilityLabel"));
 
         // 参考素材入口固定在输入卡左下角（toolbar 最左），需求已从 input-row 迁移
@@ -92,7 +92,9 @@ describe("Canvas Agent current-turn references", () => {
         expect(inputRow.indexOf('aria-label="本轮参考素材"')).toBeLessThan(inputRow.indexOf("<textarea"));
         expect(toolbar).toContain("data-canvas-agent-toolbar");
         expect(inputRow).not.toContain("添加参考素材");
-        expect(inputRow).toContain("min-h-20");
+        // 输入框单行起步、随内容自适应增高（见 useAutoGrowTextarea），不再固定 min-h-20
+        expect(inputRow).toContain("rows={1}");
+        expect(chatSource).toContain("useAutoGrowTextarea(textareaRef, prompt, COMPOSER_MIN_HEIGHT, COMPOSER_MAX_HEIGHT)");
         expect(controls).toContain('compact ? "flex w-full min-w-0 items-center gap-1"');
         expect(controls).toContain('compact && "pl-1"');
         expect(controls).not.toContain('compact && "ml-auto pl-1"');
@@ -102,7 +104,7 @@ describe("Canvas Agent current-turn references", () => {
         expect(controlsSource).toContain('data-creative-agent-model-picker={compact ? "compact" : "default"}');
         expect(controlsSource).toContain('compact ? "max-w-[280px]"');
         expect(controlsSource).toContain('compact ? "max-h-40"');
-        expect(toolbar.indexOf("{left}")).toBeLessThan(toolbar.indexOf('aria-label="发送"'));
+        expect(toolbar.indexOf("{left}")).toBeLessThan(toolbar.indexOf('"发送"'));
         expect(assistantSource.indexOf("middle={<CanvasAgentGenerationSettings")).toBeGreaterThan(assistantSource.indexOf("<CreativeAgentControls"));
         expect(controls.indexOf("skillOpen")).toBeLessThan(controls.indexOf("smartPlanning"));
         expect(controls.indexOf("smartPlanning")).toBeLessThan(controls.indexOf("modelOpen"));

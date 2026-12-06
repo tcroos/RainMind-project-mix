@@ -179,7 +179,6 @@ describe("Agent 输入框", () => {
         expect(agentInputKeyAction({ key: "a" })).toBe("none");
         expect(agentInputKeyAction({ key: "Enter", isComposing: true })).toBe("none");
         expect(agentInputKeyAction({ key: "Enter", keyCode: 229 })).toBe("none");
-        expect(agentInputKeyAction({ key: "Enter" }, { active: true })).toBe("none");
         expect(agentInputKeyAction({ key: "Enter" }, { endedAt: 1_000, now: 1_010 })).toBe("none");
         expect(agentInputKeyAction({ key: "Enter" }, { endedAt: 1_000, now: 1_500 })).toBe("submit");
     });
