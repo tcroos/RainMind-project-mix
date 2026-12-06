@@ -40,7 +40,7 @@ export function publicAgentRun(run: AgentRun) {
             : {}),
         ...(run.correctionRound ? { correctionRound: run.correctionRound } : {}),
         ...(publicPendingQuestion(run) ? { pendingQuestion: publicPendingQuestion(run) } : {}),
-        ...(run.videoWorkflow ? { videoWorkflow: publicVideoWorkflow(run.videoWorkflow, run.status === "completed" ? run.videoWorkflow.nextStage : run.videoWorkflow.stage) } : {}),
+        ...(run.videoWorkflow ? { videoWorkflow: publicVideoWorkflow(run.videoWorkflow, run.status === "completed" ? (run.videoWorkflow.nextStage ?? null) : run.videoWorkflow.stage) } : {}),
         timings: run.timings,
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,

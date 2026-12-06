@@ -170,7 +170,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             },
             ...(workflowContext ? [{ role: "user", content: workflowContext }] : []),
         ];
-        if (activeWorkflow) await updateAgentRunById(run.id, {}, { type: "run.video_workflow", data: publicVideoWorkflow(activeWorkflow, activeWorkflow.nextStage) }, ["running"], executionId);
+        if (activeWorkflow) await updateAgentRunById(run.id, {}, { type: "run.video_workflow", data: publicVideoWorkflow(activeWorkflow, activeWorkflow.nextStage ?? null) }, ["running"], executionId);
         const textOnlyPlanningInput = planningInput.map(({ images: _images, ...message }: { role: string; content: string; images?: string[] }) => message);
         if (
             !(await updateAgentRunById(

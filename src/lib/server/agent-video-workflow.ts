@@ -154,7 +154,7 @@ export function videoWorkflowPlanNodeIds(ops: ReadonlyArray<Record<string, unkno
  * 前端阶段进度（计划卡上的阶段条）：每个阶段 done / current / skipped / pending。
  * focus = 正在进行的阶段：本轮开始时是上一轮的 nextStage，计划后是本轮 stage，完成后是 nextStage（流程结束时没有 current）。
  */
-export function publicVideoWorkflow(state: VideoWorkflowState | undefined, focus: VideoWorkflowStage | undefined = state?.stage) {
+export function publicVideoWorkflow(state: VideoWorkflowState | undefined, focus: VideoWorkflowStage | null = state?.stage ?? null) {
     if (!state || state.abandoned) return undefined;
     const focusIndex = focus ? VIDEO_WORKFLOW_STAGES.indexOf(focus) : VIDEO_WORKFLOW_STAGES.length;
     return {
@@ -194,6 +194,37 @@ export function videoWorkflowInstructions() {
     ].join("\n");
 }
 
+/** 需要用户确认的图片产物阶段（角色 / 场景 / 分镜图）：下一个 run 先请用户确认或重画；autopilot 时跳过。 */
+const CONFIRM_STAGES = new Set<VideoWorkflowStage>(["characters", "scenes", "frames"]);
+
+export function videoWorkflowAwaitingConfirmation(state: VideoWorkflowState) {
+    return Boolean(state.nextStage && !state.autopilot && CONFIRM_STAGES.has(state.stage) && state.artifacts[state.stage]?.length);
+}
+
+/** 本轮的具体做法（给弱一些的模型一个明确的第一步）。 */
+export function videoWorkflowNextAction(state: VideoWorkflowState) {
+    const next = state.nextStage;
+    if (!next) return "流程已结束，按用户本轮的新要求处理；不再继续工作流时 videoWorkflow 填 null。";
+    const label = VIDEO_WORKFLOW_STAGE_LABELS[state.stage];
+    const confirm = videoWorkflowAwaitingConfirmation(state)
+        ? `第一步先调用 ask_user（stage=${state.stage}）请用户确认「${label}」的产物：一个推进选项（如「满意，继续${VIDEO_WORKFLOW_STAGE_LABELS[next]}」，recommended=true）+ 针对具体产物的重画选项；用户要重画就只规划重画任务（targetNodeId=要重画的节点短 ID，videoWorkflow.stage=${state.stage}，nextStage=${next}），满意才继续下面的步骤。`
+        : "";
+    const ask = (question: string, plan: string) => (state.autopilot ? `不要提问，直接按最合理的判断${plan}` : `先调用 ask_user（${question}）；拿到回答后${plan}`);
+    const steps: Record<VideoWorkflowStage, string> = {
+        direction: ask("stage=direction，一次问视频类型、总时长、画幅", "进入故事梗概。"),
+        story: ask("stage=story，给 2–3 个一句话故事构想", "调用 create_agent_plan：canvasActions 新建「创意简报」文本节点，deliverables=[]，videoWorkflow.stage=story，nextStage=characters。"),
+        characters: ask("stage=characters，根据简报问角色数量与外形/风格", "调用 create_agent_plan：每个角色一个 image 任务「角色设定·<角色名>」（同一角色正面 + 侧面全身、纯色背景、ratio=16:9），videoWorkflow.stage=characters，nextStage=scenes。"),
+        scenes: ask("stage=scenes，根据简报问主要场景与氛围", "调用 create_agent_plan：每个主场景一个 image 任务「场景·<名称>」（画幅与视频一致），videoWorkflow.stage=scenes，nextStage=storyboard。"),
+        storyboard: state.autopilot
+            ? "直接写好分镜，调用 create_agent_plan：canvasActions 新建「分镜表」文本节点，每一镜一个 image 任务「分镜图·镜头N」（referenceNodeIds=角色设定图 + 对应场景图），videoWorkflow.stage=frames，nextStage=video，shots=分镜。"
+            : "写好分镜后调用 ask_user（stage=storyboard，shots=分镜，options 如「确认分镜」）让用户编辑；拿到最终分镜后调用 create_agent_plan：canvasActions 新建「分镜表」文本节点，每一镜一个 image 任务「分镜图·镜头N」（referenceNodeIds=角色设定图 + 对应场景图的短 ID），videoWorkflow.stage=frames，nextStage=video，shots=最终分镜。",
+        frames: "按分镜为每一镜规划 image 任务「分镜图·镜头N」（referenceNodeIds=角色设定图 + 对应场景图），videoWorkflow.stage=frames，nextStage=video。",
+        video: "调用 create_agent_plan：按镜号顺序每一镜一个 video 任务「镜头N·标题」，seconds=该镜时长，referenceNodeIds 第一个填该镜分镜图短 ID（首帧），videoWorkflow.stage=video，nextStage=null。",
+        wrapup: "流程已到收尾，videoWorkflow.stage=wrapup，nextStage=null。",
+    };
+    return `${confirm}${steps[next]}`;
+}
+
 /** 规划输入里给模型看的工作流状态（作为一条用户消息追加）。 */
 export function videoWorkflowContextMessage(state: VideoWorkflowState | undefined, snapshot: unknown) {
     if (!state) return undefined;
@@ -211,7 +242,7 @@ export function videoWorkflowContextMessage(state: VideoWorkflowState | undefine
         const list = describe(state.artifacts[stage]);
         return list ? [`- ${VIDEO_WORKFLOW_STAGE_LABELS[stage]}：${list}`] : [];
     });
-    const awaiting = state.nextStage && state.artifacts[state.stage]?.length && !state.autopilot ? VIDEO_WORKFLOW_STAGE_LABELS[state.stage] : undefined;
+    const awaiting = videoWorkflowAwaitingConfirmation(state) ? VIDEO_WORKFLOW_STAGE_LABELS[state.stage] : undefined;
     const lines = [
         "videoWorkflow（进行中的视频引导创作，按内置工作流继续，计划里必须填写 videoWorkflow）：",
         `- 已完成阶段：${state.completedStages.map((stage) => VIDEO_WORKFLOW_STAGE_LABELS[stage]).join("、") || "无"}`,
@@ -222,6 +253,7 @@ export function videoWorkflowContextMessage(state: VideoWorkflowState | undefine
         `- autopilot（剩下的你定）：${state.autopilot ? "是，不要再提问，直接按最合理的判断推进" : "否"}`,
         ...(state.brief ? [`- 创作简报：${state.brief}`] : []),
         ...(artifacts.length ? ["- 各阶段产物节点（可作为 referenceNodeIds）：", ...artifacts] : []),
+        `- 本轮做法：${videoWorkflowNextAction(state)}`,
         ...(state.shots?.length ? [`- 当前分镜（共 ${state.shots.length} 镜，${videoWorkflowTotalSeconds(state.shots)} 秒）：`, ...state.shots.map((shot, index) => `  ${index + 1}. ${shot.title}｜${shot.content}｜${shot.shotSize || "-"}｜${shot.camera || "-"}｜${shot.seconds}s｜${shot.dialogue || "-"}`)] : []),
     ];
     return lines.join("\n");
@@ -231,7 +263,7 @@ export function videoWorkflowContextMessage(state: VideoWorkflowState | undefine
 export function videoWorkflowCompletionData(run: Pick<AgentRun, "videoWorkflow">) {
     const state = run.videoWorkflow;
     if (!state || state.abandoned) return {};
-    return { videoWorkflow: { ...publicVideoWorkflow(state, state.nextStage)!, ...(state.nextStage ? { continuePrompt: videoWorkflowContinuePrompt(state.nextStage) } : {}) } };
+    return { videoWorkflow: { ...publicVideoWorkflow(state, state.nextStage ?? null)!, ...(state.nextStage ? { continuePrompt: videoWorkflowContinuePrompt(state.nextStage) } : {}) } };
 }
 
 export function videoWorkflowContinuePrompt(stage: VideoWorkflowStage) {
