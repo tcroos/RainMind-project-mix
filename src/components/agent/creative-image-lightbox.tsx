@@ -50,13 +50,28 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
     const [index, setIndex] = useState(initialIndex);
     const [zoom, setZoom] = useState(1);
     const [infoOpen, setInfoOpen] = useState(true);
-    const [bgLoaded, setBgLoaded] = useState<string>("");
+    // 双缓冲背景：记录已加载的模糊图，切图时新图没好之前保留上一张背景，避免"模糊直接消失"
+    const [loadedBg, setLoadedBg] = useState<Set<string>>(() => new Set());
+    const [lastGoodBg, setLastGoodBg] = useState<string>("");
     const item = items[index] || items[0];
 
     const go = useCallback((dir: number) => {
         setIndex((i) => (i + dir + items.length) % items.length);
         setZoom(1);
     }, [items.length]);
+
+    // 预加载相邻一张的大图和模糊图，切换时不再现加载卡顿
+    useEffect(() => {
+        if (items.length < 2) return;
+        const neighbors = [items[(index + 1) % items.length], items[(index - 1 + items.length) % items.length]];
+        for (const it of neighbors) {
+            if (!it) continue;
+            const bg = new Image();
+            bg.src = imagePreviewUrl(it.url, 80);
+            const big = new Image();
+            big.src = imagePreviewUrl(it.url, 1920);
+        }
+    }, [index, items]);
 
     const [container, setContainer] = useState<HTMLElement | null>(null);
     useEffect(() => {
@@ -83,8 +98,20 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
 
     return createPortal(
         <div className="absolute inset-0 z-[1000] overflow-hidden" role="dialog" aria-modal="true" aria-label="图片预览" onClick={onClose}>
-            {/* 背景：先渲染上一层，onLoad 后才淡入，避免切换时闪 */}
-            <img src={blurUrl} alt="" aria-hidden onLoad={() => setBgLoaded(blurUrl)} className={`pointer-events-none absolute inset-0 size-full scale-110 bg-cover bg-center object-cover blur-2xl transition-opacity duration-300 ${bgLoaded === blurUrl ? "opacity-100" : "opacity-0"}`} />
+            {/* 背景：新模糊图加载好之前保留上一张，绝不出现"背景消失"的空档 */}
+            <img
+                src={blurUrl}
+                alt=""
+                aria-hidden
+                onLoad={() => {
+                    setLoadedBg((prev) => (prev.has(blurUrl) ? prev : new Set(prev).add(blurUrl)));
+                    setLastGoodBg(blurUrl);
+                }}
+                className={`pointer-events-none absolute inset-0 size-full scale-110 object-cover blur-2xl transition-opacity duration-300 ${loadedBg.has(blurUrl) ? "opacity-100" : "opacity-0"}`}
+            />
+            {!loadedBg.has(blurUrl) && lastGoodBg ? (
+                <img src={lastGoodBg} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover blur-2xl" />
+            ) : null}
             <div className="pointer-events-none absolute inset-0 bg-[var(--surface-canvas)]/55 dark:bg-black/50" aria-hidden />
 
             {/* 右上：下载 / 关闭 */}
