@@ -11,7 +11,7 @@
  *   下一 run 的规划先请用户确认上一阶段产物（满意继续 / 重画），再推进。
  * - 状态从同会话最近一次带 videoWorkflow 的 run 读出，不依赖前端回传。
  */
-import type { AgentRun } from "./agent-run-store";
+import type { AgentRun, AgentRunQuestion, AgentRunQuestionItem } from "./agent-run-store";
 import { canvasNodeRefs } from "./agent-canvas-tools";
 
 export const VIDEO_WORKFLOW_STAGES = ["direction", "story", "characters", "scenes", "storyboard", "frames", "video", "wrapup"] as const;
@@ -47,8 +47,16 @@ export type VideoWorkflowState = {
     startedRunId: string;
     /** 用户中途换了话题、计划不再走工作流：流程结束（不展示进度、不续跑）。 */
     abandoned?: boolean;
+    /**
+     * 用户在确认上一阶段产物时选了重画，但同一轮里还回答了下一阶段的问题：这些回答留在这里，
+     * 重画完成、用户确认满意后直接使用，不再重复提问；推进到下一阶段后清空。
+     */
+    carriedAnswers?: VideoWorkflowCarriedAnswer[];
     updatedAt: number;
 };
+
+export type VideoWorkflowCarriedAnswer = { question: string; answer: string; stage?: VideoWorkflowStage };
+export const VIDEO_WORKFLOW_MAX_CARRIED_ANSWERS = 8;
 
 export const VIDEO_WORKFLOW_MAX_SHOTS = 12;
 export const VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN = 4;
@@ -63,9 +71,7 @@ export function isVideoWorkflowStage(value: unknown): value is VideoWorkflowStag
 
 /** 同会话最近一次带工作流状态的 run 的状态（按 createdAt 最新）。 */
 export function latestVideoWorkflow(runs: ReadonlyArray<Pick<AgentRun, "id" | "createdAt" | "videoWorkflow">>, excludeRunId?: string) {
-    return [...runs]
-        .filter((run) => run.id !== excludeRunId && run.videoWorkflow)
-        .sort((left, right) => right.createdAt - left.createdAt)[0]?.videoWorkflow;
+    return [...runs].filter((run) => run.id !== excludeRunId && run.videoWorkflow).sort((left, right) => right.createdAt - left.createdAt)[0]?.videoWorkflow;
 }
 
 /** 进行中的工作流：还有下一阶段。 */
@@ -109,7 +115,7 @@ export function videoWorkflowTotalSeconds(shots: readonly VideoWorkflowShot[] | 
  * 计划里的 videoWorkflow 与上一轮状态合并：阶段 / 下一阶段以本轮为准；已完成与跳过的阶段取并集；
  * autopilot 一旦打开保持打开；简报与分镜本轮没写时沿用上一轮；产物只在计划落库时由 withVideoWorkflowArtifacts 写入。
  */
-export function mergeVideoWorkflow(planned: unknown, previous: VideoWorkflowState | undefined, runId: string, now = Date.now()): VideoWorkflowState | undefined {
+export function mergeVideoWorkflow(planned: unknown, previous: VideoWorkflowState | undefined, runId: string, now = Date.now(), questions: readonly AgentRunQuestion[] = []): VideoWorkflowState | undefined {
     const record = planned && typeof planned === "object" && !Array.isArray(planned) ? (planned as Record<string, unknown>) : undefined;
     if (!record || !isVideoWorkflowStage(record.stage)) return undefined;
     const stage = record.stage;
@@ -123,6 +129,7 @@ export function mergeVideoWorkflow(planned: unknown, previous: VideoWorkflowStat
     if (nextStage) completed.delete(nextStage);
     skipped.forEach((item) => completed.delete(item));
     const shots = normalizeVideoWorkflowShots(record.shots);
+    const carriedAnswers = videoWorkflowCarriedAnswers(previous, stage, questions);
     return {
         stage,
         ...(nextStage ? { nextStage } : {}),
@@ -133,8 +140,61 @@ export function mergeVideoWorkflow(planned: unknown, previous: VideoWorkflowStat
         ...(shots.length ? { shots } : previous?.shots?.length ? { shots: previous.shots } : {}),
         artifacts: { ...(previous?.artifacts || {}) },
         startedRunId: isVideoWorkflowActive(previous) ? previous.startedRunId : runId,
+        ...(carriedAnswers.length ? { carriedAnswers } : {}),
         updatedAt: now,
     };
+}
+
+const REDRAW_PATTERN = /重画|重做|重新(生成|画|设计|来)|再画|再来一|换一(张|版|个)|不满意/u;
+const ADVANCE_PATTERN = /满意|继续|确认|可以了|下一步|就这样/u;
+
+/**
+ * 「确认上一阶段产物」类问题：阶段等于待确认阶段（且不是分镜编辑），或候选里同时有推进与重画两类选项。
+ * 这类问题必须单独一次 ask_user，不能和下一阶段的问题放在同一张卡片上。
+ */
+export function isStageConfirmationQuestion(item: Pick<AgentRunQuestionItem, "question" | "options" | "choices" | "stage" | "shots">, confirmStage?: VideoWorkflowStage) {
+    if (item.shots?.length) return false;
+    if (confirmStage && item.stage === confirmStage) return true;
+    const labels = item.choices?.map((choice) => choice.label) || item.options || [];
+    return labels.some((label) => REDRAW_PATTERN.test(label)) && (labels.some((label) => ADVANCE_PATTERN.test(label) && !REDRAW_PATTERN.test(label)) || /确认|满意/u.test(item.question));
+}
+
+/** 回答是不是「要重画」（交给模型决定的不算）。 */
+export function isRedrawAnswer(answer: { answer: string; mode?: string } | undefined) {
+    if (!answer || answer.mode) return false;
+    return REDRAW_PATTERN.test(answer.answer) && !/^(满意|确认|可以)/u.test(answer.answer.trim());
+}
+
+/**
+ * 确认问题与其他问题合在一起时拆开：只留确认问题发给用户，其余问题退回给模型，等用户确认满意后再问。
+ * 没有确认问题、或只有一个问题时原样返回。
+ */
+export function splitStageConfirmationQuestions<T extends Pick<AgentRunQuestionItem, "id" | "question" | "options" | "choices" | "stage" | "shots">>(questions: readonly T[], confirmStage?: VideoWorkflowStage): { questions: T[]; deferred: T[] } {
+    if (questions.length < 2) return { questions: [...questions], deferred: [] };
+    const confirmIndex = questions.findIndex((item) => isStageConfirmationQuestion(item, confirmStage));
+    if (confirmIndex < 0) return { questions: [...questions], deferred: [] };
+    return { questions: [{ ...questions[confirmIndex], id: "q1" }], deferred: questions.filter((_, index) => index !== confirmIndex) };
+}
+
+/**
+ * 重画时保留的其他回答：上一轮待确认、本轮阶段仍是上一轮阶段（= 用户选了重画）时，
+ * 把本 run 里回答过的非确认问题（以及上一轮已保留的）带进工作流状态；推进到下一阶段时清空。
+ */
+export function videoWorkflowCarriedAnswers(previous: VideoWorkflowState | undefined, stage: VideoWorkflowStage, questions: readonly AgentRunQuestion[]): VideoWorkflowCarriedAnswer[] {
+    if (!previous || !videoWorkflowAwaitingConfirmation(previous) || stage !== previous.stage) return [];
+    const fresh = questions.flatMap((question) => {
+        if (!question.answeredAt || question.skipped) return [];
+        const byId = new Map(question.questions.map((item) => [item.id, item]));
+        return (question.answers || []).flatMap((answer): VideoWorkflowCarriedAnswer[] => {
+            const item = byId.get(answer.id);
+            if (!item || isStageConfirmationQuestion(item, previous.stage) || item.shots?.length) return [];
+            const value = answer.mode === "delegate" ? "你来定（按最合理的判断决定）" : answer.mode === "autopilot" ? "剩下的你定" : text(answer.answer, 300);
+            return value ? [{ question: text(item.question, 120), answer: value, ...(item.stage ? { stage: item.stage } : {}) }] : [];
+        });
+    });
+    const merged = new Map<string, VideoWorkflowCarriedAnswer>();
+    [...(previous.carriedAnswers || []), ...fresh].forEach((item) => merged.set(item.question, item));
+    return Array.from(merged.values()).slice(-VIDEO_WORKFLOW_MAX_CARRIED_ANSWERS);
 }
 
 /**
@@ -205,7 +265,7 @@ export function videoWorkflowInstructions() {
         "2.故事梗概：ask_user 给 2–3 个一句话故事构想（label=标题，description=一句话梗概），用户选定或修改后，用 canvasActions 的 create_node(nodeType=text) 新建「创意简报」文本节点（Markdown：类型、时长、画幅、梗概、风格、角色设想），deliverables=[]，nextStage=characters。",
         "3.角色设计：先 ask_user 问角色数量与外形/风格（候选根据梗概生成），再为每个角色规划一个 image 任务「角色设定·<角色名>」：同一张图里同一角色的正面与侧面全身，纯色背景，ratio=16:9，不要文字；nextStage=scenes。",
         "4.场景：同样先问（主要场景与氛围），再为每个主场景规划 image 任务「场景·<名称>」，画幅与视频一致，referenceNodeIds 留空；nextStage=storyboard。",
-        "下一个 run 开始时（上下文 videoWorkflow.awaitingConfirmation 非空）必须先 ask_user 请用户确认上一阶段的产物（stage 为该阶段）：候选里给出「满意，继续下一步」这一类推进选项（recommended）和针对具体产物的重画选项（如「重画角色·小林」）。用户要重画：规划对应 image 任务并把 targetNodeId 设为要重画的节点短 ID，stage 仍是该阶段、nextStage 不变；满意：进入下一阶段。autopilot=true 时跳过确认。",
+        "下一个 run 开始时（上下文 videoWorkflow.awaitingConfirmation 非空）必须先 ask_user 请用户确认上一阶段的产物（stage 为该阶段）：候选里给出「满意，继续下一步」这一类推进选项（recommended）和针对具体产物的重画选项（如「重画角色·小林」）。用户要重画：规划对应 image 任务并把 targetNodeId 设为要重画的节点短 ID，stage 仍是该阶段、nextStage 不变；满意：进入下一阶段。确认问题必须单独作为一次 ask_user 的唯一问题，不要把下一阶段的问题放进同一次 ask_user（会被拆开，其余问题不会发给用户）；用户确认满意后再提下一阶段的问题。autopilot=true 时跳过确认。",
         "5.分镜表：根据简报、角色、场景写出分镜（每镜：title、content 画面内容、shotSize 景别、camera 运镜、seconds 时长、dialogue 台词，总时长贴近用户要的时长，最多 12 镜），用 ask_user 的 shots 字段交给用户编辑（问题如「分镜表如下，可以改时长、增删镜头」，options 给「确认分镜」等，stage=storyboard）。用户回答里的 shots 是最终分镜，以它为准。",
         "6.分镜图：分镜确定后在同一个 run 里用 create_node 新建「分镜表」文本节点（Markdown 表格：镜号、画面、景别、运镜、时长、台词），并为每一镜规划一个 image 任务「分镜图·镜头N」作为该镜视频的首帧，ratio 与视频一致，referenceNodeIds 填已确认的角色设定图与对应场景图的节点短 ID（保持角色一致）；stage=frames，nextStage=video，shots 写最终分镜。",
         "7.生成视频：确认分镜图后，为每一镜按镜号顺序规划一个 video 任务「镜头N·标题」，seconds=该镜时长，ratio 与视频一致，prompt 写该镜画面内容 + 运镜 + 台词/氛围，referenceNodeIds 第一个填该镜分镜图的节点短 ID（作为首帧），可再加角色设定图；服务端会让用户在报价卡上确认后再按镜头顺序生成。stage=video，nextStage=null。",
@@ -227,7 +287,7 @@ export function videoWorkflowNextAction(state: VideoWorkflowState) {
     if (!next) return "流程已结束，按用户本轮的新要求处理；不再继续工作流时 videoWorkflow 填 null。";
     const label = VIDEO_WORKFLOW_STAGE_LABELS[state.stage];
     const confirm = videoWorkflowAwaitingConfirmation(state)
-        ? `第一步先调用 ask_user（stage=${state.stage}）请用户确认「${label}」的产物：一个推进选项（如「满意，继续${VIDEO_WORKFLOW_STAGE_LABELS[next]}」，recommended=true）+ 针对具体产物的重画选项；用户要重画就只规划重画任务（targetNodeId=要重画的节点短 ID，videoWorkflow.stage=${state.stage}，nextStage=${next}），满意才继续下面的步骤。`
+        ? `第一步先调用 ask_user（stage=${state.stage}）请用户确认「${label}」的产物：一个推进选项（如「满意，继续${VIDEO_WORKFLOW_STAGE_LABELS[next]}」，recommended=true）+ 针对具体产物的重画选项；这次 ask_user 只放这一个确认问题，不要合并下一阶段的问题；用户要重画就只规划重画任务（targetNodeId=要重画的节点短 ID，videoWorkflow.stage=${state.stage}，nextStage=${next}），满意才继续下面的步骤。`
         : "";
     const ask = (question: string, plan: string) => (state.autopilot ? `不要提问，直接按最合理的判断${plan}` : `先调用 ask_user（${question}）；拿到回答后${plan}`);
     const steps: Record<VideoWorkflowStage, string> = {
@@ -271,10 +331,16 @@ export function videoWorkflowContextMessage(state: VideoWorkflowState | undefine
         `- 本轮要推进的阶段：${state.nextStage ? `${VIDEO_WORKFLOW_STAGE_LABELS[state.nextStage]}(${state.nextStage})` : "流程已结束"}`,
         `- awaitingConfirmation：${awaiting ? `${awaiting}（先请用户确认这些产物）` : "无"}`,
         `- autopilot（剩下的你定）：${state.autopilot ? "是，不要再提问，直接按最合理的判断推进" : "否"}`,
+        ...(state.carriedAnswers?.length ? ["- 用户已经回答过的问题（确认满意、进入下一阶段时直接使用，不要再问）：", ...state.carriedAnswers.map((item) => `  · ${item.question} → ${item.answer}`)] : []),
         ...(state.brief ? [`- 创作简报：${state.brief}`] : []),
         ...(artifacts.length ? ["- 各阶段产物节点（可作为 referenceNodeIds）：", ...artifacts] : []),
         `- 本轮做法：${videoWorkflowNextAction(state)}`,
-        ...(state.shots?.length ? [`- 当前分镜（共 ${state.shots.length} 镜，${videoWorkflowTotalSeconds(state.shots)} 秒）：`, ...state.shots.map((shot, index) => `  ${index + 1}. ${shot.title}｜${shot.content}｜${shot.shotSize || "-"}｜${shot.camera || "-"}｜${shot.seconds}s｜${shot.dialogue || "-"}`)] : []),
+        ...(state.shots?.length
+            ? [
+                  `- 当前分镜（共 ${state.shots.length} 镜，${videoWorkflowTotalSeconds(state.shots)} 秒）：`,
+                  ...state.shots.map((shot, index) => `  ${index + 1}. ${shot.title}｜${shot.content}｜${shot.shotSize || "-"}｜${shot.camera || "-"}｜${shot.seconds}s｜${shot.dialogue || "-"}`),
+              ]
+            : []),
     ];
     return lines.join("\n");
 }

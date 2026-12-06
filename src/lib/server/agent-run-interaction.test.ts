@@ -240,4 +240,61 @@ describe("结构化提问（模型现场生成候选）", () => {
         expect(content.note).toContain("最终分镜");
         expect(outcome.summary).toContain("1 镜，8 秒");
     });
+
+    it("视频工作流：确认上一阶段与下一阶段的问题合在一起时拆开，只发确认问题，其余退回给模型", async () => {
+        const args = JSON.stringify({
+            questions: [
+                { question: "角色设定图满意吗？", options: [{ label: "满意，继续场景", description: null, recommended: true }, { label: "重画角色·小林", description: null, recommended: null }], multiSelect: null, stage: "characters", shots: null },
+                { question: "主要场景是哪里？", options: [{ label: "海边", description: null, recommended: true }, { label: "城市屋顶", description: null, recommended: null }], multiSelect: null, stage: "scenes", shots: null },
+            ],
+        });
+        let polls = 0;
+        const outcome = await askAgentRunUser("agent-1", "exec-1", args, {
+            pollMs: 1,
+            maxPerRun: 4,
+            videoGuided: true,
+            confirmStage: "characters",
+            sleep: async () => {
+                polls += 1;
+                if (polls === 1) await answerAgentRunQuestion("agent-1", state.run!.questions![0]!.id, [{ id: "q1", answer: "重画角色·小林" }], false);
+            },
+        });
+        expect(state.run?.questions?.[0]?.questions).toEqual([expect.objectContaining({ id: "q1", question: "角色设定图满意吗？", stage: "characters" })]);
+        expect(state.events[0]).toMatchObject({ type: "run.planning.question", data: { questions: [expect.objectContaining({ question: "角色设定图满意吗？" })] } });
+        const content = JSON.parse(outcome.content);
+        expect(content.deferredQuestions).toEqual(["主要场景是哪里？"]);
+        expect(content.deferredNote).toContain("单独提问");
+    });
+
+    it("非视频工作流不拆分；没有确认问题时原样发出", async () => {
+        const args = JSON.stringify({ questions: [{ question: "要几张？", options: ["1 张", "4 张"] }, { question: "什么风格？", options: null }] });
+        let polls = 0;
+        await askAgentRunUser("agent-1", "exec-1", args, {
+            pollMs: 1,
+            videoGuided: true,
+            confirmStage: "characters",
+            sleep: async () => {
+                polls += 1;
+                if (polls === 1) await answerAgentRunQuestion("agent-1", state.run!.questions![0]!.id, [], true);
+            },
+        });
+        expect(state.run?.questions?.[0]?.questions).toHaveLength(2);
+    });
+
+    it("没拆开的合并问题（旧数据 / 识别漏网）：确认题选了重画又答了别的题，告诉模型只规划重画、其他回答已保存", async () => {
+        const args = JSON.stringify({ questions: [{ question: "角色满意吗？", options: ["满意，继续", "重画小林"] }, { question: "主要场景？", options: ["海边", "屋顶"] }] });
+        let polls = 0;
+        const outcome = await askAgentRunUser("agent-1", "exec-1", args, {
+            pollMs: 1,
+            maxPerRun: 4,
+            sleep: async () => {
+                polls += 1;
+                if (polls === 1) await answerAgentRunQuestion("agent-1", state.run!.questions![0]!.id, [{ id: "q1", answer: "重画小林" }, { id: "q2", answer: "海边" }], false);
+            },
+        });
+        const content = JSON.parse(outcome.content);
+        expect(content.note).toContain("只规划重画");
+        expect(content.answers).toEqual([expect.objectContaining({ answer: "重画小林" }), expect.objectContaining({ answer: "海边" })]);
+    });
 });
+

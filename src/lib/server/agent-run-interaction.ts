@@ -16,7 +16,7 @@
 import { nanoid } from "nanoid";
 import type { TextPlanningTool } from "@/lib/server/text-planning-runtime";
 import { getAgentRun, updateAgentRunInteraction, type AgentRun, type AgentRunQuestion, type AgentRunQuestionAnswer, type AgentRunQuestionChoice, type AgentRunQuestionItem, type AgentRunStatus } from "./agent-run-store";
-import { isVideoWorkflowStage, normalizeVideoWorkflowShots, VIDEO_WORKFLOW_STAGES, videoWorkflowTotalSeconds } from "./agent-video-workflow";
+import { isRedrawAnswer, isStageConfirmationQuestion, isVideoWorkflowStage, normalizeVideoWorkflowShots, splitStageConfirmationQuestions, VIDEO_WORKFLOW_STAGES, videoWorkflowTotalSeconds, type VideoWorkflowStage } from "./agent-video-workflow";
 
 export const AGENT_STEER_MAX_CHARS = 1000;
 export const AGENT_STEER_MAX_PER_RUN = 10;
@@ -263,14 +263,31 @@ export async function askAgentRunUser(
     runId: string,
     executionId: string,
     argumentsText: string,
-    options: { signal?: AbortSignal; timeoutMs?: number; pollMs?: number; maxPerRun?: number; now?: () => number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void> } = {},
+    options: {
+        signal?: AbortSignal;
+        timeoutMs?: number;
+        pollMs?: number;
+        maxPerRun?: number;
+        now?: () => number;
+        sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+        /** 视频引导创作：「确认上一阶段产物」的问题必须单独提问，合在一起的问题会被拆开。 */
+        videoGuided?: boolean;
+        /** 本轮待确认的阶段（上一阶段产物还没被确认时）。 */
+        confirmStage?: VideoWorkflowStage;
+    } = {},
 ): Promise<AskUserOutcome> {
     const now = options.now || Date.now;
     const sleep = options.sleep || abortableSleep;
     const timeoutMs = options.timeoutMs ?? AGENT_ASK_USER_TIMEOUT_MS;
     const maxPerRun = options.maxPerRun ?? AGENT_ASK_USER_MAX_PER_RUN;
-    const questions = normalizeAskUserArguments(argumentsText);
-    if (typeof questions === "string") return { status: "invalid", content: JSON.stringify({ error: `${questions}；请修正参数，或按最合理的假设直接给出计划` }), summary: "提问参数无效" };
+    const normalized = normalizeAskUserArguments(argumentsText);
+    if (typeof normalized === "string") return { status: "invalid", content: JSON.stringify({ error: `${normalized}；请修正参数，或按最合理的假设直接给出计划` }), summary: "提问参数无效" };
+    // 确认问题与下一阶段的问题合在一张卡上时，用户选「重画」会让另一半回答失去意义：只发确认问题，其余退回给模型。
+    const split = options.videoGuided ? splitStageConfirmationQuestions(normalized, options.confirmStage) : { questions: normalized, deferred: [] };
+    const questions = split.questions;
+    const deferredNote = split.deferred.length
+        ? { deferredQuestions: split.deferred.map((item) => item.question), deferredNote: "确认上一阶段产物的问题必须单独提问：以上问题这次没有发给用户。用户确认满意后，再用一次 ask_user 提这些问题；用户要重画则先只规划重画。" }
+        : {};
     const id = `ask-${nanoid(8)}`;
     const askedAt = now();
     let limited = false;
@@ -298,13 +315,16 @@ export async function askAgentRunUser(
         if (!latest || latest.executionId !== executionId) throw abortError();
         const question = latest.questions?.find((item) => item.id === id);
         if (question?.answeredAt) {
-            if (question.skipped) return { status: "skipped", content: JSON.stringify({ status: "skipped", note: "用户选择跳过这些问题，请按最合理的假设继续，并在 reply 里说明你的假设。" }), summary: "你选择让 Agent 自行判断" };
-            return { status: "answered", content: JSON.stringify({ status: "answered", answers: describeAnswers(question), ...answerNotes(question) }), summary: `已回答：${answerSummary(question)}` };
+            if (question.skipped) return { status: "skipped", content: JSON.stringify({ status: "skipped", note: "用户选择跳过这些问题，请按最合理的假设继续，并在 reply 里说明你的假设。", ...deferredNote }), summary: "你选择让 Agent 自行判断" };
+            return { status: "answered", content: JSON.stringify({ status: "answered", answers: describeAnswers(question), ...answerNotes(question, options.confirmStage), ...deferredNote }), summary: `已回答：${answerSummary(question)}` };
         }
         // 等待期间的插话视为自由回答：标记问题已回答，插话照常由 drain 标为已读并回灌。
         const freeSteers = (latest.steers || []).filter((steer) => !steer.appliedAt && !steerBaseline.has(steer.id));
         if (freeSteers.length) {
-            const freeText = freeSteers.map((steer) => steer.text).join("\n").slice(0, QUESTION_LIMITS.answerChars);
+            const freeText = freeSteers
+                .map((steer) => steer.text)
+                .join("\n")
+                .slice(0, QUESTION_LIMITS.answerChars);
             await updateAgentRunInteraction(
                 runId,
                 (current) => {
@@ -322,7 +342,7 @@ export async function askAgentRunUser(
                 ["running"],
                 executionId,
             );
-            return { status: "answered", content: JSON.stringify({ status: "answered", freeTextAnswer: freeText }), summary: `已回答：${clip(freeText, 60)}` };
+            return { status: "answered", content: JSON.stringify({ status: "answered", freeTextAnswer: freeText, ...deferredNote }), summary: `已回答：${clip(freeText, 60)}` };
         }
         if (now() >= askedAt + timeoutMs) {
             await updateAgentRunInteraction(
@@ -358,7 +378,13 @@ export async function agentRunInteractionContext(runId: string, executionId: str
         parts.push(
             `你之前向用户提过的问题与回答（不要重复提问）：\n${answered
                 .map((question) => {
-                    const answers = question.skipped ? "用户选择跳过，自行判断" : question.timedOut ? "用户未回答，自行判断" : describeAnswers(question).map((item) => `${item.question}：${item.answer}${"shots" in item && item.shots ? `（最终分镜：${JSON.stringify(item.shots)}）` : ""}`).join("；");
+                    const answers = question.skipped
+                        ? "用户选择跳过，自行判断"
+                        : question.timedOut
+                          ? "用户未回答，自行判断"
+                          : describeAnswers(question)
+                                .map((item) => `${item.question}：${item.answer}${"shots" in item && item.shots ? `（最终分镜：${JSON.stringify(item.shots)}）` : ""}`)
+                                .join("；");
                     return `- ${question.questions.map((item) => item.question).join(" / ")} → ${answers}`;
                 })
                 .join("\n")}`,
@@ -378,9 +404,13 @@ function describeAnswers(question: AgentRunQuestion) {
 }
 
 /** 回答附带的说明：用户选了「剩下的你定」时提醒模型打开 autopilot；交回了分镜时以它为准。 */
-function answerNotes(question: AgentRunQuestion) {
+function answerNotes(question: AgentRunQuestion, confirmStage?: VideoWorkflowStage) {
     const answers = question.answers || [];
     const notes: string[] = [];
+    // 旧数据 / 拆分漏网：确认问题选了重画，同时还回答了别的问题——这些回答由工作流状态保存，重画确认后直接使用。
+    const confirmIds = new Set(question.questions.filter((item) => isStageConfirmationQuestion(item, confirmStage)).map((item) => item.id));
+    const redraw = answers.some((item) => confirmIds.has(item.id) && isRedrawAnswer(item));
+    if (redraw && answers.some((item) => !confirmIds.has(item.id))) notes.push("用户选择重画，同时回答了其他问题：这次只规划重画（videoWorkflow.stage 保持上一阶段）；其他回答已被保存，重画完成、用户确认满意后直接使用，不要再问。");
     if (answers.some((item) => item.mode === "autopilot")) notes.push("用户把剩下的决定都交给你：本轮不要再调用 ask_user，计划里 videoWorkflow.autopilot=true，按最合理的判断继续推进。");
     if (answers.some((item) => item.shots?.length)) notes.push("answers 里的 shots 是用户编辑后的最终分镜（时长、增删都以它为准），后续计划与 videoWorkflow.shots 必须使用它。");
     return notes.length ? { note: notes.join("") } : {};

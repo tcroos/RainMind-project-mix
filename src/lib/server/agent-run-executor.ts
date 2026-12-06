@@ -34,7 +34,7 @@ import { scheduleGenerationTask } from "@/lib/server/generation-task-scheduler";
 import { ModelUnavailableError } from "@/lib/model-availability";
 import { agentUpstreamExcerpt, logAgentUpstreamRaw } from "./agent-run-upstream-log";
 import { previousReviewForPlanner } from "./agent-run-review-correction";
-import { isVideoWorkflowActive, latestVideoWorkflow, mergeVideoWorkflow, normalizeVideoWorkflowStagePlan, publicVideoWorkflow, shouldOfferVideoWorkflow, VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoWorkflowCompletionData, videoWorkflowContextMessage, videoWorkflowInstructions, videoWorkflowPlanNodeIds, withVideoWorkflowArtifacts } from "./agent-video-workflow";
+import { isVideoWorkflowActive, latestVideoWorkflow, videoWorkflowAwaitingConfirmation, mergeVideoWorkflow, normalizeVideoWorkflowStagePlan, publicVideoWorkflow, shouldOfferVideoWorkflow, VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoWorkflowCompletionData, videoWorkflowContextMessage, videoWorkflowInstructions, videoWorkflowPlanNodeIds, withVideoWorkflowArtifacts } from "./agent-video-workflow";
 
 const globalAgentExecutors = globalThis as typeof globalThis & { __vozebProAgentRunControllers?: Map<string, AbortController> };
 const controllers = (globalAgentExecutors.__vozebProAgentRunControllers ??= new Map<string, AbortController>());
@@ -244,7 +244,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         finalTool: agentPlanTool,
                         messages: interaction ? [...planningInput, { role: "user", content: interaction }] : planningInput,
                         drainSteers: () => drainAgentRunSteers(run.id, executionId),
-                        askUser: unsupported ? undefined : (call) => askAgentRunUser(run.id, executionId, call.arguments, { signal: controller.signal, ...(videoGuided ? { maxPerRun: VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN } : {}) }),
+                        askUser: unsupported ? undefined : (call) => askAgentRunUser(run.id, executionId, call.arguments, { signal: controller.signal, ...(videoGuided ? { maxPerRun: VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoGuided: true, ...(activeWorkflow && videoWorkflowAwaitingConfirmation(activeWorkflow) ? { confirmStage: activeWorkflow.stage } : {}) } : {}) }),
                         requestStep: (messages, context) =>
                             requestPlanningStepCall({
                                 origin,
@@ -401,7 +401,9 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             await planningEvents.flush();
         }
         // 本轮工作流状态：计划给出的阶段与上一轮合并；进行中却没再填写 = 用户换了话题，工作流结束。
-        const plannedWorkflow = videoGuided ? mergeVideoWorkflow(plan.videoWorkflow, previousWorkflow, run.id) : undefined;
+        // 用户选了重画时，本 run 里其他问题的回答保存在工作流状态里（见 videoWorkflowCarriedAnswers）。
+        const answeredQuestions = videoGuided && previousWorkflow ? ((await getAgentRun(run.id).catch(() => undefined))?.questions ?? []) : [];
+        const plannedWorkflow = videoGuided ? mergeVideoWorkflow(plan.videoWorkflow, previousWorkflow, run.id, Date.now(), answeredQuestions) : undefined;
         const videoWorkflow = plannedWorkflow || (activeWorkflow ? { ...activeWorkflow, nextStage: undefined, abandoned: true, updatedAt: Date.now() } : undefined);
         if (plan.intent === "conversation") {
             const completed = await updateAgentRunById(

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+    isRedrawAnswer,
+    isStageConfirmationQuestion,
     isVideoWorkflowActive,
+    splitStageConfirmationQuestions,
+    videoWorkflowCarriedAnswers,
     latestVideoWorkflow,
     mergeVideoWorkflow,
     normalizeVideoWorkflowShots,
@@ -150,3 +154,45 @@ describe("只推进阶段的计划", async () => {
         expect(normalizeVideoWorkflowStagePlan("{oops")).toBe("{oops");
     });
 });
+
+describe("确认问题单独提问 / 重画时保留其他回答", () => {
+    const characters: VideoWorkflowState = { stage: "characters", nextStage: "scenes", completedStages: ["direction", "story", "characters"], skippedStages: [], autopilot: false, artifacts: { characters: ["node-b"] }, startedRunId: "run-1", updatedAt: 1 };
+    const confirm = { id: "q1", question: "角色设定满意吗？", options: ["满意，继续场景", "重画角色·小林"], stage: "characters" as const };
+    const scenes = { id: "q2", question: "主要场景是哪里？", options: ["海边", "屋顶"], stage: "scenes" as const };
+
+    it("识别确认问题：阶段等于待确认阶段，或候选同时有推进与重画；分镜编辑题不算", () => {
+        expect(isStageConfirmationQuestion(confirm, "characters")).toBe(true);
+        expect(isStageConfirmationQuestion({ ...confirm, stage: undefined })).toBe(true);
+        expect(isStageConfirmationQuestion(scenes, "characters")).toBe(false);
+        expect(isStageConfirmationQuestion({ id: "q", question: "分镜", stage: "characters", shots: [{ title: "a", content: "b", seconds: 3 }] }, "characters")).toBe(false);
+        expect(isRedrawAnswer({ answer: "重画角色·小林" })).toBe(true);
+        expect(isRedrawAnswer({ answer: "满意，继续场景" })).toBe(false);
+        expect(isRedrawAnswer({ answer: "重画", mode: "delegate" })).toBe(false);
+    });
+
+    it("合并的问题拆开：只留确认问题（重新编号为 q1），其余退回", () => {
+        expect(splitStageConfirmationQuestions([scenes, { ...confirm, id: "q2" }], "characters")).toEqual({ questions: [{ ...confirm, id: "q1" }], deferred: [scenes] });
+        expect(splitStageConfirmationQuestions([confirm], "characters")).toEqual({ questions: [confirm], deferred: [] });
+        expect(splitStageConfirmationQuestions([scenes, { ...scenes, id: "q3" }], "characters").deferred).toEqual([]);
+    });
+
+    it("选了重画：其他问题的回答保存进工作流状态，并出现在下一轮的上下文里；推进到下一阶段后清空", () => {
+        const questions = [{ id: "ask-1", askedAt: 1, expiresAt: 2, answeredAt: 2, questions: [confirm, scenes], answers: [{ id: "q1", answer: "重画角色·小林" }, { id: "q2", answer: "海边" }] }];
+        expect(videoWorkflowCarriedAnswers(characters, "characters", questions)).toEqual([{ question: "主要场景是哪里？", answer: "海边", stage: "scenes" }]);
+        const redraw = mergeVideoWorkflow({ stage: "characters", nextStage: "scenes" }, characters, "run-2", 3, questions)!;
+        expect(redraw.carriedAnswers).toEqual([{ question: "主要场景是哪里？", answer: "海边", stage: "scenes" }]);
+        const withArtifacts = withVideoWorkflowArtifacts(redraw, ["node-b"]);
+        expect(videoWorkflowContextMessage(withArtifacts, snapshot)).toContain("主要场景是哪里？ → 海边");
+        // 重画后再确认满意、进入场景：保留的回答已用过，清空
+        const advanced = mergeVideoWorkflow({ stage: "scenes", nextStage: "storyboard" }, withArtifacts, "run-3", 4, [{ id: "ask-2", askedAt: 1, expiresAt: 2, answeredAt: 2, questions: [{ ...confirm }], answers: [{ id: "q1", answer: "满意，继续场景" }] }])!;
+        expect(advanced.carriedAnswers).toBeUndefined();
+        // 连续重画：保留的回答继续带着
+        const again = mergeVideoWorkflow({ stage: "characters", nextStage: "scenes" }, withArtifacts, "run-3", 4, [])!;
+        expect(again.carriedAnswers).toEqual(redraw.carriedAnswers);
+    });
+
+    it("提示词要求确认问题单独提问", () => {
+        expect(videoWorkflowInstructions()).toContain("确认问题必须单独");
+    });
+});
+
