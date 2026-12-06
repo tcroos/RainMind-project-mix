@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Locator } from "@playwright/test";
 
 import { billingProductsFixture, expectDialogWithinViewport, expectNoHorizontalOverflow, masonryGalleryFixture, masonryLayoutIsReady, openCreativeHistory, readMasonryLayout } from "./responsive-helpers";
+import { openCanvasAgent, closeCanvasAgentIfOpen } from "./canvas-e2e-helpers";
 
 test("creative workspaces remain usable without horizontal overflow in light and dark themes", async ({ page, request }) => {
     const created = await request.post("/api/drama/projects", { data: { title: "E2E 短剧项目", ratio: "9:16" } });
@@ -169,13 +170,13 @@ test("creative workspaces remain usable without horizontal overflow in light and
         if (route === canvasRoute) {
             await expect(page.locator("[data-canvas-surface]")).toHaveCSS("background-color", "rgb(255, 255, 255)");
             if ((page.viewportSize()?.width || 0) <= 768) {
-                await page.getByRole("button", { name: "打开 Agent", exact: true }).click();
+                await openCanvasAgent(page);
                 const agentPanel = page.getByLabel("Canvas Agent 对话面板");
                 await expect(agentPanel).toBeVisible();
                 await expect.poll(async () => Math.round((await agentPanel.boundingBox())?.width || 0)).toBe(page.viewportSize()?.width || 0);
                 await expect(page.getByPlaceholder("描述你想让 Agent 如何操作画布")).toBeVisible();
                 await expectNoHorizontalOverflow(page, `${route} Agent`);
-                await page.getByRole("button", { name: "收起 Agent 面板" }).click();
+                await closeCanvasAgentIfOpen(page);
             }
             await page.locator('[data-node-id="responsive-config"]').click({ position: { x: 32, y: 32 } });
             await expect.poll(() => page.locator('[contenteditable="true"]').evaluate((element) => document.activeElement === element)).toBe(true);

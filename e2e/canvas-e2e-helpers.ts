@@ -51,3 +51,22 @@ export async function expectNoHorizontalOverflow(page: Page, label: string) {
     const widths = await page.evaluate(() => ({ clientWidth: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth }));
     expect(widths.scrollWidth, `${label} document overflow`).toBeLessThanOrEqual(widths.clientWidth + 1);
 }
+
+/**
+ * Agent 面板自 #24 起不再在桌面端自动展开，默认收成右下角呼吸球；需要面板的用例先显式打开。
+ * 已经打开（例如首页种子带入）时直接返回面板。
+ */
+export async function openCanvasAgent(page: Page) {
+    const panel = page.getByLabel("Canvas Agent 对话面板");
+    if (await panel.isVisible().catch(() => false)) return panel;
+    await page.getByRole("button", { name: "打开 Agent 对话", exact: true }).click({ timeout: 20_000 });
+    await expect(panel).toBeVisible({ timeout: 20_000 });
+    return panel;
+}
+
+export async function closeCanvasAgentIfOpen(page: Page) {
+    const close = page.getByRole("button", { name: "关闭 Agent 对话面板" });
+    if (!(await close.isVisible().catch(() => false))) return;
+    await close.click();
+    await expect(close).toBeHidden();
+}

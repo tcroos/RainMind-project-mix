@@ -6,7 +6,7 @@ import { unzipSync } from "fflate";
 import sharp from "sharp";
 
 import { normalizeImagePreviewWidth } from "../src/lib/media-image-variant";
-import { createCanvasProject, deleteCanvasProject, expectCanvasSaved, expectNoHorizontalOverflow, node, readCanvasProject } from "./canvas-e2e-helpers";
+import { createCanvasProject, deleteCanvasProject, expectCanvasSaved, expectNoHorizontalOverflow, node, openCanvasAgent, readCanvasProject } from "./canvas-e2e-helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -191,6 +191,7 @@ test("canvas Agent can reference images beyond the first fifty without stalling"
 
     try {
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
+        await openCanvasAgent(page);
         const panel = page.getByLabel("Canvas Agent 对话面板");
         const composer = panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" });
         await expect(composer).toBeVisible({ timeout: 20_000 });

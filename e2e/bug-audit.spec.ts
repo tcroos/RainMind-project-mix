@@ -18,7 +18,7 @@ test("canvas repairs: existing image regenerates in place without referencing it
             await route.continue();
         });
         await page.goto(`/canvas/${project.id}`);
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         const item = page.locator('[data-node-id="regenerate-image"]');
         await item.click({ position: { x: 40, y: 20 } });
@@ -59,7 +59,7 @@ test("canvas repairs: image and video duplicates retain incoming links and param
     });
     try {
         await page.goto(`/canvas/${project.id}`);
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         for (const id of ["original-image", "original-video"]) {
             await page.locator("[data-canvas-surface]").click({ position: { x: 5, y: 5 } });
@@ -124,7 +124,7 @@ test("canvas video preferences combine sections and synchronize bounded duration
     try {
         await page.goto(`/canvas/${project.id}`);
         await expect(page.getByText("项目正在加载中...", { exact: true })).toHaveCount(0, { timeout: 5000 });
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         await page.locator('[data-node-id="preferences-video"]').click({ position: { x: 30, y: 30 } });
         const panel = page.locator("[data-canvas-node-panel]");
@@ -190,7 +190,7 @@ test("canvas media and editable prompts survive zoom and reload", async ({ page,
         await expect(page.locator("[data-canvas-node-panel]")).toBeVisible();
         await expect(page.getByRole("textbox", { name: "节点提示词" })).toHaveValue(prompt);
         await page.keyboard.press("Escape");
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         await image.click({ position: { x: 20, y: 20 } });
         const input = page.getByRole("textbox", { name: "节点提示词" });
@@ -223,7 +223,7 @@ test("canvas connection edge pans while pointer stays at boundary", async ({ pag
     const project = await createCanvasProject(request, { title: `Edge pan ${randomUUID()}`, viewport: { x: 20, y: 70, k: 1 }, nodes: [node("edge-pan-source", "image", 100, 80, 80, 80, {})], connections: [] });
     try {
         await page.goto(`/canvas/${project.id}`);
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         const surface = page.locator("[data-canvas-surface]");
         const world = page.locator("[data-canvas-world-viewport] > div");
@@ -257,7 +257,7 @@ test("canvas connections: reverse curves, live preview and scaled pointer drop a
     });
     try {
         await page.goto(`/canvas/${project.id}`);
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         const surface = page.locator("[data-canvas-surface]");
         for (const scale of [100, 60]) {
@@ -376,7 +376,7 @@ test("canvas repairs: selected video controls and zoom stay inside canvas", asyn
         const video = videoNode.locator("video");
         await expect(video).toBeVisible();
         await expect(video).not.toHaveAttribute("controls");
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         await videoNode.click({ position: { x: 40, y: 20 } });
         await expect(video).toHaveAttribute("controls", "");
@@ -435,7 +435,7 @@ test("canvas repairs: dragging releases over video controls and after a missed p
         const item = page.locator('[data-node-id="drag-video"]');
         const video = item.locator("video");
         await expect(video).toBeVisible();
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         await item.click({ position: { x: 40, y: 20 } });
         await expect(video).toHaveAttribute("controls", "");
@@ -481,7 +481,7 @@ test("canvas repairs: upload placeholder moves, retries and stays deleted", asyn
     try {
         await page.goto(`/canvas/${project.id}`);
         await expect(page.locator("[data-canvas-surface]")).toBeVisible();
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         await page.route(endpoint, async (route) => {
             if (route.request().method() !== "POST") return route.continue();
@@ -544,7 +544,7 @@ test("canvas interactions: panel dismissal, references, context menu and remembe
     });
     try {
         await page.goto(`/canvas/${project.id}`);
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         const surface = page.locator("[data-canvas-surface]");
         const target = page.locator('[data-node-id="interaction-target"]');
@@ -672,7 +672,7 @@ test("bug audit: keyboard deletion, editing protection, undo and consistent curv
         }
         await page.setViewportSize({ width: 1200, height: 900 });
         await page.goto(`/canvas/${project.id}`);
-        const collapse = page.getByRole("button", { name: "收起 Agent 面板" });
+        const collapse = page.getByRole("button", { name: "关闭 Agent 对话面板" });
         if (await collapse.isVisible()) await collapse.click();
         const selectMode = page.getByRole("button", { name: "切换到框选模式" });
         if (await selectMode.isVisible()) await selectMode.click();
