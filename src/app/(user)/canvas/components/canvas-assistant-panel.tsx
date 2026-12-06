@@ -8,7 +8,7 @@ import { motion } from "motion/react";
 import { canvasZ } from "@/lib/canvas-layers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { nanoid } from "nanoid";
-import { confirmCreativeAgentRun, controlCreativeAgentRun, createCreativeAgentRun, getCreativeAgentRun, listCreativeAgentRuns, retryCreativeAgentTask } from "@/services/api/creative";
+import { confirmCreativeAgentRun, controlCreativeAgentRun, createCreativeAgentRun, getCreativeAgentRun, listCreativeAgentRuns, reportCreativeAgentCanvasApplied, reportCreativeAgentLiveCanvas, retryCreativeAgentTask } from "@/services/api/creative";
 import { updateCreativeConversation } from "@/services/api/creative";
 import { deleteCanvasAssistantConversations } from "@/services/api/canvas-projects";
 import { refreshUserPointsIfSystem } from "@/services/api/points";
@@ -18,6 +18,7 @@ import { CREATIVE_RUN_MODEL_LIMIT, type CreativeGenerationPreferences } from "@/
 import { CreativeAgentControls, CreativeAgentSkillCard, type CreativeAgentModelOption } from "@/components/agent/creative-agent-controls";
 import { useCreativeAgentOptions } from "@/hooks/use-creative-agent-options";
 import { watchCanvasAgentRun } from "./canvas-agent-run-client";
+import { createCanvasLiveReporter, planningCanvasRunIds } from "./canvas-agent-live-canvas";
 import { withCanvasAgentRunWatch } from "./canvas-agent-run-watch-guard";
 import type { CanvasAgentRunStage } from "./canvas-agent-progress";
 import { friendlyAgentError } from "@/components/agent/agent-message-format";
@@ -170,6 +171,14 @@ export function CanvasAssistantPanel({
     useEffect(() => {
         snapshotRef.current = snapshot;
     }, [snapshot]);
+
+    /* 中途读画布：规划阶段画布有改动（哪怕还没自动保存）就同步给规划中的 run，规划只读工具读到的是最新内容 */
+    const liveCanvasReporterRef = useRef<ReturnType<typeof createCanvasLiveReporter> | null>(null);
+    if (!liveCanvasReporterRef.current) liveCanvasReporterRef.current = createCanvasLiveReporter({ post: reportCreativeAgentLiveCanvas });
+    useEffect(() => {
+        liveCanvasReporterRef.current?.update(planningCanvasRunIds(runStatesBySession), () => compactSnapshot(snapshotRef.current));
+    }, [runStatesBySession, snapshot]);
+    useEffect(() => () => liveCanvasReporterRef.current?.dispose(), []);
 
     const activeSession = useMemo(() => localSessions.find((session) => session.id === localActiveSessionId) || localSessions[0] || null, [localActiveSessionId, localSessions]);
     const activeRunState = activeSession ? runStatesBySession[activeSession.id] : undefined;
@@ -390,6 +399,7 @@ export function CanvasAssistantPanel({
             });
             const run = payload.run;
             createdRunId = run.id;
+            liveCanvasReporterRef.current?.markSubmitted(run.id, runSnapshot);
             restoredRunIdsRef.current.add(run.id);
             updateSession(session.id, (current) => ({ ...current, conversationId: run.conversationId }));
             bindSessionRun(session.id, { runId: run.id, assistantMessageId: assistantId, paused: false, stage: planningStage, run });
@@ -463,6 +473,10 @@ export function CanvasAssistantPanel({
                             onApplyOps(ops);
                         },
                         hasNode: (id) => snapshotRef.current.nodes.some((node) => node.id === id),
+                        /* 结果已按顺序应用到画布，由自动保存落库：告诉服务端不必再做画布写回 */
+                        onTerminalApplied: () => {
+                            void reportCreativeAgentCanvasApplied(runId).catch(() => undefined);
+                        },
                     },
                     { signal: controller.signal, resumeFromCursor: true },
                 );

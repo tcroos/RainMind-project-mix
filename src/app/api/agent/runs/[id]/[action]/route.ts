@@ -14,6 +14,7 @@ import { agentTaskExecutionAttempt, agentTaskUnsubmittedVideoQuoteCopyIndexes } 
 import { maintenanceWorkerContext, maintenanceWorkerContextHeaders, requestRuntimeCredential } from "@/lib/server/maintenance-auth";
 import { agentRunPlannedImageTool, mergeAgentImageToolResult, normalizeAgentImageToolReport } from "@/lib/server/agent-run-image-tool-report";
 import { listCreativeRunEvents } from "@/lib/server/creative-runtime-store";
+import { normalizeLiveCanvasSnapshot } from "@/lib/server/agent-run-canvas-snapshot";
 
 export const maxDuration = 2400;
 
@@ -31,10 +32,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const quoteDigest = typeof body?.quoteDigest === "string" ? body.quoteDigest.trim() : "";
     const deleteDigest = typeof body?.deleteDigest === "string" ? body.deleteDigest.trim() : "";
     const status = actions[action];
-    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
+    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool" && action !== "canvas-live" && action !== "canvas-applied") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
     const run = await getAgentRun(id);
     if (!run || (run.userId !== user.id && user.role !== "admin")) return NextResponse.json({ code: 404, data: null, msg: "Agent 任务不存在" }, { status: 404 });
     if (action === "image-tool") return reportAgentImageTool(run, body);
+    if (action === "canvas-live") return reportAgentLiveCanvas(run, body);
+    if (action === "canvas-applied") return reportAgentCanvasApplied(run);
     const needsOwnerCredential = action === "confirm" || action === "resume" || action === "retry" || action === "cancel";
     const ownerCredential = needsOwnerCredential ? resolveAgentRunCredential(request, run, user) : "";
     if (ownerCredential === null) return NextResponse.json({ code: 503, data: null, msg: "管理员代操作需要配置独立 Worker 令牌" }, { status: 503 });
@@ -115,6 +118,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
                           failureStage: undefined,
                           candidateFailures: undefined,
                           videoQuoteDigest: undefined,
+                          liveCanvas: undefined,
+                          canvasClientAppliedAt: undefined,
+                          canvasWriteback: undefined,
                       },
                       { type: "run.retry.requested" },
                       ["failed"],
@@ -331,6 +337,28 @@ function mergeAgentVideoQuotes(originalTasks: AgentRun["tasks"], refreshedTasks:
 }
 
 /** 浏览器回报画布图像工具（run_image_tool）的执行结果：写进 run.imageToolResults 并发 run.image_tool.reported 事件。 */
+/**
+ * 中途读画布：规划期间浏览器把画布当前内容（含尚未自动保存的编辑）推上来，规划的只读工具优先读它。
+ * 只接受画布 run 的规划阶段；快照按提交时同样的规则归一化（节点数、文本长度都有上限），不下发给前端。
+ */
+async function reportAgentLiveCanvas(run: AgentRun, body: unknown) {
+    if (run.surface !== "canvas") return NextResponse.json({ code: 400, data: null, msg: "只有画布任务可以同步画布" }, { status: 400 });
+    if (run.status !== "planning" && run.status !== "running") return NextResponse.json({ code: 409, data: null, msg: "任务已不在规划阶段" }, { status: 409 });
+    const snapshot = normalizeLiveCanvasSnapshot((body as { snapshot?: unknown } | null)?.snapshot, run.projectId);
+    if (!snapshot) return NextResponse.json({ code: 400, data: null, msg: "画布快照无效" }, { status: 400 });
+    const updated = await updateAgentRunById(run.id, { liveCanvas: { snapshot, reportedAt: Date.now() } }, undefined, ["planning", "running"]);
+    if (!updated) return NextResponse.json({ code: 409, data: null, msg: "任务已不在规划阶段" }, { status: 409 });
+    return NextResponse.json({ code: 0, data: { accepted: true }, msg: "OK" });
+}
+
+/** 浏览器已把本 run 的结果应用到画布：服务端写回据此跳过，结果交给画布自动保存。 */
+async function reportAgentCanvasApplied(run: AgentRun) {
+    if (run.surface !== "canvas") return NextResponse.json({ code: 400, data: null, msg: "只有画布任务需要回报" }, { status: 400 });
+    if (run.canvasClientAppliedAt || run.canvasWriteback) return NextResponse.json({ code: 0, data: { accepted: true }, msg: "OK" });
+    const updated = await updateAgentRunById(run.id, { canvasClientAppliedAt: Date.now() }, undefined, ["planning", "running", "awaiting_confirmation", "paused", "completed", "failed", "cancelled"]);
+    return NextResponse.json({ code: 0, data: { accepted: Boolean(updated) }, msg: "OK" });
+}
+
 async function reportAgentImageTool(run: AgentRun, body: unknown) {
     const report = normalizeAgentImageToolReport(body);
     if (typeof report === "string") return NextResponse.json({ code: 400, data: null, msg: report }, { status: 400 });

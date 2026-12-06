@@ -58,6 +58,21 @@ describe("规划只读工具的数据来源", () => {
         expect(page.content).toContain("画布在提交后已保存了更新版本");
     });
 
+    it("规划期间浏览器推来的未保存画布比数据库版本新时优先读它；数据库更新时再以数据库为准", async () => {
+        const liveNodes = [{ id: "text-2", type: "text", title: "文案 2", x: 0, y: 0, metadata: { content: "还没保存的改动" } }, { id: "draft", type: "text", title: "草稿", metadata: { content: "刚加的" } }];
+        const savedProject = async () => ({ updatedAt: new Date(20_000).toISOString(), title: "已保存", nodes: [{ id: "text-2", type: "text", title: "文案 2", position: { x: 0, y: 0 }, width: 1, height: 1, metadata: { content: "保存过的旧文案" } }], connections: [] });
+        const newer = await loadPlannerCanvasView({ ...run(10_000), liveCanvas: { snapshot: { title: "发布会", nodes: liveNodes, connections: [] }, reportedAt: 25_000 } }, savedProject as never);
+        expect(newer.source).toBe("live");
+        expect(newer.nodes.find((node) => node.id === "text-2")).toMatchObject({ ref: "n2", metadata: { content: "还没保存的改动" } });
+        expect(newer.nodes.find((node) => node.id === "draft")).toMatchObject({ addedAfterSubmit: true });
+        const page = await executePlannerReadTool("read_canvas", "{}", { loadView: async () => newer, loadImage: async () => "" });
+        expect(page.content).toContain("尚未保存");
+        const older = await loadPlannerCanvasView({ ...run(10_000), liveCanvas: { snapshot: { nodes: liveNodes }, reportedAt: 15_000 } }, savedProject as never);
+        expect(older.source).toBe("saved");
+        const stale = await loadPlannerCanvasView({ ...run(30_000), liveCanvas: { snapshot: { nodes: liveNodes }, reportedAt: 20_000 } });
+        expect(stale.source).toBe("submitted");
+    });
+
     it("没有选区时不重复存一份完整快照（规划快照本身就是完整的）", () => {
         expect(canvasFullReadSnapshot({ ...submission, selectedNodeIds: [] })).toBeUndefined();
         expect(canvasFullReadSnapshot(submission)!.selectedNodeIds).toEqual(["img-1"]);

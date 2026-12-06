@@ -486,3 +486,37 @@ describe("Agent Run image tool report", () => {
     });
 });
 
+describe("Agent Run live canvas and applied acknowledgement", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.currentUser.mockResolvedValue({ id: "user", role: "user" });
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ id: "run", userId: "user", surface: "canvas", status: "planning", tasks: [], assetIds: [], ...patch }));
+    });
+
+    const post = (action: string, body: unknown) => POST(new Request(`http://localhost/api/agent/runs/run/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: "run", action }) });
+
+    it("stores the browser's unsaved canvas while the run is planning, and refuses it afterwards", async () => {
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", projectId: "p", status: "planning", tasks: [], assetIds: [] });
+        const response = await post("canvas-live", { snapshot: { title: "t", nodes: [{ id: "a", type: "text", title: "文案", metadata: { content: "未保存" } }], connections: [] } });
+        expect(response.status).toBe(200);
+        const patch = mocks.updateAgentRunById.mock.calls[0]![1] as { liveCanvas: { snapshot: { nodes: Array<{ id: string; metadata: { content?: string } }> }; reportedAt: number } };
+        expect(patch.liveCanvas.snapshot.nodes[0]).toMatchObject({ id: "a", metadata: { content: "未保存" } });
+        expect(patch.liveCanvas.reportedAt).toBeGreaterThan(0);
+        expect((await post("canvas-live", { snapshot: "bad" })).status).toBe(400);
+
+        mocks.updateAgentRunById.mockClear();
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", tasks: [], assetIds: [] });
+        expect((await post("canvas-live", { snapshot: { nodes: [] } })).status).toBe(409);
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+    });
+
+    it("records that the browser applied the results once", async () => {
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", tasks: [], assetIds: [] });
+        expect((await post("canvas-applied", {})).status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", { canvasClientAppliedAt: expect.any(Number) }, undefined, expect.arrayContaining(["completed"]));
+        mocks.updateAgentRunById.mockClear();
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", canvasClientAppliedAt: 1, tasks: [], assetIds: [] });
+        expect((await post("canvas-applied", {})).status).toBe(200);
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+    });
+});

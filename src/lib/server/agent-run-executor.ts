@@ -200,7 +200,11 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             modelConnected = true;
             return updateAgentRunById(run.id, { timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), plannerFirstByteAt: Date.now() } }, { type: "run.planning.model_connected" }, ["running"], executionId).then(() => undefined);
         };
-        const plannerView = () => loadPlannerCanvasView(claimed, (projectId, userId) => getCanvasProject(projectId, userId));
+        // 每次只读工具调用都重新取 run：浏览器在规划期间推送的未保存画布（liveCanvas）随时可能更新。
+        const plannerView = async () => {
+            const liveCanvas = claimed.surface === "canvas" ? await getAgentRun(run.id).then((latest) => latest?.liveCanvas).catch(() => undefined) : undefined;
+            return loadPlannerCanvasView({ ...claimed, ...(liveCanvas ? { liveCanvas } : {}) }, (projectId, userId) => getCanvasProject(projectId, userId));
+        };
         let plan: Awaited<ReturnType<typeof parseAgentPlanCall>> | undefined;
         let canvasPlan: AgentCanvasActionPlan = { ops: [], readSummaries: [], imageTools: [] };
         let planningLoop: PlanningLoopAudit | undefined;

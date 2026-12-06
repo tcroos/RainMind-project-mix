@@ -113,6 +113,13 @@ export function canvasFullReadSnapshot(snapshot: unknown, authoritativeProjectId
     return { ...full, selectedNodeIds: selectedNodeIds.filter((id) => present.has(id)), analysis: { ...full.analysis, selectedNodeTypes } };
 }
 
+/** 规划期间浏览器推送的画布：与提交时的完整快照同一套归一化（不按选区裁剪），节点为空或格式不对时返回 undefined。 */
+export function normalizeLiveCanvasSnapshot(snapshot: unknown, authoritativeProjectId?: string): AgentRunCanvasSnapshot | undefined {
+    const source = record(snapshot);
+    if (!Array.isArray(source.nodes)) return undefined;
+    return normalizeAgentRunCanvasSnapshot({ ...source, selectedNodeIds: [] }, authoritativeProjectId);
+}
+
 export function agentRunCanvasSnapshot(snapshot: unknown): AgentRunCanvasSnapshot {
     return isAgentRunCanvasSnapshot(snapshot) ? snapshot : normalizeAgentRunCanvasSnapshot(snapshot);
 }

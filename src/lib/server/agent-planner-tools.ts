@@ -55,7 +55,8 @@ export function isAgentPlannerReadTool(name: string): name is AgentPlannerReadTo
 
 export type PlannerCanvasNode = AgentRunCanvasSnapshotNode & { addedAfterSubmit?: boolean };
 export type PlannerCanvasView = {
-    source: "submitted" | "saved";
+    /** submitted＝提交时快照；saved＝之后保存的数据库版本；live＝浏览器在规划期间推送的未保存画布（三者取最新）。 */
+    source: "submitted" | "saved" | "live";
     savedAt?: string;
     title: string;
     selectedNodeRefs: string[];
@@ -64,7 +65,7 @@ export type PlannerCanvasView = {
     removedNodeRefs: string[];
 };
 
-type RunLike = { snapshot?: unknown; canvasReadSnapshot?: unknown; projectId?: string; userId: string; createdAt: number };
+type RunLike = { snapshot?: unknown; canvasReadSnapshot?: unknown; liveCanvas?: { snapshot: unknown; reportedAt: number }; projectId?: string; userId: string; createdAt: number };
 export type PlannerCanvasLoader = (projectId: string, userId: string) => Promise<Pick<CanvasProject, "updatedAt" | "title" | "nodes" | "connections"> | null>;
 
 /** 组装工具读取的画布视图：提交时完整快照；数据库版本保存时间晚于提交时间时改用数据库版本（短 ID 沿用提交快照）。 */
@@ -73,32 +74,44 @@ export async function loadPlannerCanvasView(run: RunLike, loadProject?: PlannerC
     const refById = new Map(submitted.nodes.flatMap((node) => (node.ref ? [[node.id, node] as const] : [])));
     const selectedNodeRefs = submitted.selectedNodeIds.flatMap((id) => (refById.get(id)?.ref ? [refById.get(id)!.ref!] : []));
     const base: PlannerCanvasView = { source: "submitted", title: submitted.title, selectedNodeRefs, nodes: submitted.nodes, connections: submitted.connections, removedNodeRefs: [] };
-    if (!loadProject || !run.projectId) return base;
+    const live = run.liveCanvas && Number.isFinite(run.liveCanvas.reportedAt) && run.liveCanvas.reportedAt > run.createdAt ? run.liveCanvas : undefined;
+    const fromLatest = (latest: AgentRunCanvasSnapshot, source: "saved" | "live", savedAt: string): PlannerCanvasView => {
+        const latestIds = new Set(latest.nodes.map((node) => node.id));
+        const nodes = latest.nodes.map((node): PlannerCanvasNode => {
+            const known = refById.get(node.id);
+            const { ref: _ref, label: _label, ...rest } = node;
+            return known ? { ...rest, ref: known.ref, ...(known.label ? { label: known.label } : {}) } : { ...rest, addedAfterSubmit: true };
+        });
+        return {
+            source,
+            savedAt,
+            title: latest.title || submitted.title,
+            selectedNodeRefs,
+            nodes,
+            connections: latest.connections,
+            removedNodeRefs: submitted.nodes.filter((node) => node.ref && !latestIds.has(node.id)).map((node) => node.ref!),
+        };
+    };
+    const liveView = () => fromLatest(normalizeAgentRunCanvasSnapshot({ ...record(live!.snapshot), selectedNodeIds: [] }), "live", new Date(live!.reportedAt).toISOString());
+    if (!loadProject || !run.projectId) return live ? liveView() : base;
     let project: Awaited<ReturnType<PlannerCanvasLoader>> = null;
     try {
         project = await loadProject(run.projectId, run.userId);
     } catch (error) {
         console.warn("Agent planner canvas reload failed, using the submitted snapshot", error instanceof Error ? error.message : error);
-        return base;
+        return live ? liveView() : base;
     }
     const savedAt = project ? Date.parse(project.updatedAt) : NaN;
-    if (!project || !Number.isFinite(savedAt) || savedAt <= run.createdAt) return base;
+    const savedIsNewer = Boolean(project) && Number.isFinite(savedAt) && savedAt > run.createdAt;
+    // 浏览器推送的未保存画布比数据库版本新时优先用它（读到用户刚改、还没自动保存的内容）。
+    if (live && (!savedIsNewer || live.reportedAt >= savedAt)) return liveView();
+    if (!project || !savedIsNewer) return base;
     const saved = normalizeAgentRunCanvasSnapshot({ title: project.title, selectedNodeIds: [], nodes: (project.nodes || []).map(projectNodeRecord), connections: project.connections || [] });
-    const savedIds = new Set(saved.nodes.map((node) => node.id));
-    const nodes = saved.nodes.map((node): PlannerCanvasNode => {
-        const known = refById.get(node.id);
-        const { ref: _ref, label: _label, ...rest } = node;
-        return known ? { ...rest, ref: known.ref, ...(known.label ? { label: known.label } : {}) } : { ...rest, addedAfterSubmit: true };
-    });
-    return {
-        source: "saved",
-        savedAt: project.updatedAt,
-        title: saved.title || submitted.title,
-        selectedNodeRefs,
-        nodes,
-        connections: saved.connections,
-        removedNodeRefs: submitted.nodes.filter((node) => node.ref && !savedIds.has(node.id)).map((node) => node.ref!),
-    };
+    return fromLatest(saved, "saved", project.updatedAt);
+}
+
+function record(value: unknown): Record<string, unknown> {
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 function projectNodeRecord(node: CanvasProject["nodes"][number]) {
@@ -187,7 +200,7 @@ function readCanvas(view: PlannerCanvasView, args: Record<string, unknown>): Pla
         nodes: items.map((node) => nodeOverview(node)),
         connections: view.connections.filter((item) => pageIds.has(item.fromNodeId) && pageIds.has(item.toNodeId)).map((item) => ({ from: refOf.get(item.fromNodeId), to: refOf.get(item.toNodeId) })),
     };
-    return { ok: true, content: JSON.stringify(payload), summary: `已浏览第 ${page}/${pageCount} 页，${items.length} 个节点${view.source === "saved" ? "（画布已保存的最新版本）" : ""}` };
+    return { ok: true, content: JSON.stringify(payload), summary: `已浏览第 ${page}/${pageCount} 页，${items.length} 个节点${view.source === "saved" ? "（画布已保存的最新版本）" : view.source === "live" ? "（画布当前未保存的最新内容）" : ""}` };
 }
 
 function readNodes(view: PlannerCanvasView, nodes: PlannerCanvasNode[], notFound: string[]): PlannerToolResult {
@@ -264,6 +277,7 @@ function nodeOverview(node: PlannerCanvasNode) {
 }
 
 function sourceNote(view: PlannerCanvasView) {
+    if (view.source === "live") return "用户在提交后又编辑了画布（尚未保存），以下为浏览器同步来的最新内容";
     return view.source === "saved" ? "画布在提交后已保存了更新版本，以下为最新保存的内容" : "提交时的画布";
 }
 

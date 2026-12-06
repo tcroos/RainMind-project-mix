@@ -125,6 +125,12 @@ export type AgentRun = {
     correctionRound?: number;
     /** 画布图像工具（run_image_tool）在浏览器里的执行结果回写；最多保留最近 20 条。 */
     imageToolResults?: AgentRunImageToolResult[];
+    /** 规划期间浏览器推送的画布当前内容（含尚未自动保存的编辑），只给规划只读工具读；不下发给前端。 */
+    liveCanvas?: { snapshot: unknown; reportedAt: number };
+    /** 浏览器确认已把本 run 的最终结果应用到画布（之后由画布自动保存落库），服务端据此跳过结果写回。 */
+    canvasClientAppliedAt?: number;
+    /** 服务端画布写回：run 结束而没有浏览器接手时，把结果节点直接写进画布项目。 */
+    canvasWriteback?: AgentRunCanvasWriteback;
     plannerContext?: AgentRunPlannerContextSummary;
     promptSchemaVersion?: typeof AGENT_REQUEST_SCHEMA;
     promptTransport?: "json" | "legacy";
@@ -141,6 +147,7 @@ export type AgentRun = {
     updatedAt: number;
 };
 export type AgentRunDecision = { label: string; value: string; reason: string };
+export type AgentRunCanvasWriteback = { status: "written" | "skipped" | "failed"; reason?: string; nodeIds?: string[]; at: number };
 export type AgentRunImageToolResult = { nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string; reportedAt: number };
 export type AgentRunCancellation = {
     requestedAt: number;
@@ -259,6 +266,12 @@ export async function getAgentRunByClientRequestId(userId: string, clientRequest
 }
 
 export async function setAgentRunStatus(run: AgentRun, status: AgentRunStatus) {
+    const updated = await setAgentRunStatusRecord(run, status);
+    scheduleCanvasWritebackOnTerminal(updated);
+    return updated;
+}
+
+async function setAgentRunStatusRecord(run: AgentRun, status: AgentRunStatus) {
     return mutateCreativeRun<AgentRun>(
         run.id,
         TTL,
@@ -311,6 +324,9 @@ export async function updateAgentRunById(
             | "reviewAttempts"
             | "correctionRound"
             | "imageToolResults"
+            | "liveCanvas"
+            | "canvasClientAppliedAt"
+            | "canvasWriteback"
             | "plannerContext"
             | "promptSchemaVersion"
             | "promptTransport"
@@ -334,7 +350,7 @@ export async function updateAgentRunById(
     expectedExecutionId?: string,
     expectedVideoQuoteDigest?: string,
 ) {
-    return mutateCreativeRun<AgentRun>(
+    const updated = await mutateCreativeRun<AgentRun>(
         id,
         TTL,
         (current) => {
@@ -345,6 +361,20 @@ export async function updateAgentRunById(
         allowedStatuses,
         expectedExecutionId,
     );
+    if (patch.status) scheduleCanvasWritebackOnTerminal(updated);
+    return updated;
+}
+
+const TERMINAL_AGENT_RUN_STATUSES = new Set<AgentRunStatus>(["completed", "failed", "cancelled"]);
+
+/** 画布 run 进入终态时排一次服务端写回（宽限期后检查浏览器是否已接手；动态引入避免循环依赖）。 */
+function scheduleCanvasWritebackOnTerminal(run: AgentRun | null | undefined) {
+    if (!run || run.surface !== "canvas" || !run.projectId || !TERMINAL_AGENT_RUN_STATUSES.has(run.status) || run.canvasWriteback) return;
+    // VOZEB_PRO_AGENT_CANVAS_WRITEBACK=0 关闭服务端写回（只靠浏览器应用 + 打开画布时 B1 重放）；单测环境默认不排定时器。
+    if (process.env.VOZEB_PRO_AGENT_CANVAS_WRITEBACK === "0" || (process.env.VITEST && process.env.VOZEB_PRO_AGENT_CANVAS_WRITEBACK !== "1")) return;
+    void import("./agent-run-canvas-writeback")
+        .then((module) => module.scheduleAgentRunCanvasWriteback(run.id))
+        .catch((error: unknown) => console.error("Agent canvas writeback scheduling failed", error instanceof Error ? error.message : error));
 }
 
 export async function updateAgentRunTaskById(id: string, taskId: string, patch: Partial<AgentRunTask>, eventType: string, expectedExecutionId: string) {

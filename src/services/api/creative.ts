@@ -140,6 +140,20 @@ export function reportCreativeAgentImageTool(runId: string, report: { nodeId: st
     }).then((data) => data.run);
 }
 
+/** 规划期间把画布当前内容（含未保存编辑）同步给 run，规划只读工具优先读它。 */
+export function reportCreativeAgentLiveCanvas(runId: string, snapshot: unknown) {
+    return request<{ accepted: boolean }>(`/api/agent/runs/${encodeURIComponent(runId)}/canvas-live`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ snapshot }),
+    });
+}
+
+/** 浏览器已把 run 的最终结果应用到画布：服务端据此跳过画布写回。 */
+export function reportCreativeAgentCanvasApplied(runId: string) {
+    return request<{ accepted: boolean }>(`/api/agent/runs/${encodeURIComponent(runId)}/canvas-applied`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+}
+
 export function getCreativeAgentRun(runId: string) {
     return request<{ run: CreativeAgentRun }>(`/api/agent/runs/${encodeURIComponent(runId)}`).then((data) => data.run);
 }

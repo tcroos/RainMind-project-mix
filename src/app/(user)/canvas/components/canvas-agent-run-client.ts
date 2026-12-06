@@ -28,6 +28,11 @@ type RunHandlers = {
      * 只在确有过程内容时调用；不传则不处理这些事件（如关页期间已结束 run 的结果重放）。
      */
     onProcess?: (process: CanvasAgentProcess) => void;
+    /**
+     * 终态事件经实时流按顺序送达（之前的结果 ops 都已交给 onOps）时调用：调用方据此回报服务端「浏览器已接手结果」，
+     * 服务端就不再做画布写回。经 REST 对账得知终态时不调用（那时结果 ops 不一定都到了）。
+     */
+    onTerminalApplied?: () => void;
 };
 
 export type CanvasAgentDecision = { label: string; value: string; reason?: string };
@@ -268,17 +273,20 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         listen("run.completed", (event) => {
             const payload = read<{ data?: { reply?: string } }>(event);
             handlers.onAssistant(payload.data?.reply || "创作计划与后台生成任务已全部完成。", latestOutput);
+            handlers.onTerminalApplied?.();
             finish();
         });
         listen("run.failed", (event) => {
             const payload = read<{ data?: { message?: string } }>(event);
             if (!latestFailedTask) handlers.onAssistant(payload.data?.message || "Agent 执行失败", { runId, title: "Agent 执行失败" });
+            handlers.onTerminalApplied?.();
             finish();
         });
         listen("run.cancelled", (event) => {
             const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
             if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             handlers.onAssistant("Agent 任务已取消。");
+            handlers.onTerminalApplied?.();
             finish();
         });
         listen("run.paused", () => {
