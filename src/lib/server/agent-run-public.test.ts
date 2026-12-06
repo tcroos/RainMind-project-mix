@@ -184,3 +184,45 @@ function baseRun() {
         updatedAt: 1,
     };
 }
+
+describe("规划过程事件公开层", () => {
+    const event = (type: string, data: unknown) => ({ id: "7", runId: "run", type, data, createdAt: 1 });
+
+    it("放行思考增量、工具步骤摘要与计划草稿，字段受白名单与长度限制", () => {
+        expect(publicAgentRunEvent(event("run.planning.thinking", { text: "先看画布".repeat(800), round: 1, prompt: "系统提示词" })).data).toEqual({ text: "先看画布".repeat(800).slice(0, 2000), round: 1 });
+        expect(publicAgentRunEvent(event("run.planning.tool_call", { id: "c1", name: "read_nodes", summary: "读取画布 3 个节点", arguments: '{"nodeIds":["n1"]}', round: 0 })).data).toEqual({
+            id: "c1",
+            name: "read_nodes",
+            summary: "读取画布 3 个节点",
+            round: 0,
+        });
+        expect(publicAgentRunEvent(event("run.planning.tool_result", { id: "c1", name: "read_nodes", summary: "已读取 3 个节点", ok: true, content: "节点原文……", round: 0 })).data).toEqual({
+            id: "c1",
+            name: "read_nodes",
+            summary: "已读取 3 个节点",
+            ok: true,
+            round: 0,
+        });
+        expect(publicAgentRunEvent(event("run.planning.tool_call", { id: "c2", name: "internal_secret_tool", summary: "x" })).data).toMatchObject({ name: "tool" });
+        expect(publicAgentRunEvent(event("run.planning.plan_item", { kind: "deliverable", index: 0, type: "image", title: "主".repeat(120), prompt: "完整提示词", model: "secret-model" })).data).toEqual({
+            kind: "deliverable",
+            index: 0,
+            type: "image",
+            title: `${"主".repeat(79)}…`,
+        });
+        expect(publicAgentRunEvent(event("run.planning.plan_item", { kind: "pointsCost", index: 0, title: "x" })).data).toBeUndefined();
+        expect(publicAgentRunEvent(event("run.planning.plan_draft_reset", { reason: "final", items: [{ kind: "canvasAction", index: 0, type: "update_node", title: "改文案", content: "原文" }, { kind: "bad" }] })).data).toEqual({
+            reason: "final",
+            items: [{ kind: "canvasAction", index: 0, type: "update_node", title: "改文案" }],
+        });
+    });
+
+    it("其余规划事件仍不下发 data（校验细节、计费、Skill 正文都不外泄）", () => {
+        expect(publicAgentRunEvent(event("run.planning.repairing", { issues: [{ path: "$.x", message: "内部校验" }] })).data).toBeUndefined();
+        expect(publicAgentRunEvent(event("run.planning.model_connected", { pointsCost: 1 })).data).toBeUndefined();
+        expect(publicAgentRunEvent(event("run.planning.thinking", { text: "" })).data).toBeUndefined();
+        const serialized = JSON.stringify(publicAgentRunEvent(event("run.planning.tool_result", { id: "c", name: "read_canvas", summary: "已浏览", ok: true, pointsCost: 3, pointsRecordId: "p", skillInstructions: "Skill 正文" })));
+        expect(serialized).not.toContain("pointsCost");
+        expect(serialized).not.toContain("Skill 正文");
+    });
+});

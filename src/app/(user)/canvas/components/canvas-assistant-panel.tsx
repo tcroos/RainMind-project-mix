@@ -21,6 +21,7 @@ import { watchCanvasAgentRun } from "./canvas-agent-run-client";
 import { withCanvasAgentRunWatch } from "./canvas-agent-run-watch-guard";
 import type { CanvasAgentRunStage } from "./canvas-agent-progress";
 import { friendlyAgentError } from "@/components/agent/agent-message-format";
+import { compactCanvasAgentProcess } from "./canvas-agent-process";
 import { AgentChatComposer, AgentChatMessage } from "./canvas-agent-chat-ui";
 import { useCanvasAgentAttachments } from "./use-canvas-agent-attachments";
 import { useCanvasAgentMessageScroll } from "./use-canvas-agent-message-scroll";
@@ -272,7 +273,7 @@ export function CanvasAssistantPanel({
     };
 
     /* 给计划回执（assistantId 那条消息）挂决策摘要 / 复盘建议；消息还没出现时先建一条空正文的回执，后续文案 upsert 会合并保留这些字段 */
-    const attachRunNotes = (sessionId: string, assistantId: string, runId: string, notes: Pick<CanvasAssistantMessage, "decisions" | "review">) => {
+    const attachRunNotes = (sessionId: string, assistantId: string, runId: string, notes: Pick<CanvasAssistantMessage, "decisions" | "review" | "process">) => {
         updateSession(sessionId, (session) => {
             const exists = session.messages.some((item) => item.id === assistantId);
             return {
@@ -455,6 +456,8 @@ export function CanvasAssistantPanel({
                         },
                         onDecisions: (decisions) => attachRunNotes(sessionId, assistantId, runId, { decisions }),
                         onReview: (review) => attachRunNotes(sessionId, assistantId, runId, { review }),
+                        /* 过程区整体替换：断线续传 / 刷新重放得到同一份状态，不会重复追加思考 */
+                        onProcess: (process) => attachRunNotes(sessionId, assistantId, runId, { process: compactCanvasAgentProcess(process) }),
                         /* 断点续看：游标之前的事件只补齐画布上缺失的节点，不重复写对话、不覆盖已有节点 */
                         onReplayOps: (ops) => {
                             onApplyOps(ops);
@@ -741,7 +744,7 @@ export function CanvasAssistantPanel({
                             {visibleMessages.map((message) => (
                                 <div key={message.id} className="space-y-1">
                                     <AgentChatMessage
-                                        item={assistantMessageToChatMessage(message)}
+                                        item={assistantMessageToChatMessage(message, { liveProcess: Boolean(isRunning && activeRunState?.assistantMessageId === message.id) })}
                                         theme={theme}
                                         user={user}
                                         onLocateNode={locateResultNode}

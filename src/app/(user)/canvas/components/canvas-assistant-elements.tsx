@@ -20,6 +20,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 import { watchCanvasAgentRun } from "./canvas-agent-run-client";
 import type { CanvasAgentRunStage } from "./canvas-agent-progress";
 import { formatAgentMessageText, friendlyAgentError } from "@/components/agent/agent-message-format";
+import { hasCanvasAgentProcessContent } from "./canvas-agent-process";
 import { AgentChatComposer, AgentChatMessage, AgentPanelTabs, AgentWorkingMessage, type CanvasAgentChatMessage } from "./canvas-agent-chat-ui";
 import { CANVAS_AGENT_PANEL_MOTION_MS } from "./canvas-agent-panel-motion";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantMessage, type CanvasAssistantReference, type CanvasAssistantSession, type CanvasNodeData } from "../types";
@@ -238,7 +239,7 @@ export function assistantImageReferenceLabel(references: CanvasAssistantReferenc
     return imageIndex >= 0 ? imageReferenceLabel(imageIndex) : undefined;
 }
 
-export function assistantMessageToChatMessage(message: CanvasAssistantMessage): CanvasAgentChatMessage {
+export function assistantMessageToChatMessage(message: CanvasAssistantMessage, options: { liveProcess?: boolean } = {}): CanvasAgentChatMessage {
     const attachments = message.references?.flatMap((item) => (item.dataUrl ? [{ id: item.id, name: item.title, url: item.dataUrl, type: item.type === CanvasNodeType.Video ? ("video" as const) : ("image" as const) }] : []));
     return {
         id: message.id,
@@ -250,6 +251,8 @@ export function assistantMessageToChatMessage(message: CanvasAssistantMessage): 
         ...(attachments?.length ? { attachments } : {}),
         ...(message.decisions?.length ? { decisions: message.decisions } : {}),
         ...(message.review ? { review: message.review } : {}),
+        /* 过程区只在本条消息对应的 run 仍在本页运行时才算「进行中」：存下来的旧过程（关页时没收尾）一律按已结束折叠展示 */
+        ...(message.process && hasCanvasAgentProcessContent(message.process) ? { process: { ...message.process, active: Boolean(options.liveProcess && message.process.active) } } : {}),
     };
 }
 
@@ -273,7 +276,25 @@ export function buildAssistantReferences(nodes: CanvasNodeData[], selectedNodeId
         .filter((item): item is CanvasAssistantReference => Boolean(item));
 }
 
+/** 快照请求体上限 512KB（服务端校验），带上选区外节点全文时留出余量；超出就退回只发轮廓。 */
+const FULL_SNAPSHOT_MAX_BYTES = 448 * 1024;
+
+/**
+ * 提交给 Agent 的画布快照。有选区时选区外节点在规划上下文里只算轮廓（服务端裁剪），但仍附带其文本内容，
+ * 供规划阶段的只读工具（read_nodes / read_canvas）按需读取；体积超限时退回不带文本的轮廓。
+ */
 export function compactSnapshot(snapshot: CanvasAgentSnapshot) {
+    const full = compactSnapshotWith(snapshot, true);
+    if (!snapshot.selectedNodeIds.length) return full;
+    try {
+        if (new TextEncoder().encode(JSON.stringify(full)).length <= FULL_SNAPSHOT_MAX_BYTES) return full;
+    } catch {
+        // 序列化异常时退回轮廓版本
+    }
+    return compactSnapshotWith(snapshot, false);
+}
+
+function compactSnapshotWith(snapshot: CanvasAgentSnapshot, outlineContent: boolean) {
     const selected = new Set(snapshot.selectedNodeIds);
     const connections = selected.size ? snapshot.connections.filter((connection) => selected.has(connection.fromNodeId) || selected.has(connection.toNodeId)) : snapshot.connections;
     if (selected.size) {
@@ -307,7 +328,7 @@ export function compactSnapshot(snapshot: CanvasAgentSnapshot) {
                     width: node.width,
                     height: node.height,
                     ...(node.metadata?.groupId ? { groupId: node.metadata.groupId } : {}),
-                    metadata: focused ? metadata : { url: metadata.url },
+                    metadata: focused ? metadata : { url: metadata.url, ...(outlineContent && metadata.content ? { content: metadata.content } : {}) },
                 },
             ];
         }),

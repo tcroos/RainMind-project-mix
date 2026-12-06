@@ -504,6 +504,64 @@ describe("Canvas Agent 事件流", () => {
         expect(replayed).toEqual([]);
         expect(FakeEventSource.created).toBe(0);
     });
+
+    it("maps planning process events to one replaceable process state, consistent after a Last-Event-ID resume and without a duplicate replay", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const sequence: Array<[string, string, unknown]> = [
+            ["1", "run.planning", {}],
+            ["2", "run.planning.model_connected", {}],
+            ["3", "run.planning.thinking", { data: { text: "先看画布，", round: 0 }, createdAt: 2_000 }],
+            ["4", "run.planning.tool_call", { data: { id: "c1", name: "read_nodes", summary: "读取画布 1 个节点：n3", round: 0 } }],
+            ["5", "run.planning.tool_result", { data: { id: "c1", name: "read_nodes", summary: "已读取 1 个节点", ok: true, round: 0 } }],
+            ["6", "run.planning.plan_item", { data: { kind: "canvasAction", index: 0, type: "update_node", title: "改文案", round: 1 } }],
+            ["7", "run.planning.plan_draft_reset", { data: { reason: "final", items: [{ kind: "canvasAction", index: 0, type: "update_node", title: "改文案" }] } }],
+            ["8", "canvas.ops", { data: { ops: [{ type: "add_node", id: "x" }] } }],
+            ["9", "run.completed", { data: { reply: "完成" } }],
+        ];
+        const send = (source: FakeEventSource, [id, type, payload]: [string, string, unknown]) => source.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(payload), lastEventId: id }));
+        const watch = async (events: Array<[string, string, unknown]>, duplicate = false) => {
+            const processes: unknown[] = [];
+            const promise = watchCanvasAgentRun("run", { onPlan: () => undefined, onAssistant: () => undefined, onStage: () => undefined, onPaused: () => undefined, onOps: () => undefined, onProcess: (process) => processes.push(process) });
+            const source = FakeEventSource.instance;
+            events.forEach((event, index) => {
+                send(source, event);
+                // 断线重连后浏览器按 Last-Event-ID 续传，偶发的重复投递也要被去重
+                if (duplicate && index === 4) events.slice(2, 5).forEach((again) => send(source, again));
+            });
+            await promise;
+            return processes;
+        };
+        const live = await watch(sequence, true);
+        const replay = await watch(sequence);
+        const last = live.at(-1) as { thinking: string; steps: unknown[]; planItems: unknown[]; active: boolean; planFinal: boolean };
+        expect(last).toMatchObject({ thinking: "先看画布，", active: false, planFinal: true });
+        expect(last.steps).toHaveLength(1);
+        expect(last.planItems).toHaveLength(1);
+        expect(replay.at(-1)).toEqual(live.at(-1));
+        // run.planning / model_connected 还没有内容时不推送
+        expect(live).toHaveLength(6);
+    });
+
+    it("does not render planning process when replaying a finished run's results (B1)", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        const applied: unknown[] = [];
+        const watch: typeof watchCanvasAgentRun = (runId, handlers, options) => {
+            expect(handlers.onProcess).toBeUndefined();
+            return watchCanvasAgentRun(runId, handlers, options).then(() => undefined);
+        };
+        const promise = replayFinishedCanvasAgentRuns({
+            nodes: [{ id: "n", type: CanvasNodeType.Image, title: "图", position: { x: 0, y: 0 }, width: 1, height: 1, metadata: { agentRunId: "done-run", status: "loading" } }],
+            onApplyOps: (ops) => applied.push(...ops),
+            getRun: async () => ({ id: "done-run", status: "completed" }),
+            watch,
+        });
+        await vi.waitFor(() => expect(FakeEventSource.created).toBe(1));
+        FakeEventSource.instance.emit("run.planning.thinking", { data: { text: "思考" } });
+        FakeEventSource.instance.emit("task.completed", { data: { ops: [{ type: "update_node", id: "n", metadata: { status: "success" } }] } });
+        FakeEventSource.instance.emit("run.completed", { data: {} });
+        await promise;
+        expect(applied).toEqual([{ type: "update_node", id: "n", metadata: { status: "success" } }]);
+    });
 });
 
 describe("活跃 run 断点续看（游标去重）", () => {
