@@ -128,27 +128,16 @@ export function CreativeGenerationControls({
     /* 视频模型顶部分类：只按「价格档位」（official/stable/value-*）分类，与画布一致；
      * 模型系列(group)不再混进顶部 tab，避免「官方原生」里出现 Seedance 模型的混乱。 */
     const videoGroupOf = useCallback(
-        (model: CreativeModelOption): string => {
+        (model: CreativeModelOption): string | null => {
             // 顶部只按「价格档位」分类，与画布一致；模型系列(group)只在档位内部展示，不混进顶部 tab
             const modelTier = model.tier || config.logicalModels.find((item) => item.id.toLowerCase() === model.id.toLowerCase())?.tier;
-            // 后台数据里 tier 已是具体档位 id（official/stable/value-fixed/value-duration）时直接匹配
+            if (!modelTier) return null; // tier 未配置的模型不属于任何档位，不显示
             const exact = videoTiers.find((tier) => tier.id === modelTier);
             if (exact) return exact.id;
             for (const tier of videoTiers) {
                 if (videoTierMatchesModel(tier, { tier: modelTier })) return tier.id;
             }
-            // 没配档位的模型：按家族推断，避免全部堆到官方原生污染该档
-            const family = videoModelFamily(model.id || model.name);
-            const fid = family?.id || "";
-            if (/minimax|h3/i.test(fid)) {
-                const official = videoTiers.find((t) => t.id === "official" || t.modelTier === "official");
-                if (official) return official.id;
-            }
-            if (/seedance|wan|kling|hailuo|veo/i.test(fid) || fid) {
-                const stable = videoTiers.find((t) => t.id === "stable" || t.modelTier === "stable");
-                if (stable) return stable.id;
-            }
-            return videoTiers.find((t) => t.modelTier === "stable")?.id || videoTiers[0]?.id || "other";
+            return null;
         },
         [config, videoTiers],
     );
@@ -157,6 +146,7 @@ export function CreativeGenerationControls({
         const groups = new Map<string, number>();
         for (const model of base) {
             const key = videoGroupOf(model);
+            if (!key) continue;
             groups.set(key, (groups.get(key) || 0) + 1);
         }
         // 按 videoTiers 的 order 排，未配置的组排最后
