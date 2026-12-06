@@ -184,7 +184,7 @@ export function CreativeGenerationControls({
                 styles={{ container: { padding: 12, borderRadius: 16 } }}
                 content={
                     <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[380px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
-                        <div className="mb-2.5 flex flex-wrap gap-2">
+                        <div className="hide-scrollbar mb-2.5 flex flex-nowrap gap-2 overflow-x-auto">
                             {modelCapabilities.length > 1
                                 ? modelCapabilities.map((capability) => (
                                       <button
