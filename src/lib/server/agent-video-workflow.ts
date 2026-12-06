@@ -137,6 +137,26 @@ export function mergeVideoWorkflow(planned: unknown, previous: VideoWorkflowStat
     };
 }
 
+/**
+ * 只推进阶段、没有任何产物的计划（generation 但 deliverables 与 canvasActions 都为空，且带着合法的 videoWorkflow）：
+ * 改成 conversation 收尾，工作流状态照常记录、前端自动进入下一阶段。其他计划原样返回。
+ */
+export function normalizeVideoWorkflowStagePlan(argumentsText: string) {
+    let parsed: Record<string, unknown>;
+    try {
+        parsed = JSON.parse(argumentsText);
+    } catch {
+        return argumentsText;
+    }
+    if (!parsed || typeof parsed !== "object" || parsed.intent !== "generation") return argumentsText;
+    const empty = (value: unknown) => value === undefined || value === null || (Array.isArray(value) && value.length === 0);
+    const workflow = parsed.videoWorkflow as Record<string, unknown> | null | undefined;
+    if (!empty(parsed.deliverables) || !empty(parsed.canvasActions) || !workflow || !isVideoWorkflowStage(workflow.stage)) return argumentsText;
+    const next = isVideoWorkflowStage(workflow.nextStage) ? VIDEO_WORKFLOW_STAGE_LABELS[workflow.nextStage] : undefined;
+    const reply = typeof parsed.reply === "string" && parsed.reply.trim() ? parsed.reply.trim() : next ? `好的，这一步定下来了，接下来进入「${next}」。` : "好的，已经记下。";
+    return JSON.stringify({ ...parsed, intent: "conversation", reply, decisions: [], deliverables: [], canvasActions: [] });
+}
+
 /** 计划落库时记下本轮阶段的产物节点；没有新产物（纯提问 / 确认）时保留上一轮该阶段的产物。 */
 export function withVideoWorkflowArtifacts(state: VideoWorkflowState, nodeIds: string[]): VideoWorkflowState {
     if (!nodeIds.length) return state;

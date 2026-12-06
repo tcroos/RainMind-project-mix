@@ -34,7 +34,7 @@ import { scheduleGenerationTask } from "@/lib/server/generation-task-scheduler";
 import { ModelUnavailableError } from "@/lib/model-availability";
 import { agentUpstreamExcerpt, logAgentUpstreamRaw } from "./agent-run-upstream-log";
 import { previousReviewForPlanner } from "./agent-run-review-correction";
-import { isVideoWorkflowActive, latestVideoWorkflow, mergeVideoWorkflow, publicVideoWorkflow, shouldOfferVideoWorkflow, VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoWorkflowCompletionData, videoWorkflowContextMessage, videoWorkflowInstructions, videoWorkflowPlanNodeIds, withVideoWorkflowArtifacts } from "./agent-video-workflow";
+import { isVideoWorkflowActive, latestVideoWorkflow, mergeVideoWorkflow, normalizeVideoWorkflowStagePlan, publicVideoWorkflow, shouldOfferVideoWorkflow, VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoWorkflowCompletionData, videoWorkflowContextMessage, videoWorkflowInstructions, videoWorkflowPlanNodeIds, withVideoWorkflowArtifacts } from "./agent-video-workflow";
 
 const globalAgentExecutors = globalThis as typeof globalThis & { __vozebProAgentRunControllers?: Map<string, AbortController> };
 const controllers = (globalAgentExecutors.__vozebProAgentRunControllers ??= new Map<string, AbortController>());
@@ -299,6 +299,8 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         planCall = await requestPlan(textOnlyPlanningInput, "agent-plan-text-only");
                     }
                 }
+                // 视频引导：只推进阶段、本轮没有任何产物的计划按「对话」收尾（带上工作流状态，前端自动进入下一阶段），不当作无效计划打回。
+                if (videoGuided) planCall = { ...planCall, arguments: normalizeVideoWorkflowStagePlan(planCall.arguments) };
                 lastRaw = { text: planCall.arguments, protocol: planCall.protocol, elapsedMs: planCall.elapsedMs };
                 await updateAgentRunById(
                     run.id,
@@ -323,7 +325,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     await updateAgentRunById(run.id, {}, { type: "run.planning.repairing", data: { issues: checked.issues } }, ["running"], executionId);
                     await events?.planDraftReset("repair");
                     const repairParser = events ? createIncrementalPlanParser((item) => void events.planItem(item)) : undefined;
-                    const repairCall = await requestFunctionCall(
+                    let repairCall = await requestFunctionCall(
                         origin,
                         cookie,
                         candidate,
@@ -339,6 +341,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         undefined,
                         { onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined, onArgumentsDelta: repairParser ? (delta) => repairParser.push(delta) : undefined },
                     );
+                    if (videoGuided) repairCall = { ...repairCall, arguments: normalizeVideoWorkflowStagePlan(repairCall.arguments) };
                     lastRaw = { text: repairCall.arguments, protocol: repairCall.protocol, elapsedMs: repairCall.elapsedMs };
                     await events?.flush();
                     parsed = await parseAgentPlanCall(repairCall, () => refundFunctionCall(claimed.userId, model, repairCall), undefined, parseOptions);

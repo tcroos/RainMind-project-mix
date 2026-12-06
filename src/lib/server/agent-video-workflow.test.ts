@@ -135,3 +135,18 @@ describe("视频引导创作工作流状态", () => {
         expect(text).toContain("referenceNodeIds");
     });
 });
+
+describe("只推进阶段的计划", async () => {
+    const { normalizeVideoWorkflowStagePlan } = await import("./agent-video-workflow");
+    it("generation 但没有任何产物、带合法工作流状态：改为对话收尾并补一句回复", () => {
+        const out = JSON.parse(normalizeVideoWorkflowStagePlan(JSON.stringify({ intent: "generation", reply: "", decisions: [{ label: "a" }], deliverables: [], canvasActions: [], videoWorkflow: { stage: "direction", nextStage: "story" } })));
+        expect(out).toMatchObject({ intent: "conversation", reply: "好的，这一步定下来了，接下来进入「故事梗概」。", decisions: [], videoWorkflow: { stage: "direction", nextStage: "story" } });
+    });
+    it("有产物、没有工作流、或不是 JSON：原样返回", () => {
+        const withTask = JSON.stringify({ intent: "generation", deliverables: [{ title: "x" }], canvasActions: [], videoWorkflow: { stage: "characters" } });
+        expect(normalizeVideoWorkflowStagePlan(withTask)).toBe(withTask);
+        const plain = JSON.stringify({ intent: "generation", deliverables: [], canvasActions: [], videoWorkflow: null });
+        expect(normalizeVideoWorkflowStagePlan(plain)).toBe(plain);
+        expect(normalizeVideoWorkflowStagePlan("{oops")).toBe("{oops");
+    });
+});
