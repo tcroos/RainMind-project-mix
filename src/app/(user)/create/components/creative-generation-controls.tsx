@@ -5,7 +5,10 @@ import { Box, Check, Circle, CircleDot, Clock, Combine, Frame, GalleryHorizontal
 import { useEffect, useMemo, useState } from "react";
 
 import { imageTierMatchesModel, normalizeImageTiers } from "@/lib/image-tier-config";
-import { useConfigStore } from "@/stores/use-config-store";
+import { normalizeVideoTiers } from "@/lib/video-tier-config";
+import { imageModelFamily } from "@/lib/image-model-family";
+import { videoModelFamily } from "@/lib/video-model-family";
+import { modelUserNote, useConfigStore } from "@/stores/use-config-store";
 import { useUserStore } from "@/stores/use-user-store";
 
 import type { CreativeGenerationMode, CreativeGenerationPreferences } from "@/lib/creative-runtime-contract";
@@ -60,8 +63,19 @@ export function CreativeGenerationControls({
         return () => window.removeEventListener(OPEN_MODEL_PICKER_EVENT, open);
     }, []);
     const [preferredCapability, setPreferredCapability] = useState<MediaCapability>("image");
-    const configImageTiers = useConfigStore((state) => state.config.imageTiers);
+    const [selectedVideoTier, setSelectedVideoTier] = useState<string | undefined>(() => {
+        if (typeof window === "undefined") return undefined;
+        try {
+            return window.localStorage.getItem("vozeb-pro:create-video-tier") || undefined;
+        } catch {
+            return undefined;
+        }
+    });
+    const config = useConfigStore((state) => state.config);
+    const configImageTiers = config.imageTiers;
+    const configVideoTiers = config.videoTiers;
     const imageTiers = useMemo(() => normalizeImageTiers(configImageTiers), [configImageTiers]);
+    const videoTiers = useMemo(() => normalizeVideoTiers(configVideoTiers).filter((tier) => tier.enabled), [configVideoTiers]);
     const [selectedImageTier, setSelectedImageTier] = useState<string | undefined>(() => {
         if (typeof window === "undefined") return undefined;
         try {
@@ -95,12 +109,18 @@ export function CreativeGenerationControls({
     const availableImageTiers = useMemo(() => imageTiers.filter((tier) => tier.enabled), [imageTiers]);
     const tierOptions = useMemo(() => availableImageTiers.map((tier) => ({ id: tier.id, label: tier.label })), [availableImageTiers]);
     const activeImageTierId = tierOptions.some((tier) => tier.id === selectedImageTier) ? selectedImageTier : tierOptions[0]?.id;
+    const videoTierOptions = useMemo(() => videoTiers.map((tier) => ({ id: tier.id, label: tier.label })), [videoTiers]);
+    const activeVideoTierId = videoTierOptions.some((tier) => tier.id === selectedVideoTier) ? selectedVideoTier : videoTierOptions[0]?.id;
     const imageTierLabels = useMemo<Record<string, string>>(() => Object.fromEntries(availableImageTiers.map((tier) => [tier.id, tier.label])), [availableImageTiers]);
     const visibleModels = useMemo(() => {
         const base = models.filter((model) => model.capability === activeCapability);
-        if (activeCapability !== "image" || !activeImageTierId) return base;
-        return base.filter((model) => model.tier === activeImageTierId);
-    }, [models, activeCapability, activeImageTierId]);
+        if (activeCapability === "image" && activeImageTierId) return base.filter((model) => model.tier === activeImageTierId);
+        if (activeCapability === "video" && activeVideoTierId) {
+            const tiered = base.filter((model) => model.tier === activeVideoTierId);
+            if (tiered.length) return tiered;
+        }
+        return base;
+    }, [models, activeCapability, activeImageTierId, activeVideoTierId]);
 
     return (
         <>
@@ -114,52 +134,72 @@ export function CreativeGenerationControls({
                 onOpenChange={setModelPickerOpen}
                 styles={{ container: { padding: 12, borderRadius: 16 } }}
                 content={
-                    <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[360px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
-                        <p className="mb-2 px-1 text-[11px] font-medium text-[#9aa3ad] dark:text-[#7f8996]">选择模型</p>
-                        {modelCapabilities.length > 1 ? (
-                            <div className={cn("mb-2 grid gap-0.5 rounded-lg bg-[#f1f3f5] p-0.5 dark:bg-[#252a31]", modelCapabilities.length === 2 ? "grid-cols-2" : "grid-cols-3")}>
-                                {modelCapabilities.map((capability) => (
-                                    <button
-                                        key={capability}
-                                        type="button"
-                                        className={cn(
-                                            "h-7 rounded-[7px] text-[11px] font-medium transition",
-                                            activeCapability === capability ? "bg-white text-[#20242a] shadow-sm dark:bg-[#343b44] dark:text-white" : "text-[#7b8591] hover:bg-white/60 dark:text-[#8f99a5]",
-                                        )}
-                                        onClick={() => setPreferredCapability(capability)}
-                                        aria-pressed={activeCapability === capability}
-                                    >
-                                        {mediaCapabilityLabel(capability)}
-                                    </button>
-                                ))}
-                            </div>
-                        ) : null}
-                        {activeCapability === "image" && tierOptions.length ? (
-                            <div className="mb-2 grid grid-cols-2 gap-1.5">
-                                {tierOptions.map((tier) => (
-                                    <button
-                                        key={tier.id}
-                                        type="button"
-                                        aria-pressed={tier.id === activeImageTierId}
-                                        className={cn(
-                                            "h-9 rounded-[10px] text-[12px] font-medium transition",
-                                            tier.id === activeImageTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]",
-                                        )}
-                                        onClick={() => {
-                                            setSelectedImageTier(tier.id);
-                                            try {
-                                                window.localStorage.setItem("vozeb-pro:create-image-tier", tier.id);
-                                            } catch {
-                                                // localStorage can be unavailable in restricted contexts.
-                                            }
-                                        }}
-                                    >
-                                        {tier.label}
-                                    </button>
-                                ))}
-                            </div>
-                        ) : null}
-                        <div className="hide-scrollbar max-h-64 space-y-0.5 overflow-y-auto overscroll-contain" role="radiogroup" aria-label="选择生成模型">
+                    <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[380px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
+                        <div className="mb-2.5 flex flex-wrap gap-1.5">
+                            {modelCapabilities.length > 1
+                                ? modelCapabilities.map((capability) => (
+                                      <button
+                                          key={capability}
+                                          type="button"
+                                          className={cn(
+                                              "h-7 rounded-lg px-2.5 text-[11px] font-medium transition",
+                                              activeCapability === capability ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                          )}
+                                          onClick={() => setPreferredCapability(capability)}
+                                          aria-pressed={activeCapability === capability}
+                                      >
+                                          {mediaCapabilityLabel(capability)}
+                                      </button>
+                                  ))
+                                : null}
+                            {activeCapability === "image"
+                                ? tierOptions.map((tier) => (
+                                      <button
+                                          key={tier.id}
+                                          type="button"
+                                          aria-pressed={tier.id === activeImageTierId}
+                                          className={cn(
+                                              "h-7 rounded-lg px-2.5 text-[11px] font-medium transition",
+                                              tier.id === activeImageTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                          )}
+                                          onClick={() => {
+                                              setSelectedImageTier(tier.id);
+                                              try {
+                                                  window.localStorage.setItem("vozeb-pro:create-image-tier", tier.id);
+                                              } catch {
+                                                  // localStorage can be unavailable in restricted contexts.
+                                              }
+                                          }}
+                                      >
+                                          {tier.label}
+                                      </button>
+                                  ))
+                                : null}
+                            {activeCapability === "video"
+                                ? videoTierOptions.map((tier) => (
+                                      <button
+                                          key={tier.id}
+                                          type="button"
+                                          aria-pressed={tier.id === activeVideoTierId}
+                                          className={cn(
+                                              "h-7 rounded-lg px-2.5 text-[11px] font-medium transition",
+                                              tier.id === activeVideoTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                          )}
+                                          onClick={() => {
+                                              setSelectedVideoTier(tier.id);
+                                              try {
+                                                  window.localStorage.setItem("vozeb-pro:create-video-tier", tier.id);
+                                              } catch {
+                                                  // localStorage can be unavailable in restricted contexts.
+                                              }
+                                          }}
+                                      >
+                                          {tier.label}
+                                      </button>
+                                  ))
+                                : null}
+                        </div>
+                        <div className="hide-scrollbar max-h-72 space-y-0.5 overflow-y-auto overscroll-contain" role="radiogroup" aria-label="选择生成模型">
                             {!visibleModels.length ? (
                                 <p className="px-2 py-5 text-center text-xs text-[#8b949f] dark:text-[#7f8996]">
                                     {activeCapability === "image" && activeImageTierId
@@ -169,11 +209,12 @@ export function CreativeGenerationControls({
                             ) : null}
                             {visibleModels.map((model) => {
                                 const selected = selectedModels[0]?.id === model.id;
+                                const note = modelUserNote(config, model.id).trim();
                                 return (
                                     <label
                                         key={model.id}
                                         className={cn(
-                                            "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left transition",
+                                            "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition",
                                             selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                         )}
                                         onClick={() => setModelPickerOpen(false)}
@@ -187,16 +228,14 @@ export function CreativeGenerationControls({
                                                 setPreferredCapability(model.capability);
                                                 onSelectModel(model);
                                             }}
-                                            aria-label={`${model.name}，${mediaCapabilityLabel(model.capability)}模型`}
+                                            aria-label={`${model.name}${note ? `，${note}` : ""}`}
                                         />
                                         <span className="grid size-6 shrink-0 place-items-center text-[var(--ink-2)]">
                                             <ModelPlatformIcon model={model} />
                                         </span>
                                         <span className="min-w-0 flex-1">
                                             <span className="block truncate text-[12px] font-medium">{model.name}</span>
-                                            <span className="mt-0.5 block text-[11px] text-[#9aa3ad] dark:text-[#7f8996]">
-                                                {model.capability === "image" && model.tier && imageTierLabels[model.tier] ? imageTierLabels[model.tier] : mediaCapabilityLabel(model.capability)}模型
-                                            </span>
+                                            {note ? <span className="mt-0.5 block truncate text-[11px] text-[#9aa3ad] dark:text-[#7f8996]" title={note}>{note}</span> : null}
                                         </span>
                                         {selected ? <Check className="size-3.5 shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
                                     </label>
@@ -378,20 +417,38 @@ export function CreativeGenerationControls({
 
 function ModelPlatformIcon({ model }: { model: CreativeModelOption }) {
     const identity = `${model.id} ${model.name}`.toLowerCase();
-    if (/gemini|veo|imagen/.test(identity))
+    const family = model.capability === "image" ? imageModelFamily(model.id || model.name)?.id : videoModelFamily(model.id || model.name)?.id;
+    const key = `${identity} ${family || ""}`;
+    // OpenAI / GPT Image
+    if (/gpt-image|openai|\bgpt\b|sora/.test(key))
+        return <BrandIcon path="M22.28 12.26c0-1.13-.1-2.22-.32-3.26H12v6.17h5.8a4.96 4.96 0 0 1-2.15 3.25v2.7h3.48c2.04-1.87 3.15-4.64 3.15-7.86zM12 22.5c2.9 0 5.33-.96 7.11-2.6l-3.48-2.7c-.96.64-2.19 1.02-3.63 1.02-2.8 0-5.17-1.89-6.02-4.44H2.4v2.79A10.5 10.5 0 0 0 12 22.5zM5.98 13.78a6.3 6.3 0 0 1 0-4.02V6.97H2.4a10.5 10.5 0 0 0 0 9.46l3.58-2.65zM12 5.76c1.58 0 3 .54 4.12 1.62l3.09-3.09C17.32 2.72 14.9 1.5 12 1.5A10.5 10.5 0 0 0 2.4 6.97l3.58 2.79C6.83 7.21 9.2 5.76 12 5.76z" />;
+    // Google Gemini / Veo / Imagen / Nano Banana
+    if (/gemini|veo|imagen|nano-banana/.test(key))
         return (
             <BrandIcon path="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81" />
         );
-    if (/seedance|doubao|bytedance/.test(identity))
+    // 字节 Seedance / 豆包
+    if (/seedance|doubao|bytedance|minimax-h3|minimaxh3/.test(key))
         return <BrandIcon path="M19.8772 1.4685L24 2.5326v18.9426l-4.1228 1.0563V1.4685zm-13.3481 9.428l4.115 1.0641v8.9786l-4.115 1.0642v-11.107zM0 2.572l4.115 1.0642v16.7354L0 21.428V2.572zm17.4553 5.6205v11.107l-4.1228-1.0642V9.2568l4.1228-1.0642z" />;
-    if (/wan|qwen|tongyi/.test(identity))
+    // 阿里 Wan / Qwen / 通义
+    if (/wan|qwen|tongyi|wanx/.test(key))
         return (
             <BrandIcon path="M3.996 4.517h5.291L8.01 6.324 4.153 7.506a1.668 1.668 0 0 0-1.165 1.601v5.786a1.668 1.668 0 0 0 1.165 1.6l3.857 1.183 1.277 1.807H3.996A3.996 3.996 0 0 1 0 15.487V8.513a3.996 3.996 0 0 1 3.996-3.996m16.008 0h-5.291l1.277 1.807 3.857 1.182c.715.227 1.17.889 1.165 1.601v5.786a1.668 1.668 0 0 1-1.165 1.6l-3.857 1.183-1.277 1.807h5.291A3.996 3.996 0 0 0 24 15.487V8.513a3.996 3.996 0 0 0-3.996-3.996m-4.007 8.345H8.002v-1.804h7.995Z" />
         );
-    if (/kling|kuaishou/.test(identity))
+    // 快手 Kling / 可灵
+    if (/kling|kuaishou/.test(key))
         return (
             <BrandIcon path="M18.315 12.264c2.33 0 4.218 1.88 4.218 4.2V19.8c0 2.32-1.888 4.2-4.218 4.2h-6.202a4.218 4.218 0 0 1-4.023-2.938l-3.676 1.833a2.04 2.04 0 0 1-2.731-.903 2.015 2.015 0 0 1-.216-.907v-5.94a2.03 2.03 0 0 1 2.035-2.024 2.044 2.044 0 0 1 .919.218l3.673 1.85a4.218 4.218 0 0 1 4.02-2.925zm-.062 2.162h-6.078c-1.153 0-2.09.921-2.108 2.065v3.247c0 1.148.925 2.081 2.073 2.1h6.113c1.153 0 2.09-.922 2.109-2.065v-3.247a2.104 2.104 0 0 0-2.074-2.1zM4.18 15.72a.554.554 0 0 0-.555.542v3.734a.556.556 0 0 0 .798.496l.01-.004 3.463-1.756V17.51l-3.467-1.73a.557.557 0 0 0-.249-.06zM9.28 0a5.667 5.667 0 0 1 4.98 2.965 4.921 4.921 0 0 1 3.36-1.317c2.714 0 4.913 2.177 4.913 4.863 0 2.686-2.2 4.863-4.912 4.863a4.921 4.921 0 0 1-3.996-2.034 5.651 5.651 0 0 1-4.345 2.034c-3.131 0-5.67-2.546-5.67-5.687C3.61 2.546 6.149 0 9.28 0Zm8.34 3.926c-1.441 0-2.61 1.157-2.61 2.585s1.169 2.585 2.61 2.585c1.443 0 2.612-1.157 2.612-2.585s-1.169-2.585-2.611-2.585zM9.28 2.287a3.395 3.395 0 0 0-3.39 3.4c0 1.877 1.518 3.4 3.39 3.4a3.395 3.395 0 0 0 3.39-3.4c0-1.878-1.518-3.4-3.39-3.4z" />
         );
+    // Midjourney
+    if (/midjourney|mj|imagine/.test(key))
+        return <BrandIcon path="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 3.5a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zm0 3a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z" />;
+    // Stable Diffusion / Flux / SD
+    if (/stable|diffusion|flux|sdxl/.test(key))
+        return <BrandIcon path="M12 1.5 2.5 6.9v10.2L12 22.5l9.5-5.4V6.9L12 1.5zm0 3.2 6 3.4-6 3.4-6-3.4 6-3.4zm-6.5 6.1 5.5 3.1v6.1l-5.5-3.1v-6.1zm13 0v6.1L13 16.9v-6.1l5.5-3.1z" />;
+    // Runway / Pika / Luma / Hailuo / 海螺
+    if (/runway|pika|luma|hailuo|海螺/.test(key))
+        return <BrandIcon path="M4 4h16v4H8v3h9v4H8v5H4V4z" />;
     return <Orbit className="size-3.5" />;
 }
 
