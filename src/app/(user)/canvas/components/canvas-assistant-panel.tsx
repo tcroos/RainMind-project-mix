@@ -24,7 +24,9 @@ import { createCanvasLiveReporter, planningCanvasRunIds } from "./canvas-agent-l
 import { withCanvasAgentRunWatch } from "./canvas-agent-run-watch-guard";
 import type { CanvasAgentRunStage } from "./canvas-agent-progress";
 import { friendlyAgentError } from "@/components/agent/agent-message-format";
-import { canvasAgentTimelineScrollSignature, canSteerCanvasAgentProcess, compactCanvasAgentProcess, pendingCanvasAgentQuestion, type CanvasAgentProcessQuestion } from "./canvas-agent-process";
+import { canvasAgentTimelineScrollSignature, canSteerCanvasAgentProcess, compactCanvasAgentProcess, pendingCanvasAgentQuestion, type CanvasAgentProcessQuestion, type CanvasAgentQuestionAnswer } from "./canvas-agent-process";
+import { estimateCreativeVideoCost } from "@/lib/creative-video-estimate";
+import type { CreativeModelCapabilityOption } from "@/lib/creative-model-capabilities";
 import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
 import { AgentChatComposer, AgentChatMessage } from "./canvas-agent-chat-ui";
 import { useCanvasAgentAttachments } from "./use-canvas-agent-attachments";
@@ -138,6 +140,8 @@ export function CanvasAssistantPanel({
     const [smartPlanning, setSmartPlanning] = useState(true);
     const [generationPreferences, setGenerationPreferences] = useState<CreativeGenerationPreferences>({});
     const [runStatesBySession, setRunStatesBySession] = useState<CanvasAssistantRunStates>({});
+    const runStatesRef = useRef(runStatesBySession);
+    runStatesRef.current = runStatesBySession;
     const [deleteChatIds, setDeleteChatIds] = useState<string[]>([]);
     const [deletingChats, setDeletingChats] = useState(false);
     const [resizing, setResizing] = useState(false);
@@ -211,6 +215,12 @@ export function CanvasAssistantPanel({
                 : undefined,
         [activeRunState?.run, effectiveConfig.apiSource, effectiveConfig.generationPointMultipliers, effectiveConfig.imageTiers, effectiveConfig.logicalModels, effectiveConfig.modelPointCosts],
     );
+    /* 分镜卡的预计积分：用第一个可用视频模型按每镜时长估价（与创作页视频估价同一套规则；实际以生成前的报价为准） */
+    const estimateShotPoints = useMemo(() => {
+        const videoModel = models.find((model) => model.capability === "video");
+        if (!videoModel) return undefined;
+        return (seconds: number) => estimateCreativeVideoCost(effectiveConfig, [videoModel as CreativeModelCapabilityOption], { video: { seconds } });
+    }, [effectiveConfig, models]);
     const runPaused = Boolean(activeRunState?.paused);
     const runStage = activeRunState?.stage || ({ key: "planning", text: "正在理解你的需求" } satisfies CanvasAgentRunStage);
     const historySessions = localSessions.filter((session) => session.messages.length > 0);
@@ -431,6 +441,7 @@ export function CanvasAssistantPanel({
     };
 
     const waitForBackendAgent = async (runId: string, sessionId: string, assistantId: string, retryTaskId?: string, replaceFirstFailure = false) => {
+        let continueWorkflow = "";
         await withCanvasAgentRunWatch(watchingRunIdsRef.current, runId, async () => {
             const controller = new AbortController();
             runWatchControllersRef.current.set(runId, controller);
@@ -488,6 +499,11 @@ export function CanvasAssistantPanel({
                             onApplyOps(ops);
                         },
                         hasNode: (id) => snapshotRef.current.nodes.some((node) => node.id === id),
+                        /* 视频引导创作：本阶段完成且还有下一阶段时，等这一轮释放后自动发「继续」开启下一阶段 */
+                        onCompleted: (data) => {
+                            const next = data.videoWorkflow?.continuePrompt?.trim();
+                            if (next) continueWorkflow = next;
+                        },
                         /* 结果已按顺序应用到画布，由自动保存落库：告诉服务端不必再做画布写回 */
                         onTerminalApplied: () => {
                             void reportCreativeAgentCanvasApplied(runId).catch(() => undefined);
@@ -503,6 +519,17 @@ export function CanvasAssistantPanel({
                 }
             }
         });
+        if (continueWorkflow) scheduleWorkflowContinue(sessionId, continueWorkflow);
+    };
+
+    /* 视频引导创作的自动续跑：只在这个对话仍是当前对话、且没有别的 run 在跑时发送（用户中途换对话或已手动发了消息就不抢） */
+    const sendMessageRef = useRef<typeof sendMessage | null>(null);
+    sendMessageRef.current = sendMessage;
+    const scheduleWorkflowContinue = (sessionId: string, text: string) => {
+        window.setTimeout(() => {
+            if (localActiveSessionIdRef.current !== sessionId || runStatesRef.current[sessionId]) return;
+            void sendMessageRef.current?.(text, []);
+        }, 600);
     };
 
     useEffect(() => {
@@ -617,7 +644,7 @@ export function CanvasAssistantPanel({
         }
     };
 
-    const answerRunQuestion = async (question: CanvasAgentProcessQuestion, answers: Array<{ id: string; answer: string }>, skip = false) => {
+    const answerRunQuestion = async (question: CanvasAgentProcessQuestion, answers: CanvasAgentQuestionAnswer[], skip = false) => {
         const session = activeSession;
         const runId = activeRunState?.runId;
         if (!session || !runId || questionAction) return;
@@ -883,6 +910,7 @@ export function CanvasAssistantPanel({
                                             theme={theme}
                                             submitting={questionAction?.id === pendingQuestion.id && !questionAction.error ? questionAction.kind : undefined}
                                             error={questionAction?.id === pendingQuestion.id ? questionAction.error : undefined}
+                                            estimateShotPoints={estimateShotPoints}
                                             onSubmit={(answers) => void answerRunQuestion(pendingQuestion, answers)}
                                             onSkip={() => void answerRunQuestion(pendingQuestion, [], true)}
                                         />

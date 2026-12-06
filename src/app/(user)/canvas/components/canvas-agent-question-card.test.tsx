@@ -18,3 +18,37 @@ describe("Agent 反问卡片", () => {
         expect(canvasAgentQuestionMinutesLeft(1, 5)).toBe(0);
     });
 });
+
+describe("结构化提问卡片", async () => {
+    const { canvasAgentAutopilotAnswers, canvasAgentQuestionChoices } = await import("./canvas-agent-question-card");
+    const question = {
+        questions: [
+            { id: "q1", question: "类型？", choices: [{ label: "旅行 vlog", description: "记录一天", recommended: true }, { label: "产品短片" }] },
+            { id: "q2", question: "风格（可多选）", options: ["手绘", "写实", "赛博"], multiSelect: true },
+            { id: "q3", question: "分镜", shots: [{ title: "开场", content: "街角", seconds: 4 }] },
+        ],
+    };
+    it("结构化候选优先，旧形态的字符串选项转成候选", () => {
+        expect(canvasAgentQuestionChoices(question.questions[0]!)).toEqual(question.questions[0]!.choices);
+        expect(canvasAgentQuestionChoices(question.questions[1]!)).toEqual([{ label: "手绘" }, { label: "写实" }, { label: "赛博" }]);
+    });
+    it("你来定 = mode delegate；多选用「、」连接；分镜题没改时交回原分镜，改过交回编辑后的", () => {
+        const edited = [{ title: "开场", content: "街角", seconds: 6 }];
+        expect(canvasAgentQuestionAnswers(question, { q2: ["手绘", "赛博"] }, {}, { delegated: { q1: true } })).toEqual([
+            { id: "q1", answer: "你来定", mode: "delegate" },
+            { id: "q2", answer: "手绘、赛博" },
+            { id: "q3", answer: "确认分镜", shots: question.questions[2]!.shots },
+        ]);
+        expect(canvasAgentQuestionAnswers(question, {}, { q1: "宠物短片", q3: "节奏再快一点" }, { delegated: { q1: true }, shots: { q3: edited } })).toEqual([
+            { id: "q1", answer: "宠物短片" },
+            { id: "q3", answer: "节奏再快一点", shots: edited },
+        ]);
+    });
+    it("剩下的你定：每题都交给 Agent（mode autopilot），分镜题带上当前分镜", () => {
+        expect(canvasAgentAutopilotAnswers(question)).toEqual([
+            { id: "q1", answer: "剩下的你定", mode: "autopilot" },
+            { id: "q2", answer: "剩下的你定", mode: "autopilot" },
+            { id: "q3", answer: "剩下的你定", mode: "autopilot", shots: question.questions[2]!.shots },
+        ]);
+    });
+});

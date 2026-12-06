@@ -190,3 +190,42 @@ describe("Agent 对话时间线", () => {
         expect((compactCanvasAgentProcess(long).timeline![0] as { text: string }).text.length).toBeLessThan(6100);
     });
 });
+
+describe("视频引导创作进度", async () => {
+    const { emptyCanvasAgentProcess, reduceCanvasAgentProcess } = await import("./canvas-agent-process");
+    const workflow = {
+        current: "characters",
+        currentLabel: "角色设计",
+        autopilot: false,
+        stages: [
+            { id: "direction", label: "定方向", status: "done" },
+            { id: "story", label: "故事梗概", status: "done" },
+            { id: "characters", label: "角色设计", status: "current" },
+            { id: "scenes", label: "场景", status: "weird" },
+        ],
+    };
+    it("run.video_workflow 写入进度并立即放出计划卡（还没有计划条目时也显示阶段条）", () => {
+        let state = reduceCanvasAgentProcess(emptyCanvasAgentProcess(), { id: 1, type: "run.planning" });
+        state = reduceCanvasAgentProcess(state, { id: 2, type: "run.video_workflow", data: workflow });
+        expect(state.videoWorkflow?.stages.map((stage) => stage.status)).toEqual(["done", "done", "current", "pending"]);
+        expect(state.timeline?.map((item) => item.kind)).toEqual(["plan"]);
+        // 草稿被作废时有阶段条的计划卡保留
+        state = reduceCanvasAgentProcess(state, { id: 3, type: "run.planning.plan_draft_reset", data: { reason: "observation" } });
+        expect(state.timeline?.map((item) => item.kind)).toEqual(["plan"]);
+    });
+    it("结构化问题：候选说明 / 推荐 / 阶段 / 分镜；回答带 mode", () => {
+        let state = reduceCanvasAgentProcess(emptyCanvasAgentProcess(), {
+            id: 1,
+            type: "run.planning.question",
+            data: { id: "ask-1", status: "pending", questions: [{ id: "q1", question: "类型？", options: ["a", "b"], choices: [{ label: "a", description: "说明", recommended: true }, { label: "b" }], stage: "direction", stageLabel: "定方向", shots: [{ title: "开场", content: "街角", seconds: 4 }] }] },
+        });
+        expect(state.question?.questions[0]).toEqual({ id: "q1", question: "类型？", options: ["a", "b"], choices: [{ label: "a", description: "说明", recommended: true }, { label: "b" }], stage: "direction", stageLabel: "定方向", shots: [{ title: "开场", content: "街角", seconds: 4 }] });
+        state = reduceCanvasAgentProcess(state, { id: 2, type: "run.planning.question", data: { id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "你来定", mode: "delegate" }] } });
+        expect(state.question?.answers).toEqual([{ id: "q1", answer: "你来定", mode: "delegate" }]);
+    });
+    it("run.completed 带回下一阶段进度与续跑提示", () => {
+        const state = reduceCanvasAgentProcess(emptyCanvasAgentProcess(), { id: 5, type: "run.completed", data: { reply: "「角色设计」已完成", videoWorkflow: { ...workflow, current: "scenes", continuePrompt: "继续视频创作：进入「场景」" } } });
+        expect(state.videoWorkflow?.continuePrompt).toBe("继续视频创作：进入「场景」");
+        expect(state.active).toBe(false);
+    });
+});

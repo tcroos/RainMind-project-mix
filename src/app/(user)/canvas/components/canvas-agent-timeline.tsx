@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Brain, Check, ChevronRight, Circle, Eye, FileText, Film, HelpCircle, ImageIcon, LayoutGrid, ListChecks, LoaderCircle, MessageSquarePlus, Music, ScanSearch, Sparkles, Wrench, XCircle } from "lucide-react";
+import { Brain, Check, ChevronRight, Circle, Clapperboard, Eye, FileText, Film, HelpCircle, ImageIcon, LayoutGrid, ListChecks, LoaderCircle, MessageSquarePlus, Music, ScanSearch, Sparkles, Wrench, XCircle } from "lucide-react";
 
 import { AgentMarkdown } from "@/components/agent/agent-markdown";
 import type { canvasThemes } from "@/lib/canvas-theme";
-import { canvasAgentPlanItemLabel, canvasAgentPlanItemStatus, type CanvasAgentProcess, type CanvasAgentProcessStep, type CanvasAgentTimelineItem } from "./canvas-agent-process";
+import { canvasAgentPlanItemLabel, canvasAgentPlanItemStatus, type CanvasAgentProcess, type CanvasAgentVideoWorkflow, type CanvasAgentProcessStep, type CanvasAgentTimelineItem } from "./canvas-agent-process";
 import { AgentResultCards, type CanvasAgentResultCard } from "./canvas-agent-chat-ui";
 
 type Theme = (typeof canvasThemes)[keyof typeof canvasThemes];
@@ -206,26 +206,72 @@ function TimelineToolCard({ step, theme }: { step: CanvasAgentProcessStep; theme
 
 function TimelinePlanCard({ process, theme }: { process: CanvasAgentProcess; theme: Theme }) {
     const items = process.planFinal ? process.planItems.filter((item) => item.kind !== "decision") : process.planItems;
-    if (!items.length) return null;
+    const workflow = process.videoWorkflow;
+    if (!items.length && !workflow) return null;
     return (
         <div data-agent-plan-card={process.planFinal ? "final" : "draft"} className="min-w-0 rounded-xl border px-3 py-2.5 text-[13px] leading-5" style={{ borderColor: theme.node.stroke, background: theme.node.panel, color: theme.node.text }}>
-            <div className="mb-1.5 flex items-center gap-1.5 text-[12px] font-medium" style={{ color: theme.node.muted }}>
-                <ListChecks className="size-3.5" aria-hidden="true" />
-                {process.planFinal ? "计划" : "正在制定计划…"}
+            {workflow ? <VideoWorkflowStepper workflow={workflow} theme={theme} /> : null}
+            {items.length ? (
+                <>
+                    <div className={`mb-1.5 flex items-center gap-1.5 text-[12px] font-medium ${workflow ? "mt-2.5 border-t pt-2.5" : ""}`} style={{ color: theme.node.muted, borderColor: theme.node.stroke }}>
+                        <ListChecks className="size-3.5" aria-hidden="true" />
+                        {process.planFinal ? (workflow?.currentLabel ? `本阶段计划 · ${workflow.currentLabel}` : "计划") : "正在制定计划…"}
+                    </div>
+                    <ol className="flex flex-col gap-1">
+                        {items.map((item) => {
+                            const status = process.planFinal ? canvasAgentPlanItemStatus(item, process.timeline) : undefined;
+                            return (
+                                <li key={`${item.kind}-${item.index}`} data-agent-plan-item={item.kind} data-status={status || "none"} className="flex min-w-0 items-start gap-2">
+                                    <span className="mt-0.5 shrink-0">{status ? <StatusIcon status={status} /> : <Circle className="size-3.5 opacity-40" aria-hidden="true" />}</span>
+                                    <span className="min-w-0 break-words" style={{ color: status === "pending" ? theme.node.muted : undefined }}>
+                                        {canvasAgentPlanItemLabel(item)}
+                                    </span>
+                                </li>
+                            );
+                        })}
+                    </ol>
+                </>
+            ) : null}
+        </div>
+    );
+}
+
+/** 视频引导创作的阶段条：已完成打勾、当前阶段高亮、跳过的划掉；下面一行说明当前在做什么。 */
+export function VideoWorkflowStepper({ workflow, theme }: { workflow: CanvasAgentVideoWorkflow; theme: Theme }) {
+    const done = workflow.stages.filter((stage) => stage.status === "done" || stage.status === "skipped").length;
+    const finished = !workflow.stages.some((stage) => stage.status === "current" || stage.status === "pending");
+    return (
+        <div data-agent-video-workflow={workflow.current || "done"} className="min-w-0">
+            <div className="mb-2 flex items-center gap-1.5 text-[12px] font-medium" style={{ color: theme.node.muted }}>
+                <Clapperboard className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">视频创作进度{workflow.currentLabel && !finished ? ` · ${workflow.currentLabel}` : finished ? " · 已完成" : ""}</span>
+                <span className="shrink-0 tabular-nums">
+                    {done}/{workflow.stages.length}
+                </span>
             </div>
-            <ol className="flex flex-col gap-1">
-                {items.map((item) => {
-                    const status = process.planFinal ? canvasAgentPlanItemStatus(item, process.timeline) : undefined;
+            <ol className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1.5">
+                {workflow.stages.map((stage, index) => {
+                    const current = stage.status === "current";
+                    const color = current ? BRAND : stage.status === "done" ? theme.node.text : theme.node.muted;
                     return (
-                        <li key={`${item.kind}-${item.index}`} data-agent-plan-item={item.kind} data-status={status || "none"} className="flex min-w-0 items-start gap-2">
-                            <span className="mt-0.5 shrink-0">{status ? <StatusIcon status={status} /> : <Circle className="size-3.5 opacity-40" aria-hidden="true" />}</span>
-                            <span className="min-w-0 break-words" style={{ color: status === "pending" ? theme.node.muted : undefined }}>
-                                {canvasAgentPlanItemLabel(item)}
+                        <li key={stage.id} data-agent-video-stage={stage.id} data-status={stage.status} className="flex items-center gap-1">
+                            <span
+                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] leading-4"
+                                style={{ color, background: current ? "rgba(226,103,31,.1)" : stage.status === "done" ? theme.toolbar.activeBg : "transparent", textDecoration: stage.status === "skipped" ? "line-through" : undefined, fontWeight: current ? 600 : 400 }}
+                            >
+                                {stage.status === "done" ? <Check className="size-3 shrink-0 text-emerald-600" aria-hidden="true" /> : current ? <LoaderCircle className="size-3 shrink-0 animate-spin" aria-hidden="true" /> : null}
+                                {stage.label}
                             </span>
+                            {index < workflow.stages.length - 1 ? <ChevronRight className="size-3 shrink-0 opacity-30" aria-hidden="true" /> : null}
                         </li>
                     );
                 })}
             </ol>
+            {workflow.autopilot || workflow.shotCount ? (
+                <div className="mt-1.5 text-[11.5px]" style={{ color: theme.node.muted }}>
+                    {[workflow.shotCount ? `分镜 ${workflow.shotCount} 镜 · 共 ${workflow.totalSeconds || 0} 秒` : "", workflow.autopilot ? "剩下的由 Agent 自主完成" : ""].filter(Boolean).join(" · ")}
+                </div>
+            ) : null}
         </div>
     );
 }

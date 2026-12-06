@@ -11,14 +11,29 @@
 
 export type CanvasAgentProcessStep = { key: string; name: string; summary: string; status: "running" | "done" | "failed"; result?: string };
 export type CanvasAgentPlanDraftItem = { kind: "decision" | "deliverable" | "canvasAction"; index: number; title: string; type?: string };
-export type CanvasAgentProcessQuestionItem = { id: string; question: string; options?: string[] };
+export type CanvasAgentQuestionChoice = { label: string; description?: string; recommended?: boolean };
+export type CanvasAgentStoryboardShot = { title: string; content: string; shotSize?: string; camera?: string; seconds: number; dialogue?: string };
+export type CanvasAgentProcessQuestionItem = { id: string; question: string; options?: string[]; choices?: CanvasAgentQuestionChoice[]; multiSelect?: boolean; stage?: string; stageLabel?: string; shots?: CanvasAgentStoryboardShot[] };
+export type CanvasAgentQuestionAnswer = { id: string; answer: string; mode?: "delegate" | "autopilot"; shots?: CanvasAgentStoryboardShot[] };
+/** 视频引导创作的阶段进度（计划卡上的阶段条）。 */
+export type CanvasAgentVideoWorkflow = {
+    current?: string;
+    currentLabel?: string;
+    nextStage?: string;
+    nextLabel?: string;
+    autopilot: boolean;
+    stages: Array<{ id: string; label: string; status: "done" | "current" | "skipped" | "pending" }>;
+    shotCount?: number;
+    totalSeconds?: number;
+    continuePrompt?: string;
+};
 /** Agent 的反问：pending 时面板显示问答卡片。 */
 export type CanvasAgentProcessQuestion = {
     id: string;
     questions: CanvasAgentProcessQuestionItem[];
     status: "pending" | "answered" | "skipped" | "timeout" | "expired";
     expiresAt?: number;
-    answers?: Array<{ id: string; answer: string }>;
+    answers?: Array<{ id: string; answer: string; mode?: "delegate" | "autopilot" }>;
 };
 export type CanvasAgentTaskStatus = "running" | "done" | "failed";
 export type CanvasAgentTimelineItem =
@@ -33,6 +48,8 @@ export type CanvasAgentProcess = {
     /** 按时间顺序的对话时间线；旧数据没有该字段时面板退回旧布局 */
     timeline?: CanvasAgentTimelineItem[];
     question?: CanvasAgentProcessQuestion;
+    /** 视频引导创作的阶段进度（run.video_workflow / run.completed 带来） */
+    videoWorkflow?: CanvasAgentVideoWorkflow;
     /** 模型开始输出（model_connected）或第一段思考到达的服务端时间 */
     startedAt?: number;
     /** 最后一段思考到达的服务端时间 */
@@ -63,6 +80,7 @@ export const CANVAS_AGENT_PROCESS_EVENT_TYPES = [
     "run.planning.steer",
     "run.planning.question",
     "run.agent.text",
+    "run.video_workflow",
     "task.running",
     "task.created",
     "task.child.completed",
@@ -172,7 +190,25 @@ function reduceProcessCore(state: CanvasAgentProcess, event: CanvasAgentProcessE
                     const question = text(item.question);
                     if (!id || !question) return [];
                     const options = Array.isArray(item.options) ? item.options.map(text).filter(Boolean) : [];
-                    return [{ id, question, ...(options.length ? { options } : {}) }];
+                    const choices = Array.isArray(item.choices)
+                        ? item.choices
+                              .map(record)
+                              .filter((choice) => text(choice.label))
+                              .map((choice) => ({ label: text(choice.label), ...(text(choice.description) ? { description: text(choice.description) } : {}), ...(choice.recommended === true ? { recommended: true } : {}) }))
+                        : [];
+                    const shots = storyboardShots(item.shots);
+                    return [
+                        {
+                            id,
+                            question,
+                            ...(options.length ? { options } : {}),
+                            ...(choices.length ? { choices } : {}),
+                            ...(item.multiSelect === true ? { multiSelect: true } : {}),
+                            ...(text(item.stage) ? { stage: text(item.stage) } : {}),
+                            ...(text(item.stageLabel) ? { stageLabel: text(item.stageLabel) } : {}),
+                            ...(shots.length ? { shots } : {}),
+                        },
+                    ];
                 });
                 if (!questions.length) return next({});
                 const expiresAt = Number(data.expiresAt);
@@ -180,12 +216,16 @@ function reduceProcessCore(state: CanvasAgentProcess, event: CanvasAgentProcessE
                 return next({ active: true, steps, question: { id: questionId, questions, status: "pending", ...(Number.isFinite(expiresAt) ? { expiresAt } : {}) } });
             }
             if (status !== "answered" && status !== "skipped" && status !== "timeout") return next({});
-            const answers = (Array.isArray(data.answers) ? data.answers : []).map(record).flatMap((item) => (text(item.id) && text(item.answer) ? [{ id: text(item.id), answer: text(item.answer) }] : []));
+            const answers = (Array.isArray(data.answers) ? data.answers : []).map(record).flatMap((item) => (text(item.id) && text(item.answer) ? [{ id: text(item.id), answer: text(item.answer), ...(item.mode === "delegate" || item.mode === "autopilot" ? { mode: item.mode as "delegate" | "autopilot" } : {}) }] : []));
             const result = status === "answered" ? `你回答：${clip(answers.map((item) => item.answer).join("；"), 60)}` : status === "skipped" ? "你让 Agent 自行判断" : "未回答，Agent 自行判断";
             const steerIds = new Set(Array.isArray(data.steerIds) ? data.steerIds.map(text).filter(Boolean) : []);
             const steps = markSteers(state.steps, steerIds, "作为回答").map((step) => (step.key === key ? { ...step, status: "done" as const, result } : step));
             const question = state.question?.id === questionId ? { ...state.question, status: status as CanvasAgentProcessQuestion["status"], ...(answers.length ? { answers } : {}) } : state.question;
             return next({ steps, question });
+        }
+        case "run.video_workflow": {
+            const workflow = videoWorkflow(data);
+            return workflow ? next({ videoWorkflow: workflow }) : next({});
         }
         case "run.planning.plan_item": {
             const item = draftItem(data);
@@ -204,17 +244,20 @@ function reduceProcessCore(state: CanvasAgentProcess, event: CanvasAgentProcessE
             }
             return next({ planItems: [], planFinal: false });
         }
-        default:
+        default: {
+            const workflow = event.type === "run.completed" && data.videoWorkflow ? videoWorkflow(record(data.videoWorkflow)) : undefined;
             if (PLANNING_FINISHED.has(event.type)) {
-                if (!state.active && !state.steps.some((step) => step.status === "running")) return state;
+                if (!state.active && !state.steps.some((step) => step.status === "running")) return workflow ? next({ videoWorkflow: workflow }) : state;
                 // 规划结束：还在「运行中」的读取步骤按已结束处理（结果事件可能因断线未送达，状态以服务端为准）；没等到回答的问题失效。
                 return next({
                     active: false,
                     steps: state.steps.map((step) => (step.status === "running" ? { ...step, status: "done" as const, ...(step.name === "steer" ? { result: "未赶上本次规划" } : step.name === "ask_user" ? { result: "已结束" } : {}) } : step)),
                     ...(state.question?.status === "pending" ? { question: { ...state.question, status: "expired" as const } } : {}),
+                    ...(workflow ? { videoWorkflow: workflow } : {}),
                 });
             }
             return state;
+        }
     }
 }
 
@@ -246,7 +289,7 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
     const last = previous[previous.length - 1];
     const push = (item: CanvasAgentTimelineItem) => [...closeThinking(previous, at), item].slice(-CANVAS_AGENT_TIMELINE_LIMIT);
     const has = (key: string) => previous.some((item) => item.key === key);
-    const ensurePlan = (items: CanvasAgentTimelineItem[]) => (state.planItems.length && !items.some((item) => item.kind === "plan") ? [...closeThinking(items, at), { kind: "plan" as const, key: "plan" }] : items);
+    const ensurePlan = (items: CanvasAgentTimelineItem[]) => ((state.planItems.length || state.videoWorkflow) && !items.some((item) => item.kind === "plan") ? [...closeThinking(items, at), { kind: "plan" as const, key: "plan" }] : items);
     const addText = (key: string, text: string, source: Extract<CanvasAgentTimelineItem, { kind: "text" }>["source"], extra: Partial<Extract<CanvasAgentTimelineItem, { kind: "text" }>> = {}) => (text && !has(key) ? push({ kind: "text", key, text, source, done: true, ...extra }) : previous);
     switch (event.type) {
         case "run.planning.thinking": {
@@ -274,9 +317,11 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
         }
         case "run.planning.plan_item":
             return ensurePlan(previous);
+        case "run.video_workflow":
+            return state.videoWorkflow && !previous.some((item) => item.kind === "plan") ? [...closeThinking(previous, at), { kind: "plan" as const, key: "plan" }].slice(-CANVAS_AGENT_TIMELINE_LIMIT) : previous;
         case "run.planning.plan_draft_reset":
-            // 草稿被作废（观察后重规划 / 换渠道）：撤掉计划卡，等新草稿出现时再追加到当时的位置。
-            if (!state.planItems.length) return previous.filter((item) => item.kind !== "plan");
+            // 草稿被作废（观察后重规划 / 换渠道）：撤掉计划卡，等新草稿出现时再追加到当时的位置（有阶段进度时保留）。
+            if (!state.planItems.length && !state.videoWorkflow) return previous.filter((item) => item.kind !== "plan");
             return ensurePlan(previous);
         case "canvas.ops":
         case "run.quote_confirmation_required":
@@ -391,6 +436,47 @@ const TYPE_LABELS: Record<string, string> = {
 export function canvasAgentPlanItemLabel(item: CanvasAgentPlanDraftItem) {
     const type = item.type ? TYPE_LABELS[item.type] || "" : "";
     return type ? `${type} · ${item.title}` : item.title;
+}
+
+const WORKFLOW_STATUSES = new Set(["done", "current", "skipped", "pending"]);
+
+function videoWorkflow(value: Record<string, unknown>): CanvasAgentVideoWorkflow | undefined {
+    const stages = (Array.isArray(value.stages) ? value.stages : [])
+        .map(record)
+        .flatMap((item) => (text(item.id) && text(item.label) ? [{ id: text(item.id), label: text(item.label), status: (WORKFLOW_STATUSES.has(text(item.status)) ? text(item.status) : "pending") as CanvasAgentVideoWorkflow["stages"][number]["status"] }] : []));
+    if (!stages.length) return undefined;
+    const shotCount = Number(value.shotCount);
+    const totalSeconds = Number(value.totalSeconds);
+    return {
+        stages,
+        autopilot: value.autopilot === true,
+        ...(text(value.current) ? { current: text(value.current) } : {}),
+        ...(text(value.currentLabel) ? { currentLabel: text(value.currentLabel) } : {}),
+        ...(text(value.nextStage) ? { nextStage: text(value.nextStage) } : {}),
+        ...(text(value.nextLabel) ? { nextLabel: text(value.nextLabel) } : {}),
+        ...(Number.isFinite(shotCount) && shotCount > 0 ? { shotCount } : {}),
+        ...(Number.isFinite(totalSeconds) && totalSeconds > 0 ? { totalSeconds } : {}),
+        ...(text(value.continuePrompt) ? { continuePrompt: text(value.continuePrompt) } : {}),
+    };
+}
+
+export function storyboardShots(value: unknown): CanvasAgentStoryboardShot[] {
+    return (Array.isArray(value) ? value : []).map(record).flatMap((item) => {
+        const title = text(item.title);
+        const content = text(item.content);
+        if (!title && !content) return [];
+        const seconds = Number(item.seconds);
+        return [
+            {
+                title: title || "镜头",
+                content,
+                ...(text(item.shotSize) ? { shotSize: text(item.shotSize) } : {}),
+                ...(text(item.camera) ? { camera: text(item.camera) } : {}),
+                seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 5,
+                ...(text(item.dialogue) ? { dialogue: text(item.dialogue) } : {}),
+            },
+        ];
+    });
 }
 
 function draftItem(value: Record<string, unknown>): CanvasAgentPlanDraftItem | undefined {

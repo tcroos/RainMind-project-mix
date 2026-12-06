@@ -34,6 +34,8 @@ type RunHandlers = {
      * 服务端就不再做画布写回。经 REST 对账得知终态时不调用（那时结果 ops 不一定都到了）。
      */
     onTerminalApplied?: () => void;
+    /** run 完成：视频引导创作还有下一阶段时带 videoWorkflow.continuePrompt，面板据此自动续跑。 */
+    onCompleted?: (data: { videoWorkflow?: { continuePrompt?: string; nextLabel?: string } }) => void;
 };
 
 export type CanvasAgentDecision = { label: string; value: string; reason?: string };
@@ -272,9 +274,10 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         listen("run.review.passed", () => reportStage({ key: "finalizing", text: "检查完成，正在整理结果" }));
         listen("run.review.unavailable", () => reportStage({ key: "finalizing", text: "正在整理已完成结果" }));
         listen("run.completed", (event) => {
-            const payload = read<{ data?: { reply?: string } }>(event);
+            const payload = read<{ data?: { reply?: string; videoWorkflow?: { continuePrompt?: string; nextLabel?: string } } }>(event);
             handlers.onAssistant(payload.data?.reply || "创作计划与后台生成任务已全部完成。", latestOutput);
             handlers.onTerminalApplied?.();
+            handlers.onCompleted?.({ ...(payload.data?.videoWorkflow ? { videoWorkflow: payload.data.videoWorkflow } : {}) });
             finish();
         });
         listen("run.failed", (event) => {
