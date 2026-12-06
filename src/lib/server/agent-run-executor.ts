@@ -11,6 +11,7 @@ import { agentPlanDraftItem, createIncrementalPlanParser, type AgentPlanDraftIte
 import { executePlannerReadTool, loadPlannerCanvasView, type PlannerCanvasView } from "./agent-planner-tools";
 import { createPlanningEventSink, type PlanningEventSink } from "./agent-planning-events";
 import { AGENT_PLANNER_REACT_ENABLED, runAgentPlanningLoop, type PlanningLoopAudit } from "./agent-planning-loop";
+import { agentRunInteractionContext, askAgentRunUser, drainAgentRunSteers } from "./agent-run-interaction";
 import { getCanvasProject } from "@/lib/server/canvas-project-store";
 import { agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
 import { AgentPlanValidationError } from "./agent-plan-schema";
@@ -227,11 +228,15 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 let repairTranscript: Array<{ role: string; content: string }> = textOnlyPlanningInput;
                 if (canvasPlanning) {
                     const unsupported = AGENT_PLANNER_REACT_ENABLED ? planningStepUnsupportedReason(candidate) : "多轮规划已关闭（AGENT_PLANNER_REACT=0）";
+                    // 插话 / 已回答的反问：每个候选渠道开始前重新汇总（排队期间的插话、换渠道前已读的插话、恢复前的问答都不丢）。
+                    const interaction = await agentRunInteractionContext(run.id, executionId).catch(() => undefined);
                     const loop = await runAgentPlanningLoop({
                         mode: unsupported ? "single" : "react",
                         degradedReason: unsupported,
                         finalTool: agentPlanTool,
-                        messages: planningInput,
+                        messages: interaction ? [...planningInput, { role: "user", content: interaction }] : planningInput,
+                        drainSteers: () => drainAgentRunSteers(run.id, executionId),
+                        askUser: unsupported ? undefined : (call) => askAgentRunUser(run.id, executionId, call.arguments, { signal: controller.signal }),
                         requestStep: (messages, context) =>
                             requestPlanningStepCall({
                                 origin,

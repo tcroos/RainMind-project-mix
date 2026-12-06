@@ -16,6 +16,19 @@ import type { VideoGenerationQuote } from "@/lib/video-generation-quote";
 export type AgentRunStatus = "planning" | "running" | "awaiting_confirmation" | "paused" | "completed" | "failed" | "cancelled";
 export type AgentRunReviewStatus = "review_pending" | "reviewing" | "review_completed" | "review_unavailable";
 export type AgentRunFailureStage = "planning" | "task_execution" | "refund";
+export type AgentRunSteer = { id: string; text: string; createdAt: number; appliedAt?: number };
+export type AgentRunQuestionItem = { id: string; question: string; options?: string[] };
+export type AgentRunQuestion = {
+    id: string;
+    questions: AgentRunQuestionItem[];
+    askedAt: number;
+    expiresAt: number;
+    answeredAt?: number;
+    answers?: Array<{ id: string; answer: string }>;
+    /** 用户选择跳过：交给模型自行判断。 */
+    skipped?: boolean;
+    timedOut?: boolean;
+};
 export type AgentRunCandidateFailure = { channelId: string; upstreamModel: string; error: string; /** 上游原文摘录（≤500 字，仅服务端 / 管理排查用，不进公开层） */ rawExcerpt?: string };
 export type AgentRunReference = {
     assetId?: string;
@@ -131,6 +144,10 @@ export type AgentRun = {
     canvasClientAppliedAt?: number;
     /** 服务端画布写回：run 结束而没有浏览器接手时，把结果节点直接写进画布项目。 */
     canvasWriteback?: AgentRunCanvasWriteback;
+    /** 运行中插话：规划期间用户追加的要求；下一轮规划读到后标记 appliedAt。 */
+    steers?: AgentRunSteer[];
+    /** 反问：规划模型通过 ask_user 向用户提的问题与回答（含超时未答）。 */
+    questions?: AgentRunQuestion[];
     plannerContext?: AgentRunPlannerContextSummary;
     promptSchemaVersion?: typeof AGENT_REQUEST_SCHEMA;
     promptTransport?: "json" | "legacy";
@@ -363,6 +380,31 @@ export async function updateAgentRunById(
     );
     if (patch.status) scheduleCanvasWritebackOnTerminal(updated);
     return updated;
+}
+
+/**
+ * 插话 / 反问的原子更新：在存储锁内基于最新 run 计算补丁（并发的多次插话不会互相覆盖）。
+ * mutate 返回 null 表示不更新；event 可以依据最新 run 生成。
+ */
+export async function updateAgentRunInteraction(
+    id: string,
+    mutate: (current: AgentRun) => { patch: Partial<Pick<AgentRun, "steers" | "questions">>; event?: { type: string; data?: unknown } } | null,
+    allowedStatuses?: AgentRunStatus[],
+    expectedExecutionId?: string,
+) {
+    return mutateCreativeRun<AgentRun>(
+        id,
+        TTL,
+        (current) => {
+            const result = mutate(current);
+            if (!result) return null;
+            const next = { ...current, ...result.patch };
+            // 插话 / 反问不改助手消息正文。
+            return { run: next, event: result.event };
+        },
+        allowedStatuses,
+        expectedExecutionId,
+    );
 }
 
 const TERMINAL_AGENT_RUN_STATUSES = new Set<AgentRunStatus>(["completed", "failed", "cancelled"]);

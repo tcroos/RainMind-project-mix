@@ -8,8 +8,18 @@
 
 export type CanvasAgentProcessStep = { key: string; name: string; summary: string; status: "running" | "done" | "failed"; result?: string };
 export type CanvasAgentPlanDraftItem = { kind: "decision" | "deliverable" | "canvasAction"; index: number; title: string; type?: string };
+export type CanvasAgentProcessQuestionItem = { id: string; question: string; options?: string[] };
+/** Agent 的反问：pending 时面板显示问答卡片。 */
+export type CanvasAgentProcessQuestion = {
+    id: string;
+    questions: CanvasAgentProcessQuestionItem[];
+    status: "pending" | "answered" | "skipped" | "timeout" | "expired";
+    expiresAt?: number;
+    answers?: Array<{ id: string; answer: string }>;
+};
 export type CanvasAgentProcess = {
     thinking: string;
+    question?: CanvasAgentProcessQuestion;
     /** 模型开始输出（model_connected）或第一段思考到达的服务端时间 */
     startedAt?: number;
     /** 最后一段思考到达的服务端时间 */
@@ -35,6 +45,8 @@ export const CANVAS_AGENT_PROCESS_EVENT_TYPES = [
     "run.planning.tool_result",
     "run.planning.plan_item",
     "run.planning.plan_draft_reset",
+    "run.planning.steer",
+    "run.planning.question",
     "canvas.ops",
     "run.planned",
     "run.quote_confirmation_required",
@@ -99,6 +111,45 @@ export function reduceCanvasAgentProcess(state: CanvasAgentProcess, event: Canva
                 : [...state.steps, { key, name: text(data.name) || "tool", summary: result || "读取画布", status: ok ? ("done" as const) : ("failed" as const) }].slice(-MAX_STEPS);
             return next({ steps });
         }
+        case "run.planning.steer": {
+            const status = text(data.status) === "applied" ? "applied" : "queued";
+            if (status === "queued") {
+                const steerId = text(data.id);
+                const content = text(data.text);
+                if (!steerId || !content) return next({});
+                const key = `steer:${steerId}`;
+                if (state.steps.some((step) => step.key === key)) return next({});
+                return next({ steps: [...state.steps, { key, name: "steer", summary: `你补充：${clip(content, 60)}`, status: "running" as const, result: "等待 Agent 读取" }].slice(-MAX_STEPS) });
+            }
+            const ids = new Set(Array.isArray(data.ids) ? data.ids.map(text).filter(Boolean) : []);
+            return next({ steps: markSteers(state.steps, ids, "已读到") });
+        }
+        case "run.planning.question": {
+            const questionId = text(data.id);
+            if (!questionId) return next({});
+            const status = text(data.status);
+            const key = `ask:${questionId}`;
+            if (status === "pending") {
+                const questions = (Array.isArray(data.questions) ? data.questions : []).map(record).flatMap((item): CanvasAgentProcessQuestionItem[] => {
+                    const id = text(item.id);
+                    const question = text(item.question);
+                    if (!id || !question) return [];
+                    const options = Array.isArray(item.options) ? item.options.map(text).filter(Boolean) : [];
+                    return [{ id, question, ...(options.length ? { options } : {}) }];
+                });
+                if (!questions.length) return next({});
+                const expiresAt = Number(data.expiresAt);
+                const steps = state.steps.some((step) => step.key === key) ? state.steps : [...state.steps, { key, name: "ask_user", summary: `向你提问：${clip(questions[0].question, 60)}`, status: "running" as const, result: "等待你的回答" }].slice(-MAX_STEPS);
+                return next({ active: true, steps, question: { id: questionId, questions, status: "pending", ...(Number.isFinite(expiresAt) ? { expiresAt } : {}) } });
+            }
+            if (status !== "answered" && status !== "skipped" && status !== "timeout") return next({});
+            const answers = (Array.isArray(data.answers) ? data.answers : []).map(record).flatMap((item) => (text(item.id) && text(item.answer) ? [{ id: text(item.id), answer: text(item.answer) }] : []));
+            const result = status === "answered" ? `你回答：${clip(answers.map((item) => item.answer).join("；"), 60)}` : status === "skipped" ? "你让 Agent 自行判断" : "未回答，Agent 自行判断";
+            const steerIds = new Set(Array.isArray(data.steerIds) ? data.steerIds.map(text).filter(Boolean) : []);
+            const steps = markSteers(state.steps, steerIds, "作为回答").map((step) => (step.key === key ? { ...step, status: "done" as const, result } : step));
+            const question = state.question?.id === questionId ? { ...state.question, status: status as CanvasAgentProcessQuestion["status"], ...(answers.length ? { answers } : {}) } : state.question;
+            return next({ steps, question });
+        }
         case "run.planning.plan_item": {
             const item = draftItem(data);
             if (!item || state.planFinal) return next({});
@@ -119,8 +170,12 @@ export function reduceCanvasAgentProcess(state: CanvasAgentProcess, event: Canva
         default:
             if (PLANNING_FINISHED.has(event.type)) {
                 if (!state.active && !state.steps.some((step) => step.status === "running")) return state;
-                // 规划结束：还在「运行中」的读取步骤按已结束处理（结果事件可能因断线未送达，状态以服务端为准）。
-                return next({ active: false, steps: state.steps.map((step) => (step.status === "running" ? { ...step, status: "done" as const } : step)) });
+                // 规划结束：还在「运行中」的读取步骤按已结束处理（结果事件可能因断线未送达，状态以服务端为准）；没等到回答的问题失效。
+                return next({
+                    active: false,
+                    steps: state.steps.map((step) => (step.status === "running" ? { ...step, status: "done" as const, ...(step.name === "steer" ? { result: "未赶上本次规划" } : step.name === "ask_user" ? { result: "已结束" } : {}) } : step)),
+                    ...(state.question?.status === "pending" ? { question: { ...state.question, status: "expired" as const } } : {}),
+                });
             }
             return state;
     }
@@ -170,6 +225,25 @@ function draftItem(value: Record<string, unknown>): CanvasAgentPlanDraftItem | u
     const index = Number(value.index);
     if (!DRAFT_KINDS.has(kind) || !title || !Number.isInteger(index) || index < 0) return undefined;
     return { kind: kind as CanvasAgentPlanDraftItem["kind"], index, title, ...(text(value.type) ? { type: text(value.type) } : {}) };
+}
+
+function markSteers(steps: CanvasAgentProcessStep[], ids: Set<string>, result: string) {
+    if (!ids.size) return steps;
+    return steps.map((step) => (step.name === "steer" && ids.has(step.key.slice("steer:".length)) ? { ...step, status: "done" as const, result } : step));
+}
+
+function clip(value: string, max: number) {
+    return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+/** 正在等用户回答的反问（面板据此显示问答卡片）。 */
+export function pendingCanvasAgentQuestion(process: CanvasAgentProcess | undefined) {
+    return process?.question?.status === "pending" ? process.question : undefined;
+}
+
+/** 规划还在进行、可以插话：过程区仍处于活动状态且计划尚未定稿。 */
+export function canSteerCanvasAgentProcess(process: CanvasAgentProcess | undefined) {
+    return Boolean(process?.active && !process.planFinal);
 }
 
 function record(value: unknown): Record<string, unknown> {

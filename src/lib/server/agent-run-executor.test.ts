@@ -1302,7 +1302,7 @@ describe("executeAgentRun backend settings", () => {
 
         expect(plannerRequests).toHaveLength(2);
         expect(plannerRequests[0]!.body).toMatchObject({ tool_choice: "required" });
-        expect((plannerRequests[0]!.body.tools as Array<{ function: { name: string } }>).map((tool) => tool.function.name)).toEqual(["read_canvas", "read_nodes", "view_images", "create_agent_plan"]);
+        expect((plannerRequests[0]!.body.tools as Array<{ function: { name: string } }>).map((tool) => tool.function.name)).toEqual(["read_canvas", "read_nodes", "view_images", "ask_user", "create_agent_plan"]);
         expect(JSON.stringify(plannerRequests[0]!.body.messages)).not.toContain("本季新品限时八折");
         const toolMessage = (plannerRequests[1]!.body.messages as Array<{ role: string; tool_call_id?: string; content: string }>).find((message) => message.role === "tool");
         expect(toolMessage).toMatchObject({ tool_call_id: "call-read" });

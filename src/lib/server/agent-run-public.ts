@@ -38,10 +38,28 @@ export function publicAgentRun(run: AgentRun) {
             ? { imageToolResults: run.imageToolResults.map(({ nodeId, tool, status, error, reportedAt }) => ({ nodeId, tool, status, ...(error ? { error: clip(toSafeGenerationErrorMessage(error, "图像工具执行失败"), 200) } : {}), reportedAt })) }
             : {}),
         ...(run.correctionRound ? { correctionRound: run.correctionRound } : {}),
+        ...(publicPendingQuestion(run) ? { pendingQuestion: publicPendingQuestion(run) } : {}),
         timings: run.timings,
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,
     };
+}
+
+/** 正在等用户回答的反问（刷新后面板据此恢复问答卡片）。 */
+export function publicPendingQuestion(run: Pick<AgentRun, "questions">) {
+    const question = [...(run.questions || [])].reverse().find((item) => !item.answeredAt && !item.timedOut);
+    return question ? { id: question.id, questions: publicQuestionItems(question.questions), expiresAt: question.expiresAt } : undefined;
+}
+
+function publicQuestionItems(value: unknown) {
+    return arrayValue(value)
+        .map(recordValue)
+        .filter((item) => textValue(item.id) && textValue(item.question))
+        .slice(0, 3)
+        .map((item) => {
+            const options = arrayValue(item.options).map(textValue).filter(Boolean).slice(0, 6).map((option) => clip(option, 40));
+            return { id: clip(textValue(item.id), 24), question: clip(textValue(item.question), 200), ...(options.length ? { options } : {}) };
+        });
 }
 
 export function publicAgentRunSnapshot(run: AgentRun) {
@@ -175,6 +193,26 @@ export function publicPlanningEventData(type: string, value: unknown) {
             ...round,
         };
     }
+    if (type === "run.planning.steer") {
+        const status = textValue(data.status) === "applied" ? "applied" : "queued";
+        const ids = Array.isArray(data.ids) ? data.ids.map(textValue).filter(Boolean).slice(0, 10).map((id) => clip(id, 40)) : undefined;
+        return { status, ...(textValue(data.id) ? { id: clip(textValue(data.id), 40) } : {}), ...(ids ? { ids } : {}), ...(status === "queued" ? { text: clip(textValue(data.text), 1000) } : {}) };
+    }
+    if (type === "run.planning.question") {
+        const status = ["pending", "answered", "skipped", "timeout"].includes(textValue(data.status)) ? textValue(data.status) : "pending";
+        const answers = arrayValue(data.answers)
+            .map(recordValue)
+            .filter((item) => textValue(item.id) && textValue(item.answer))
+            .slice(0, 3)
+            .map((item) => ({ id: clip(textValue(item.id), 24), answer: clip(textValue(item.answer), 500) }));
+        return {
+            id: clip(textValue(data.id), 40),
+            status,
+            ...(status === "pending" ? { questions: publicQuestionItems(data.questions), ...(Number.isFinite(Number(data.expiresAt)) ? { expiresAt: Number(data.expiresAt) } : {}) } : {}),
+            ...(answers.length ? { answers } : {}),
+            ...(Array.isArray(data.steerIds) ? { steerIds: data.steerIds.map(textValue).filter(Boolean).slice(0, 10) } : {}),
+        };
+    }
     if (type === "run.planning.plan_item") return publicPlanDraftItem(data) ? { ...publicPlanDraftItem(data)!, ...round } : undefined;
     if (type === "run.planning.plan_draft_reset") {
         const reason = ["observation", "repair", "failover", "final"].includes(textValue(data.reason)) ? textValue(data.reason) : "observation";
@@ -184,7 +222,7 @@ export function publicPlanningEventData(type: string, value: unknown) {
     return undefined;
 }
 
-const PUBLIC_PLANNER_TOOLS = new Set(["read_canvas", "read_nodes", "view_images"]);
+const PUBLIC_PLANNER_TOOLS = new Set(["read_canvas", "read_nodes", "view_images", "ask_user"]);
 const PLAN_DRAFT_KINDS = new Set(["decision", "deliverable", "canvasAction"]);
 
 function publicPlanDraftItem(item: Record<string, unknown>) {

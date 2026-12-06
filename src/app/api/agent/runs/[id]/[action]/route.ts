@@ -15,6 +15,7 @@ import { maintenanceWorkerContext, maintenanceWorkerContextHeaders, requestRunti
 import { agentRunPlannedImageTool, mergeAgentImageToolResult, normalizeAgentImageToolReport } from "@/lib/server/agent-run-image-tool-report";
 import { listCreativeRunEvents } from "@/lib/server/creative-runtime-store";
 import { normalizeLiveCanvasSnapshot } from "@/lib/server/agent-run-canvas-snapshot";
+import { addAgentRunSteer, answerAgentRunQuestion, AGENT_STEER_MAX_PER_RUN, isAgentRunInteractive, normalizeSteerText } from "@/lib/server/agent-run-interaction";
 
 export const maxDuration = 2400;
 
@@ -32,12 +33,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const quoteDigest = typeof body?.quoteDigest === "string" ? body.quoteDigest.trim() : "";
     const deleteDigest = typeof body?.deleteDigest === "string" ? body.deleteDigest.trim() : "";
     const status = actions[action];
-    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool" && action !== "canvas-live" && action !== "canvas-applied") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
+    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool" && action !== "canvas-live" && action !== "canvas-applied" && action !== "steer" && action !== "answer") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
     const run = await getAgentRun(id);
     if (!run || (run.userId !== user.id && user.role !== "admin")) return NextResponse.json({ code: 404, data: null, msg: "Agent 任务不存在" }, { status: 404 });
     if (action === "image-tool") return reportAgentImageTool(run, body);
     if (action === "canvas-live") return reportAgentLiveCanvas(run, body);
     if (action === "canvas-applied") return reportAgentCanvasApplied(run);
+    if ((action === "steer" || action === "answer") && expectedConversationId && run.conversationId !== expectedConversationId) return NextResponse.json({ code: 409, data: null, msg: "当前对话与 Agent 任务不匹配" }, { status: 409 });
+    if (action === "steer") return steerAgentRun(run, body);
+    if (action === "answer") return answerAgentRun(run, body);
     const needsOwnerCredential = action === "confirm" || action === "resume" || action === "retry" || action === "cancel";
     const ownerCredential = needsOwnerCredential ? resolveAgentRunCredential(request, run, user) : "";
     if (ownerCredential === null) return NextResponse.json({ code: 503, data: null, msg: "管理员代操作需要配置独立 Worker 令牌" }, { status: 503 });
@@ -334,6 +338,34 @@ function mergeAgentVideoQuotes(originalTasks: AgentRun["tasks"], refreshedTasks:
         const preserved = task.videoQuotes.filter((item) => !refreshedIndexes.has(item.copyIndex));
         return { ...refreshed, videoQuotes: [...preserved, ...refreshed.videoQuotes].sort((left, right) => left.copyIndex - right.copyIndex) };
     });
+}
+
+/**
+ * 运行中插话：只在画布 run 的规划阶段接受（已有任务 = 计划已定，补充要求请等这一轮结束后作为新消息发送）。
+ * 规划在等用户回答反问时，插话会被当作自由回答。
+ */
+async function steerAgentRun(run: AgentRun, body: unknown) {
+    const text = normalizeSteerText((body as { text?: unknown } | null)?.text);
+    if (!text) return NextResponse.json({ code: 400, data: null, msg: "补充内容不能为空" }, { status: 400 });
+    if (!isAgentRunInteractive(run)) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "计划已经确定，补充要求会在这一轮结束后作为新消息发送" }, { status: 409 });
+    const result = await addAgentRunSteer(run.id, text);
+    if (result.rejected === "limit") return NextResponse.json({ code: 429, data: null, msg: `一次任务最多补充 ${AGENT_STEER_MAX_PER_RUN} 次` }, { status: 429 });
+    if (!result.run) {
+        const latest = (await getAgentRun(run.id)) || run;
+        return NextResponse.json({ code: 409, data: { run: publicAgentRun(latest) }, msg: "计划已经确定，补充要求会在这一轮结束后作为新消息发送" }, { status: 409 });
+    }
+    return NextResponse.json({ code: 0, data: { run: publicAgentRun(result.run), steerId: result.id }, msg: "OK" });
+}
+
+/** 回答规划模型的反问（ask_user）；skip=true 表示交给 Agent 自行判断。 */
+async function answerAgentRun(run: AgentRun, body: unknown) {
+    const record = (body && typeof body === "object" ? body : {}) as { questionId?: unknown; answers?: unknown; skip?: unknown };
+    const questionId = typeof record.questionId === "string" ? record.questionId.trim() : "";
+    if (!questionId) return NextResponse.json({ code: 400, data: null, msg: "缺少问题标识" }, { status: 400 });
+    if (!isAgentRunInteractive(run)) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "任务已不在等待回答" }, { status: 409 });
+    const result = await answerAgentRunQuestion(run.id, questionId, record.answers, record.skip === true);
+    if (!result.run) return NextResponse.json({ code: result.error === "请至少回答一个问题" ? 400 : 409, data: null, msg: result.error || "任务已不在等待回答" }, { status: result.error === "请至少回答一个问题" ? 400 : 409 });
+    return NextResponse.json({ code: 0, data: { run: publicAgentRun(result.run) }, msg: "OK" });
 }
 
 /** 浏览器回报画布图像工具（run_image_tool）的执行结果：写进 run.imageToolResults 并发 run.image_tool.reported 事件。 */

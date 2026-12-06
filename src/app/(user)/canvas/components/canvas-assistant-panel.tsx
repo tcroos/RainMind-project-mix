@@ -8,6 +8,7 @@ import { motion } from "motion/react";
 import { canvasZ } from "@/lib/canvas-layers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { nanoid } from "nanoid";
+import { answerCreativeAgentRunQuestion, steerCreativeAgentRun } from "@/services/api/creative";
 import { confirmCreativeAgentRun, controlCreativeAgentRun, createCreativeAgentRun, getCreativeAgentRun, listCreativeAgentRuns, reportCreativeAgentCanvasApplied, reportCreativeAgentLiveCanvas, retryCreativeAgentTask } from "@/services/api/creative";
 import { updateCreativeConversation } from "@/services/api/creative";
 import { deleteCanvasAssistantConversations } from "@/services/api/canvas-projects";
@@ -22,7 +23,8 @@ import { createCanvasLiveReporter, planningCanvasRunIds } from "./canvas-agent-l
 import { withCanvasAgentRunWatch } from "./canvas-agent-run-watch-guard";
 import type { CanvasAgentRunStage } from "./canvas-agent-progress";
 import { friendlyAgentError } from "@/components/agent/agent-message-format";
-import { compactCanvasAgentProcess } from "./canvas-agent-process";
+import { canSteerCanvasAgentProcess, compactCanvasAgentProcess, pendingCanvasAgentQuestion, type CanvasAgentProcessQuestion } from "./canvas-agent-process";
+import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
 import { AgentChatComposer, AgentChatMessage } from "./canvas-agent-chat-ui";
 import { useCanvasAgentAttachments } from "./use-canvas-agent-attachments";
 import { useCanvasAgentMessageScroll } from "./use-canvas-agent-message-scroll";
@@ -211,6 +213,15 @@ export function CanvasAssistantPanel({
     const runStage = activeRunState?.stage || ({ key: "planning", text: "正在理解你的需求" } satisfies CanvasAgentRunStage);
     const historySessions = localSessions.filter((session) => session.messages.length > 0);
     const messages = activeSession?.messages || [];
+    /* 运行中插话 / 反问：以当前 run 的过程区为准；过程区还没有内容时按 run 状态判断（规划阶段 = 还没有任务） */
+    const activeProcess = isRunning ? messages.find((item) => item.id === activeRunState?.assistantMessageId)?.process : undefined;
+    const activeRunPlanning = Boolean(activeRunState?.run && !activeRunState.paused && (activeRunState.run.status === "planning" || activeRunState.run.status === "running") && !(activeRunState.run.tasks || []).length);
+    const canSteer = isRunning && !runPausedState(activeRunState) && (activeProcess ? canSteerCanvasAgentProcess(activeProcess) : activeRunPlanning);
+    const pendingQuestion: CanvasAgentProcessQuestion | undefined =
+        isRunning && canSteer
+            ? pendingCanvasAgentQuestion(activeProcess) || (activeRunState?.run?.pendingQuestion && !activeProcess?.question ? { ...activeRunState.run.pendingQuestion, status: "pending" } : undefined)
+            : undefined;
+    const [questionAction, setQuestionAction] = useState<{ id: string; kind: "answer" | "skip"; error?: string }>();
     /* 后端 onPlan/onAssistant 会各自推一次相同的确认语，本地也有一条乐观回执，
      * 结果同一条内容渲染两次。这里按「相邻 assistant 文本相同」折叠，保留后一条（带 run 状态）。 */
     const visibleMessages = useMemo(() => {
@@ -577,9 +588,43 @@ export function CanvasAssistantPanel({
 
     const submit = async () => {
         const text = prompt.trim();
-        if (!text || isRunning) return;
+        if (!text) return;
+        if (isRunning) {
+            if (canSteer) await steerRun(text);
+            return;
+        }
         setPrompt("");
         await sendMessage(text);
+    };
+
+    /* 运行中插话：规划阶段追加要求；在等反问回答时，这段话会被当作回答 */
+    const steerRun = async (text: string) => {
+        const session = activeSession;
+        const runId = activeRunState?.runId;
+        if (!session || !runId) return;
+        if (composerAttachments.length) message.info("运行中的补充只发送文字，附件请在这一轮结束后再发");
+        setPrompt("");
+        try {
+            const result = await steerCreativeAgentRun(runId, text, session.conversationId);
+            updateSessionRun(session.id, runId, { run: result.run });
+        } catch (error) {
+            setPrompt((current) => current || text);
+            message.warning(friendlyAgentError(error, "补充要求没有发送成功，请稍后重试。"));
+        }
+    };
+
+    const answerRunQuestion = async (question: CanvasAgentProcessQuestion, answers: Array<{ id: string; answer: string }>, skip = false) => {
+        const session = activeSession;
+        const runId = activeRunState?.runId;
+        if (!session || !runId || questionAction) return;
+        setQuestionAction({ id: question.id, kind: skip ? "skip" : "answer" });
+        try {
+            const run = await answerCreativeAgentRunQuestion(runId, question.id, answers, { skip, expectedConversationId: session.conversationId });
+            updateSessionRun(session.id, runId, { run });
+            setQuestionAction(undefined);
+        } catch (error) {
+            setQuestionAction({ id: question.id, kind: skip ? "skip" : "answer", error: friendlyAgentError(error, "回答没有发送成功，请稍后重试。") });
+        }
     };
 
     const controlRun = async (action: "pause" | "resume" | "cancel") => {
@@ -798,6 +843,15 @@ export function CanvasAssistantPanel({
                                             onConfirm={() => void confirmRunQuote()}
                                             onCancel={() => void cancelRunQuote()}
                                         />
+                                    ) : pendingQuestion ? (
+                                        <CanvasAgentQuestionCard
+                                            question={pendingQuestion}
+                                            theme={theme}
+                                            submitting={questionAction?.id === pendingQuestion.id && !questionAction.error ? questionAction.kind : undefined}
+                                            error={questionAction?.id === pendingQuestion.id ? questionAction.error : undefined}
+                                            onSubmit={(answers) => void answerRunQuestion(pendingQuestion, answers)}
+                                            onSkip={() => void answerRunQuestion(pendingQuestion, [], true)}
+                                        />
                                     ) : (
                                         /* 运行态只留一行淡文字 + 文字按钮：不再用步骤卡片（太占位、显得廉价） */
                                         <div className="mt-2 flex min-w-0 items-center gap-2 text-[12px]" style={{ color: theme.node.muted }}>
@@ -890,8 +944,8 @@ export function CanvasAssistantPanel({
                         attachments={composerAttachments}
                         mentionAssets={mentionAssets}
                         selectedReferenceIds={selectedMediaReferenceIds}
-                        sending={isRunning}
-                        placeholder="描述你想让 Agent 如何操作画布"
+                        sending={isRunning && !canSteer}
+                        placeholder={canSteer ? (pendingQuestion ? "直接回答 Agent 的问题，或补充要求" : "补充要求，Agent 会在下一步读到") : "描述你想让 Agent 如何操作画布"}
                         theme={theme}
                         onPromptChange={setPrompt}
                         onSubmit={submit}
@@ -1046,4 +1100,8 @@ export function CanvasAssistantPanel({
             </motion.aside>
         </motion.div>
     );
+}
+
+function runPausedState(state: CanvasAssistantRunState | undefined) {
+    return Boolean(state?.paused);
 }

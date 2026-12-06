@@ -21,6 +21,7 @@ import type { AgentFunctionCallResult } from "./agent-function-call";
 import { createIncrementalPlanParser, type AgentPlanDraftItem } from "./agent-plan-stream-parser";
 import { agentPlannerReadTools, isAgentPlannerReadTool, plannerToolCallSummary, type PlannerToolResult } from "./agent-planner-tools";
 import type { PlanningEventSink } from "./agent-planning-events";
+import { agentAskUserTool, ASK_USER_TOOL_NAME, MAX_STEER_REPLANS, steerMessage, type AskUserOutcome } from "./agent-run-interaction";
 
 export const AGENT_PLANNER_MAX_OBSERVATION_ROUNDS = boundedInt(process.env.AGENT_PLANNER_MAX_OBSERVATION_ROUNDS, 4, 0, 8);
 export const AGENT_PLANNER_REACT_ENABLED = process.env.AGENT_PLANNER_REACT !== "0";
@@ -32,6 +33,10 @@ export type PlanningLoopAudit = {
     observationRounds: number;
     toolCalls: number;
     forcedFinal?: boolean;
+    /** 读到的插话条数 / 因插话作废重来的计划数 / 反问次数。 */
+    steers?: number;
+    steerReplans?: number;
+    questions?: number;
     degradedReason?: string;
     /** 本循环保留扣费（未退回）的积分合计。 */
     pointsCost?: number;
@@ -56,6 +61,10 @@ export type PlanningLoopInput = {
     /** 合并 B5：计划读了又要改、但还没观察过的节点原文；返回 undefined 表示计划可以交给执行器。 */
     planObservation: (argumentsText: string, observedNodeIds: ReadonlySet<string>) => Promise<{ text: string; nodeIds: string[] } | undefined>;
     refund: (call: AgentFunctionCallResult) => Promise<unknown>;
+    /** 取走用户在运行中追加的要求（插话）；没有时返回空数组。 */
+    drainSteers?: () => Promise<string[]>;
+    /** 反问：模型调用 ask_user 时原地等待用户回答（仅 react 模式提供该工具）。 */
+    askUser?: (call: PlanningToolCall) => Promise<AskUserOutcome>;
     sink?: PlanningEventSink;
     signal?: AbortSignal;
 };
@@ -74,14 +83,15 @@ export type PlanningLoopResult = {
 
 const FORCE_FINAL_NOTE = "只读观察次数已用完。请立即调用 create_agent_plan 给出完整的最终计划，不要再调用其他工具。";
 
-function withReactInstruction(messages: PlanningStepMessage[], remainingRounds: number) {
-    const instruction = reactPlanningInstruction(Math.max(0, remainingRounds));
+function withReactInstruction(messages: PlanningStepMessage[], remainingRounds: number, canAsk = false) {
+    const instruction = reactPlanningInstruction(Math.max(0, remainingRounds), canAsk);
     if (messages[0]?.role === "system") return [{ ...messages[0], content: `${instruction}\n\n${messages[0].content}` }, ...messages.slice(1)];
     return [{ role: "system", content: instruction }, ...messages];
 }
 
-export function reactPlanningInstruction(maxObservationRounds: number) {
-    return `你可以分多轮工作：先调用只读工具 read_canvas（分页浏览画布概览）、read_nodes（读取节点全文）、view_images（查看图片节点）观察画布，信息足够后调用 create_agent_plan 提交唯一的最终计划。只读工具不会修改画布；最多还能观察 ${maxObservationRounds} 轮，用完后必须直接给出计划。信息已经足够时不要为了观察而观察，直接调用 create_agent_plan。每次回复都必须是工具调用，不要输出自然语言。`;
+export function reactPlanningInstruction(maxObservationRounds: number, canAsk = false) {
+    const ask = canAsk ? "需求存在会明显改变结果、又无法从画布推断的关键分歧时，可以调用 ask_user 向用户提问并等待回答（尽量给出候选选项；能合理假设就不要问）。" : "";
+    return `你可以分多轮工作：先调用只读工具 read_canvas（分页浏览画布概览）、read_nodes（读取节点全文）、view_images（查看图片节点）观察画布，信息足够后调用 create_agent_plan 提交唯一的最终计划。只读工具不会修改画布；最多还能观察 ${maxObservationRounds} 轮，用完后必须直接给出计划。信息已经足够时不要为了观察而观察，直接调用 create_agent_plan。${ask}每次回复都必须是工具调用，不要输出自然语言。`;
 }
 
 export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<PlanningLoopResult> {
@@ -97,6 +107,29 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
     let mode = input.mode;
     /** 运行中从 react 降级为单轮：第 0 轮已用过 agent-plan 键，JSON 请求换用 agent-plan-json，避免与失败的那次共用计费键。 */
     let degradedAtRuntime = false;
+    const canAsk = Boolean(input.askUser);
+    /** 取走插话并作为用户消息回灌；返回是否有新插话。 */
+    const injectSteers = async () => {
+        if (!input.drainSteers) return false;
+        const texts = await input.drainSteers().catch(() => [] as string[]);
+        if (!texts.length) return false;
+        audit.steers = (audit.steers || 0) + texts.length;
+        messages.push({ role: "user", content: steerMessage(texts) });
+        return true;
+    };
+    /** 计划提交前又到了插话：这版计划作废（退费）、插话回灌后重规划；超过上限的插话留在下一轮对话处理。 */
+    const steerSupersedes = async (call: AgentFunctionCallResult, pushPlanTurn: () => void) => {
+        if (!input.drainSteers || (audit.steerReplans || 0) >= MAX_STEER_REPLANS) return false;
+        const texts = await input.drainSteers().catch(() => [] as string[]);
+        if (!texts.length) return false;
+        audit.steers = (audit.steers || 0) + texts.length;
+        audit.steerReplans = (audit.steerReplans || 0) + 1;
+        charged.splice(charged.indexOf(call), 1);
+        await refundQuietly(call);
+        pushPlanTurn();
+        messages.push({ role: "user", content: `上面这版计划尚未提交。${steerMessage(texts)}` });
+        return true;
+    };
 
     const startDraft = (round: number) => {
         if (draftItems.length) void input.sink?.planDraftReset("observation");
@@ -142,6 +175,7 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             const forceTool = remaining <= 0 ? input.finalTool.name : undefined;
             const keyScope = round === 0 ? (textOnly ? "agent-plan-text-only" : "agent-plan") : `agent-plan-step-${round}`;
             const feed = startDraft(round);
+            if (round > 0) await injectSteers();
 
             if (mode === "react") {
                 if (forceTool && round > 0 && !audit.forcedFinal) {
@@ -149,10 +183,10 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
                     messages.push({ role: "user", content: FORCE_FINAL_NOTE });
                 }
                 // 工具声明始终完整（历史消息里引用过的只读工具必须仍有声明，部分协议会校验）；强制出计划靠 forceTool 限定。
-                const tools = [...agentPlannerReadTools, input.finalTool];
+                const tools = [...agentPlannerReadTools, ...(canAsk ? [agentAskUserTool] : []), input.finalTool];
                 const request = (useTextOnly: boolean, scope: string) => {
                     audit.rounds += 1;
-                    const outgoing = withReactInstruction(useTextOnly ? textOnlyMessages(messages) : messages, maxObservationRounds - audit.observationRounds);
+                    const outgoing = withReactInstruction(useTextOnly ? textOnlyMessages(messages) : messages, maxObservationRounds - audit.observationRounds, canAsk);
                     return input.requestStep(outgoing, { round, keyScope: scope, forceTool, textOnly: useTextOnly, tools, onToolArgumentsDelta: (key, name, delta) => name === input.finalTool.name && feed(key, delta) });
                 };
                 let step: Awaited<ReturnType<PlanningLoopInput["requestStep"]>> | undefined;
@@ -216,7 +250,10 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             }
             charged.push(call);
             const observation = audit.observationRounds < maxObservationRounds ? await input.planObservation(call.arguments, observed) : undefined;
-            if (!observation) return finish(call);
+            if (!observation) {
+                if (await steerSupersedes(call, () => messages.push({ role: "assistant", content: call.arguments.slice(0, 12_000) }))) continue;
+                return finish(call);
+            }
             await supersedePlan(call, observation);
             messages.push(
                 { role: "assistant", content: call.arguments.slice(0, 12_000) },
@@ -253,7 +290,13 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             const call = { ...step.billing, arguments: final.arguments };
             charged[charged.length - 1] = call;
             const observation = audit.observationRounds < maxObservationRounds ? await input.planObservation(final.arguments, observed) : undefined;
-            if (!observation) return call;
+            if (!observation) {
+                const superseded = await steerSupersedes(call, () => {
+                    if (final.id === "content") messages.push({ role: "assistant", content: final.arguments.slice(0, 12_000) });
+                    else messages.push({ role: "assistant", content: "", toolCalls: [final] }, { role: "tool", toolCallId: final.id, toolName: final.name, content: "计划未提交：用户刚补充了新要求，见下一条消息。" });
+                });
+                return superseded ? undefined : call;
+            }
             await supersedePlan(call, observation);
             const note = `计划未提交：你要修改的节点还没有读过原文。以下是这些节点的完整内容：\n${observation.text.slice(0, 12_000)}\n\n请基于原文重新调用 create_agent_plan，不要再为同一批节点写 read_nodes。`;
             if (final.id === "content") messages.push({ role: "assistant", content: final.arguments.slice(0, 12_000) }, { role: "user", content: note });
@@ -270,11 +313,23 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             return call;
         }
         const calls = step.calls.slice(0, 6);
-        audit.observationRounds += 1;
+        // 只有提问的一步不占观察轮数（等用户回答不是观察画布）。
+        if (!calls.every((call) => call.name === ASK_USER_TOOL_NAME)) audit.observationRounds += 1;
         messages.push({ role: "assistant", content: "", toolCalls: calls });
         const images: string[] = [];
         for (const call of calls) {
             audit.toolCalls += 1;
+            if (call.name === ASK_USER_TOOL_NAME) {
+                // 提问与回答由 run.planning.question 事件展示，这里只先把思考刷出去，不再发工具步骤事件。
+                await input.sink?.flush();
+                // 等待中被暂停 / 取消会抛出中止错误：交给外层退费并由执行器走中止流程。
+                const outcome: AskUserOutcome = input.askUser
+                    ? await input.askUser(call)
+                    : { status: "invalid", content: JSON.stringify({ error: "当前不能向用户提问，请按最合理的假设直接给出计划" }), summary: "当前不能提问" };
+                if (outcome.status !== "invalid" && outcome.status !== "limit") audit.questions = (audit.questions || 0) + 1;
+                messages.push({ role: "tool", toolCallId: call.id, toolName: call.name, content: outcome.content });
+                continue;
+            }
             const name = isAgentPlannerReadTool(call.name) ? call.name : call.name.slice(0, 40);
             await input.sink?.toolCall({ id: call.id, name, summary: plannerToolCallSummary(call.name, call.arguments) });
             let result: PlannerToolResult;

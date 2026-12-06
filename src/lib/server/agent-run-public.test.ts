@@ -226,3 +226,17 @@ describe("规划过程事件公开层", () => {
         expect(serialized).not.toContain("Skill 正文");
     });
 });
+
+describe("插话 / 反问的公开形态", async () => {
+    const { publicPendingQuestion, publicPlanningEventData } = await import("./agent-run-public");
+    it("只下发白名单字段", () => {
+        expect(publicPlanningEventData("run.planning.steer", { id: "s1", text: "改成竖版", status: "queued", internal: 1 })).toEqual({ status: "queued", id: "s1", text: "改成竖版" });
+        expect(publicPlanningEventData("run.planning.steer", { ids: ["s1"], status: "applied", text: "不应出现" })).toEqual({ status: "applied", ids: ["s1"] });
+        expect(publicPlanningEventData("run.planning.question", { id: "ask-1", status: "pending", questions: [{ id: "q1", question: "要几张？", options: ["1", "4"], secret: 1 }], expiresAt: 5 })).toEqual({ id: "ask-1", status: "pending", questions: [{ id: "q1", question: "要几张？", options: ["1", "4"] }], expiresAt: 5 });
+        expect(publicPlanningEventData("run.planning.question", { id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "4" }] })).toEqual({ id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "4" }] });
+    });
+    it("publicPendingQuestion 取最近一个未回答且未超时的问题", () => {
+        expect(publicPendingQuestion({ questions: [{ id: "a", questions: [{ id: "q1", question: "?" }], askedAt: 1, expiresAt: 2, answeredAt: 2 }] })).toBeUndefined();
+        expect(publicPendingQuestion({ questions: [{ id: "b", questions: [{ id: "q1", question: "要几张？" }], askedAt: 1, expiresAt: 9 }] })).toEqual({ id: "b", questions: [{ id: "q1", question: "要几张？" }], expiresAt: 9 });
+    });
+});

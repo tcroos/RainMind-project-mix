@@ -79,3 +79,31 @@ describe("Agent 过程区事件归约", () => {
         expect(compactCanvasAgentProcess(long).thinking.startsWith("…")).toBe(true);
     });
 });
+
+describe("过程区：插话与反问", async () => {
+    const { canSteerCanvasAgentProcess, emptyCanvasAgentProcess: empty, pendingCanvasAgentQuestion, reduceCanvasAgentProcess: reduce } = await import("./canvas-agent-process");
+    it("插话先显示为等待读取，applied 后标记已读；规划结束仍未读的标为未赶上", () => {
+        let state = reduce(empty(), { id: 1, type: "run.planning.steer", data: { id: "steer-1", text: "改成竖版", status: "queued" } });
+        expect(state.steps[0]).toMatchObject({ key: "steer:steer-1", status: "running", summary: "你补充：改成竖版" });
+        state = reduce(state, { id: 2, type: "run.planning.steer", data: { ids: ["steer-1"], status: "applied" } });
+        expect(state.steps[0]).toMatchObject({ status: "done", result: "已读到" });
+        state = reduce(state, { id: 3, type: "run.planning.steer", data: { id: "steer-2", text: "再加标题", status: "queued" } });
+        state = reduce(state, { id: 4, type: "canvas.ops", data: {} });
+        expect(state.steps[1]).toMatchObject({ status: "done", result: "未赶上本次规划" });
+        expect(canSteerCanvasAgentProcess(state)).toBe(false);
+    });
+
+    it("反问 pending → answered；重复事件按 id 去重；规划结束后未答问题失效", () => {
+        let state = reduce(empty(), { id: 1, type: "run.planning.question", data: { id: "ask-1", status: "pending", questions: [{ id: "q1", question: "要几张？", options: ["1 张", "4 张"] }], expiresAt: 99 } });
+        expect(pendingCanvasAgentQuestion(state)).toMatchObject({ id: "ask-1", expiresAt: 99, questions: [{ id: "q1", options: ["1 张", "4 张"] }] });
+        expect(canSteerCanvasAgentProcess(state)).toBe(true);
+        expect(reduce(state, { id: 1, type: "run.planning.question", data: { id: "ask-1", status: "answered" } })).toBe(state);
+        state = reduce(state, { id: 2, type: "run.planning.question", data: { id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "4 张" }] } });
+        expect(pendingCanvasAgentQuestion(state)).toBeUndefined();
+        expect(state.steps[0]).toMatchObject({ key: "ask:ask-1", status: "done", result: "你回答：4 张" });
+
+        let other = reduce(empty(), { id: 1, type: "run.planning.question", data: { id: "ask-2", status: "pending", questions: [{ id: "q1", question: "?" }] } });
+        other = reduce(other, { id: 2, type: "run.failed", data: {} });
+        expect(other.question?.status).toBe("expired");
+    });
+});
