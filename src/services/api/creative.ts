@@ -11,6 +11,9 @@ import {
 import { refreshUserPointsIfSystem } from "@/services/api/points";
 import { ClientSessionExpiredError, stopIfClientSessionExpired, throwIfClientSessionExpired } from "@/services/api/session-expiration";
 
+export type CreativeAgentQuestionItem = { id: string; question: string; options?: string[] };
+export type CreativeAgentQuestion = { id: string; questions: CreativeAgentQuestionItem[]; expiresAt?: number };
+
 export type CreativeAgentRun = {
     id: string;
     conversationId: string;
@@ -69,6 +72,8 @@ export type CreativeAgentRun = {
     imageToolResults?: Array<{ nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string; reportedAt: number }>;
     /** 执行阶段自纠偏已经按复盘重做的轮数 */
     correctionRound?: number;
+    /** 规划模型正在等用户回答的反问（ask_user）。 */
+    pendingQuestion?: CreativeAgentQuestion;
 };
 
 type ApiResponse<T> = { code: number; data: T; msg: string };
@@ -121,6 +126,24 @@ export function controlCreativeAgentRun(runId: string, action: "cancel" | "pause
         method: "POST",
         ...(expectedConversationId ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ conversationId: expectedConversationId }) } : {}),
     });
+}
+
+/** 运行中插话：规划阶段追加要求，下一步规划就会读到。 */
+export function steerCreativeAgentRun(runId: string, text: string, expectedConversationId?: string) {
+    return request<{ run: CreativeAgentRun; steerId: string }>(`/api/agent/runs/${encodeURIComponent(runId)}/steer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, ...(expectedConversationId ? { conversationId: expectedConversationId } : {}) }),
+    });
+}
+
+/** 回答 Agent 的反问；skip=true 表示交给 Agent 自行判断。 */
+export function answerCreativeAgentRunQuestion(runId: string, questionId: string, answers: Array<{ id: string; answer: string }>, options: { skip?: boolean; expectedConversationId?: string } = {}) {
+    return request<{ run: CreativeAgentRun }>(`/api/agent/runs/${encodeURIComponent(runId)}/answer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ questionId, answers, ...(options.skip ? { skip: true } : {}), ...(options.expectedConversationId ? { conversationId: options.expectedConversationId } : {}) }),
+    }).then((data) => data.run);
 }
 
 export function confirmCreativeAgentRun(runId: string, digest: string | undefined, expectedConversationId?: string, deleteDigest?: string) {
