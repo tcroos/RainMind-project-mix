@@ -183,7 +183,7 @@ export function CreativeGenerationControls({
                 onOpenChange={setModelPickerOpen}
                 styles={{ container: { padding: 12, borderRadius: 16 } }}
                 content={
-                    <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[380px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
+                    <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[480px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
                         <div className="hide-scrollbar mb-2.5 flex flex-nowrap gap-2 overflow-x-auto">
                             {modelCapabilities.length > 1
                                 ? modelCapabilities.map((capability) => (
@@ -248,7 +248,7 @@ export function CreativeGenerationControls({
                                   ))
                                 : null}
                         </div>
-                        <div className="hide-scrollbar max-h-72 space-y-0.5 overflow-y-auto overscroll-contain" role="radiogroup" aria-label="选择生成模型">
+                        <div className="hide-scrollbar max-h-96 space-y-1 overflow-y-auto overscroll-contain" role="radiogroup" aria-label="选择生成模型">
                             {!visibleModels.length ? (
                                 <p className="px-2 py-5 text-center text-xs text-[#8b949f] dark:text-[#7f8996]">
                                     {activeCapability === "image" && activeImageTierId
@@ -279,12 +279,12 @@ export function CreativeGenerationControls({
                                             }}
                                             aria-label={`${model.name}${note ? `，${note}` : ""}`}
                                         />
-                                        <span className="grid size-6 shrink-0 place-items-center text-[var(--ink-2)]">
+                                        <span className="grid size-7 shrink-0 place-items-center text-[var(--ink-2)]">
                                             <ModelPlatformIcon model={model} />
                                         </span>
                                         <span className="min-w-0 flex-1">
-                                            <span className="block truncate text-[12px] font-medium">{model.name}</span>
-                                            {note ? <span className="mt-0.5 block truncate text-[11px] text-[#9aa3ad] dark:text-[#7f8996]" title={note}>{note}</span> : null}
+                                            <span className="block truncate text-[13px] font-medium">{model.name}</span>
+                                            {note ? <span className="mt-0.5 block truncate text-[12px] text-[#9aa3ad] dark:text-[#7f8996]" title={note}>{note}</span> : null}
                                         </span>
                                         <ModelHealthBadge health={modelHealth[model.id.toLowerCase()]} />
                                         {selected ? <Check className="size-3.5 shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : null}
@@ -519,13 +519,13 @@ function ModelHealthBadge({ health }: { health?: ModelHealthMap[string] }) {
             className="ml-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--surface-soft)] px-1.5 py-0.5"
             title={`${label} · 成功率 ${rateText} · 平均耗时 ${sec}`}
         >
-            <span className="whitespace-nowrap font-mono text-[11px] leading-none tabular-nums text-[var(--ink-1)]">{label} {rateText}</span>
+            <span className="whitespace-nowrap font-mono text-[12px] leading-none tabular-nums text-[var(--ink-1)]">{label} {rateText}</span>
             <span className="flex h-3 w-12 items-center gap-px" role="img" aria-label="成功率">
                 {health.hourlyRates.map((r, i) => (
                     <span key={i} className={`h-3 w-[3px] shrink-0 rounded-[1px] ${barFor(r)}`} aria-hidden="true" />
                 ))}
             </span>
-            <span className="whitespace-nowrap font-mono text-[11px] leading-none tabular-nums text-[var(--ink-1)]">{sec}</span>
+            <span className="whitespace-nowrap font-mono text-[12px] leading-none tabular-nums text-[var(--ink-1)]">{sec}</span>
         </span>
     );
 }
