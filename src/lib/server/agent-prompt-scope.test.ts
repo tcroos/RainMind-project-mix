@@ -100,6 +100,8 @@ describe("规划系统提示词按需裁剪", () => {
         expect(text).not.toContain("referenceContext.source");
         expect(text).not.toContain("firstFrameAssetId");
         expect(text).toContain("create_agent_plan");
+        // 原生工具时要求 reply 写在参数最前面，前端才能尽早流式显示回复
+        expect(text).toContain("第一个字段写 reply");
         expect(text).toContain("promptSources");
         expect(text.length).toBeLessThan(prompt().length);
     });
