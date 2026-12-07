@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canRetryLane, joinLaneResults, laneFanout, laneRetryTask, laneState, LANE_CONSISTENCY_MARKER, refineLanePrompt, runLanePool } from "./agent-run-lanes";
+import { canRetryLane, joinLaneResults, laneFanout, laneParallelWidth, laneRetryTask, laneState, LANE_CONSISTENCY_MARKER, refineLanePrompt, runLanePool } from "./agent-run-lanes";
 import type { AgentRun, AgentRunTask } from "./agent-run-store";
 
 function task(id: string, type: AgentRunTask["type"] = "image", extra: Partial<AgentRunTask> = {}): AgentRunTask {
@@ -72,7 +72,19 @@ describe("分路状态与重试", () => {
         const run = { tasks: [task("txt", "text"), task("s1", "video"), task("s2", "video")] } as AgentRun;
         expect(laneFanout(run)).toBe(true);
         expect(laneFanout({ tasks: [task("s1", "video"), task("t", "text")] } as AgentRun)).toBe(false);
-        expect(laneState(run, run.tasks[2]!, 3, "generate")).toEqual({ index: 1, total: 2, concurrency: 3, phase: "generate", retries: 0 });
+        // 两路互不依赖：同时最多 2 路（并发上限 3 也只能跑 2 路）。
+        expect(laneState(run, run.tasks[2]!, 3, "generate")).toEqual({ index: 1, total: 2, concurrency: 2, phase: "generate", retries: 0 });
+    });
+
+    it("依赖链不是并行：先出主视觉再加字是 2 步（同时 1 路）；一拖二按最宽一层算", () => {
+        const chain = { tasks: [task("base"), task("text-on-top", "image", { dependencies: ["base"] })] } as AgentRun;
+        expect(laneParallelWidth(chain.tasks)).toBe(1);
+        expect(laneState(chain, chain.tasks[1]!, 2, "generate").concurrency).toBe(1);
+        const fan = [task("ref"), task("a", "image", { dependencies: ["ref"] }), task("b", "image", { dependencies: ["ref"] }), task("c", "video", { dependencies: ["a"] })];
+        expect(laneParallelWidth(fan)).toBe(2);
+        // 依赖经过文本任务也计层；坏数据（环 / 不存在的依赖）不抛错
+        expect(laneParallelWidth([task("t", "text"), task("x", "image", { dependencies: ["t"] }), task("y", "image", { dependencies: ["t"] })])).toBe(2);
+        expect(laneParallelWidth([task("p", "image", { dependencies: ["q"] }), task("q", "image", { dependencies: ["p"] }), task("r", "image", { dependencies: ["missing"] })])).toBeGreaterThanOrEqual(1);
     });
 
     it("批量图片追加一致性要求（带简报，插在复盘修正之前），只追加一次；视频不改提示词", () => {

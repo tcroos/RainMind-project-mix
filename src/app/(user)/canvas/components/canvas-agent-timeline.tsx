@@ -363,28 +363,38 @@ function TimelineLaneGroup({ items, live, theme, resolveResultCard, onLocateNode
     const done = items.filter((item) => item.status === "done").length;
     const failed = items.filter((item) => item.status === "failed").length;
     const active = items.filter((item) => item.status === "running").length;
+    // 每路都因同一个原因跳过自检（如当前模型不能看图）时只在组头说一次，不在每张卡里重复。
+    const skippedReasons = new Set(items.map((item) => (item.selfCheck?.status === "skipped" ? item.selfCheck.reason || "" : "-")));
+    const sharedSkip = skippedReasons.size === 1 ? Array.from(skippedReasons)[0] : "";
+    const sharedSkipReason = sharedSkip && sharedSkip !== "-" ? sharedSkip : "";
+    const sequential = first.concurrency <= 1;
     return (
         <div data-agent-lane-group={total} className="min-w-0 rounded-xl border px-2.5 py-2" style={{ borderColor: theme.node.stroke, background: theme.node.panel }}>
             <div className="mb-1.5 flex min-w-0 items-center gap-1.5 px-0.5 text-[12px] font-medium" style={{ color: theme.node.muted }}>
                 <GitFork className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate">
-                    并行生成 {total} 路 · 最多 {first.concurrency} 路同时{active ? ` · ${active} 路进行中` : ""}
+                    {sequential ? `分 ${total} 步生成（后一步用到前一步的结果）` : `并行生成 ${total} 路 · 最多 ${first.concurrency} 路同时${active ? ` · ${active} 路进行中` : ""}`}
                 </span>
                 <span className="shrink-0 tabular-nums">
                     {done}/{total}
                     {failed ? <span className="ml-1 text-red-600">失败 {failed}</span> : null}
                 </span>
             </div>
+            {sharedSkipReason ? (
+                <div className="mb-1.5 px-0.5 text-[11.5px] leading-[18px]" style={{ color: theme.node.muted }} data-agent-self-check="skipped" data-agent-lane-shared-skip>
+                    {sharedSkipReason}
+                </div>
+            ) : null}
             <ol className="flex min-w-0 flex-col gap-1.5">
                 {items.map((item) => (
-                    <TimelineLaneCard key={item.key} item={item} live={live} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} onRetryTask={onRetryTask} />
+                    <TimelineLaneCard key={item.key} item={item} live={live} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} onRetryTask={onRetryTask} hideSkipReason={Boolean(sharedSkipReason)} />
                 ))}
             </ol>
         </div>
     );
 }
 
-function TimelineLaneCard({ item, live, theme, resolveResultCard, onLocateNode, onRetryTask }: { item: TaskItem; live: boolean; theme: Theme; resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined; onLocateNode?: (nodeId: string) => void; onRetryTask?: (taskId: string) => void }) {
+function TimelineLaneCard({ item, live, theme, resolveResultCard, onLocateNode, onRetryTask, hideSkipReason }: { item: TaskItem; live: boolean; theme: Theme; resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined; onLocateNode?: (nodeId: string) => void; onRetryTask?: (taskId: string) => void; hideSkipReason?: boolean }) {
     const meta = TASK_LABELS[item.type || ""] || { label: "执行任务", icon: Sparkles };
     const Icon = meta.icon;
     const phase = laneDisplayPhase(item);
@@ -417,7 +427,7 @@ function TimelineLaneCard({ item, live, theme, resolveResultCard, onLocateNode, 
                     {check.status === "passed" ? <ShieldCheck className="mt-px size-3.5 shrink-0" aria-hidden="true" /> : <ShieldAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" />}
                     <span className="min-w-0 break-words">{check.status === "passed" ? "看图自检通过" : `看图自检：${check.issues.join("；") || "与分镜不符"}`}</span>
                 </div>
-            ) : check?.status === "skipped" && check.reason ? (
+            ) : check?.status === "skipped" && check.reason && !hideSkipReason ? (
                 <div className="mt-1 text-[11.5px] leading-[18px]" style={{ color: theme.node.muted }} data-agent-self-check="skipped">
                     {check.reason}
                 </div>

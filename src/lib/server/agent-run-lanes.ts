@@ -54,7 +54,32 @@ export function laneFanout(run: Pick<AgentRun, "tasks">) {
 
 export function laneState(run: Pick<AgentRun, "tasks">, task: AgentRunTask, concurrency: number, phase: AgentRunTaskLane["phase"], retries = task.lane?.retries || 0): AgentRunTaskLane {
     const visual = run.tasks.filter(isLaneTask);
-    return { index: Math.max(0, visual.findIndex((item) => item.id === task.id)), total: visual.length, concurrency: Math.max(1, concurrency), phase, retries };
+    // 实际能同时跑的路数受依赖限制（例如「先出主视觉、再在它上面加字」是两步，不是两路并行）。
+    return { index: Math.max(0, visual.findIndex((item) => item.id === task.id)), total: visual.length, concurrency: Math.max(1, Math.min(concurrency, laneParallelWidth(run.tasks))), phase, retries };
+}
+
+/** 视觉任务按依赖分层（同层互不依赖，可以同时跑），返回最宽一层的任务数。依赖经过非视觉任务时照样计层。 */
+export function laneParallelWidth(tasks: Array<Pick<AgentRunTask, "id" | "type" | "dependencies">>) {
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const depth = new Map<string, number>();
+    const visit = (id: string, trail: Set<string>): number => {
+        const known = depth.get(id);
+        if (known !== undefined) return known;
+        const task = byId.get(id);
+        if (!task || trail.has(id)) return 0;
+        trail.add(id);
+        const level = Math.max(-1, ...(task.dependencies || []).map((dependency) => visit(dependency, trail))) + 1;
+        trail.delete(id);
+        depth.set(id, level);
+        return level;
+    };
+    const widths = new Map<number, number>();
+    for (const task of tasks) {
+        if (!isLaneTask(task)) continue;
+        const level = visit(task.id, new Set());
+        widths.set(level, (widths.get(level) || 0) + 1);
+    }
+    return Math.max(1, ...widths.values());
 }
 
 /**

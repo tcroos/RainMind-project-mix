@@ -48,6 +48,16 @@ describe("时间线并行分路", () => {
         expect(liveImage).not.toMatch(/disabled=""[^>]*data-agent-lane-retry="s1"|data-agent-lane-retry="s1"[^>]*disabled=""/u);
     });
 
+    it("只能一路一路跑（依赖链）时写「分 N 步生成」而不是「并行」；各路相同的跳过自检原因只在组头说一次", () => {
+        const skipped = { status: "skipped" as const, issues: [], round: 1, reason: "当前文本模型不能看图，未做画面自检" };
+        const seq = (index: number, status: Task["status"], phase: NonNullable<Task["lane"]>["phase"]): Task => ({ ...task(index, status, phase, { type: "image", selfCheck: skipped }), lane: { index, total: 2, concurrency: 1, phase, retries: 0 } });
+        const html = renderToStaticMarkup(<AgentTimeline process={process([seq(0, "done", "done"), seq(1, "running", "generate")])} live theme={canvasThemes.light} />);
+        expect(html).toContain("分 2 步生成");
+        expect(html).not.toContain("并行生成");
+        expect(html.match(/当前文本模型不能看图/g)).toHaveLength(1);
+        expect(html).toContain("data-agent-lane-shared-skip");
+    });
+
     it("分路卡的图片 / 视频产物用小缩略图，点击定位节点", () => {
         const items: CanvasAgentTimelineItem[] = [task(0, "done", "done", { nodeIds: ["n-0"] }), task(1, "done", "done", { nodeIds: ["n-1"] })];
         const html = renderToStaticMarkup(<AgentTimeline process={process(items)} live={false} theme={canvasThemes.light} resolveResultCard={(nodeId) => ({ nodeId, kind: "image", status: "ready", url: `/api/generation-log-assets/${nodeId}.png`, title: nodeId })} />);
