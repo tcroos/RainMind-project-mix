@@ -36,7 +36,7 @@ export function AgentTimeline({
     resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined;
     onLocateNode?: (nodeId: string) => void;
     onSuggestion?: (text: string) => void;
-    /** 单独重试一个失败的任务（分路卡上的「重试此路」）；run 仍在运行时按钮禁用。 */
+    /** 单独重试一个失败的任务（分路卡上的「重试此路」）；run 仍在运行时也可以重试图片 / 文本分路（视频分路要重新报价，等本轮结束）。 */
     onRetryTask?: (taskId: string) => void;
 }) {
     const timeline = process.timeline || [];
@@ -428,8 +428,8 @@ function TimelineLaneCard({ item, live, theme, resolveResultCard, onLocateNode, 
                     {onRetryTask ? (
                         <button
                             type="button"
-                            disabled={live}
-                            title={live ? "其他分路完成后可以单独重试这一路" : undefined}
+                            title={live ? (item.type === "video" ? "视频分路要重新报价，其他分路完成后再重试" : "单独重新生成这一路，不影响其他分路") : undefined}
+                            disabled={live && item.type === "video"}
                             data-agent-lane-retry={item.taskId}
                             className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-red-950/30"
                             onClick={() => onRetryTask(item.taskId)}

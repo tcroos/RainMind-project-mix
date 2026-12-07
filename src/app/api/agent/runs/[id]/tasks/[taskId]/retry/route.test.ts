@@ -74,6 +74,35 @@ describe("Agent child task retry concurrency", () => {
         expect(mocks.updateAgentRunById).toHaveBeenCalledTimes(1);
     });
 
+    it("分路执行中可以单独重试失败的一路：只把任务置回 ready（running 状态守卫），不另起执行、不占并发名额", async () => {
+        const run = { id: "run", userId: "user", conversationId: "conversation-one", status: "running", executionId: "exec-1", tasks: [{ id: "lane-1", type: "image", status: "failed", attempts: 1, dependencies: [], error: "上游超时" }, { id: "lane-2", type: "image", status: "running", attempts: 1, dependencies: [] }] };
+        mocks.getAgentRun.mockResolvedValue(run);
+        mocks.updateAgentRunById.mockImplementation(async (_id, patch) => ({ ...run, ...patch }));
+
+        const response = await POST(new Request("http://localhost/api/agent/runs/run/tasks/lane-1/retry", { method: "POST" }), { params: Promise.resolve({ id: "run", taskId: "lane-1" }) });
+
+        expect(response.status).toBe(200);
+        expect(mocks.countActive).not.toHaveBeenCalled();
+        expect(mocks.scheduleGenerationTask).not.toHaveBeenCalled();
+        expect(mocks.runGenerationTaskRecoveryBatch).not.toHaveBeenCalled();
+        const [, patch, event, statuses] = mocks.updateAgentRunById.mock.calls[0]!;
+        expect(statuses).toEqual(["running"]);
+        expect(event).toMatchObject({ type: "task.retry.requested" });
+        expect(patch.status).toBe("running");
+        expect(patch.tasks).toEqual([expect.objectContaining({ id: "lane-1", status: "ready", error: undefined }), expect.objectContaining({ id: "lane-2", status: "running" })]);
+    });
+
+    it("分路执行中的视频分路不能单独重试（要重新报价），规划阶段（还没有任务）也不行", async () => {
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", status: "running", executionId: "exec-1", tasks: [{ id: "v", type: "video", status: "failed", attempts: 1, count: 1, dependencies: [] }] });
+        const video = await POST(new Request("http://localhost/api/agent/runs/run/tasks/v/retry", { method: "POST" }), { params: Promise.resolve({ id: "run", taskId: "v" }) });
+        expect(video.status).toBe(409);
+        expect((await video.json()).msg).toContain("重新报价");
+        mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", status: "planning", executionId: "exec-1", tasks: [] });
+        const planning = await POST(new Request("http://localhost/api/agent/runs/run/tasks/v/retry", { method: "POST" }), { params: Promise.resolve({ id: "run", taskId: "v" }) });
+        expect(planning.status).toBe(409);
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+    });
+
     it("retries every requested failed task in one Run update and one scheduler request", async () => {
         const run = {
             id: "run",

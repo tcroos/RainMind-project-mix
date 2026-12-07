@@ -28,7 +28,7 @@ describe("时间线并行分路", () => {
         expect(groups.has(5)).toBe(false);
     });
 
-    it("每路显示自己的阶段 / 自检 / 失败原因；失败的一路有「重试此路」，run 仍在跑时禁用", () => {
+    it("每路显示自己的阶段 / 自检 / 失败原因；失败的一路有「重试此路」，run 仍在跑时视频分路禁用、图片分路可重试", () => {
         const html = renderToStaticMarkup(<AgentTimeline process={process(timeline)} live={false} theme={canvasThemes.light} onRetryTask={() => undefined} />);
         expect(html).toContain("并行生成 3 路 · 最多 2 路同时 · 1 路进行中");
         expect(html.match(/data-agent-lane="/g)).toHaveLength(3);
@@ -42,6 +42,10 @@ describe("时间线并行分路", () => {
         expect(html).toContain('data-agent-task-card="done"');
         const live = renderToStaticMarkup(<AgentTimeline process={process(timeline)} live theme={canvasThemes.light} onRetryTask={() => undefined} />);
         expect(live).toMatch(/disabled=""[^>]*data-agent-lane-retry="s1"|data-agent-lane-retry="s1"[^>]*disabled=""/u);
+        const imageLanes = timeline.map((item) => (item.kind === "task" && item.lane ? { ...item, type: "image" } : item));
+        const liveImage = renderToStaticMarkup(<AgentTimeline process={process(imageLanes)} live theme={canvasThemes.light} onRetryTask={() => undefined} />);
+        expect(liveImage).toContain('data-agent-lane-retry="s1"');
+        expect(liveImage).not.toMatch(/disabled=""[^>]*data-agent-lane-retry="s1"|data-agent-lane-retry="s1"[^>]*disabled=""/u);
     });
 
     it("分路卡的图片 / 视频产物用小缩略图，点击定位节点", () => {
