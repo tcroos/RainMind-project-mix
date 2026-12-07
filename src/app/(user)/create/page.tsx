@@ -170,6 +170,7 @@ export default function CreatePage() {
             imageTiers: config.imageTiers,
             model,
             kind: "image",
+            ignoreFreeTier: true,
             quality: generationPreferences.image?.quality || config.quality,
             count: generationPreferences.image?.count || 1,
         });

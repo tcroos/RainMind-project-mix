@@ -55,7 +55,7 @@ export function requestCreditCost(options: { apiSource?: "system" | "custom"; mo
     const kind = options.kind || (options.videoQuality !== undefined || options.videoSeconds !== undefined ? "video" : options.quality !== undefined ? "image" : undefined);
     if (kind === "image") {
         const logical = options.logicalModels?.find((model) => model.id.toLowerCase() === options.model.toLowerCase());
-        if (logical?.tier && options.imageTiers?.some((tier) => tier.id === logical.tier && tier.enabled !== false && tier.free)) return 0;
+        if (!options.ignoreFreeTier && logical?.tier && options.imageTiers?.some((tier) => tier.id === logical.tier && tier.enabled !== false && tier.free)) return 0;
     }
     const count = Math.max(1, Math.floor(Math.abs(Number(options.count)) || 1));
     const parameterMultiplier = generationParameterMultiplier({ ...options, videoBilling: options.videoBilling || logicalVideoBillingRule(options.logicalModels || [], options.model) });
@@ -64,6 +64,8 @@ export function requestCreditCost(options: { apiSource?: "system" | "custom"; mo
 }
 
 type CreditCostOptions = {
+    /** 仅用于「预计消耗」展示：忽略免费档，按模型定价算出价格；不影响实际扣费 */
+    ignoreFreeTier?: boolean;
     videoBilling?: VideoBillingRule;
     generationPointMultipliers?: GenerationPointMultipliers;
     kind?: "image" | "video" | "text" | "audio" | "api";
