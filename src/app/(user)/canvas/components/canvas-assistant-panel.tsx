@@ -43,6 +43,8 @@ import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantMessage, typ
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { canvasAgentReferenceAliases, collectCanvasAgentMentionAssets, remapCanvasAgentReferences } from "./canvas-agent-mention";
 import { CanvasAgentGenerationSettings } from "./canvas-agent-generation-settings";
+import { CanvasAgentAutoExecute } from "./canvas-agent-auto-execute";
+import { canvasAgentRunRiskPolicy } from "./canvas-agent-risk-policy";
 import { CanvasAgentVideoConfirmCard, type CanvasAgentVideoRequote } from "./canvas-agent-video-confirm-card";
 import { CreativeRunDeleteConfirmation } from "@/components/agent/creative-run-delete-confirmation";
 
@@ -420,6 +422,7 @@ export function CanvasAssistantPanel({
                 skillIds: skillId ? [skillId] : [],
                 modelIds: smartPlanning ? [] : selectedModelIds,
                 preferences: generationPreferences.mode ? generationPreferences : undefined,
+                riskPolicy: canvasAgentRunRiskPolicy(session.riskPolicy),
             });
             const run = payload.run;
             createdRunId = run.id;
@@ -1046,7 +1049,12 @@ export function CanvasAssistantPanel({
                                 models={models}
                                 selectedModels={selectedModels}
                                 smartPlanning={smartPlanning}
-                                middle={<CanvasAgentGenerationSettings preferences={generationPreferences} models={selectedModels} onChange={setGenerationPreferences} />}
+                                middle={
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                        <CanvasAgentGenerationSettings preferences={generationPreferences} models={selectedModels} onChange={setGenerationPreferences} />
+                                        <CanvasAgentAutoExecute policy={activeSession?.riskPolicy} disabled={!activeSession} onChange={(riskPolicy) => activeSession && updateSession(activeSession.id, (current) => ({ ...current, riskPolicy }))} />
+                                    </div>
+                                }
                                 onSelectSkill={(skill) => setSelectedSkillId(skill.id)}
                                 onToggleModel={toggleModel}
                                 onClearModels={enableSmartPlanning}
