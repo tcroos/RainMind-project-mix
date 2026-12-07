@@ -41,7 +41,7 @@ import type { PublicUser } from "@/lib/auth/store";
 import { DEFAULT_SITE_TITLE } from "@/lib/site-brand";
 import { usePublicSessionStore } from "@/stores/use-public-session-store";
 
-type AdminSection = { key: AdminSectionKey; label: string; description: string; shortDescription: string; icon: ReactNode };
+type AdminSection = { key: AdminSectionKey; label: string; description: string; shortDescription: string; icon: ReactNode; href?: string };
 type AdminSectionGroup = { title: string; items: AdminSection[] };
 
 export function AdminSectionNav({
@@ -65,7 +65,14 @@ export function AdminSectionNav({
     onMobileClose: () => void;
     currentUser: PublicUser;
 }) {
-    const allowedGroups = adminSectionGroups.map((group) => ({ ...group, items: group.items.filter((section) => canAccessAdminSection(currentUser, section.key)) })).filter((group) => group.items.length);
+    const allowedGroups = adminSectionGroups.map((group) => ({
+        ...group,
+        items: group.items.filter((section) =>
+            section.href
+                ? canAccessAdminSection(currentUser, "announcements")
+                : canAccessAdminSection(currentUser, section.key),
+        ),
+    })).filter((group) => group.items.length);
     const activeGroup = allowedGroups.find((group) => group.items.some((section) => section.key === activeKey));
     const activeGroupTitle = activeGroup?.title;
     const site = usePublicSessionStore((state) => state.payload?.settings?.site) || { title: DEFAULT_SITE_TITLE, logoUrl: "/logo.svg" };
@@ -83,13 +90,34 @@ export function AdminSectionNav({
     const renderSectionItems = (items: AdminSection[]) =>
         items.map((section) => {
             const active = section.key === activeKey;
+            const className = `admin-section-nav-item relative flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm transition ${active ? "is-active bg-zinc-100 font-medium text-zinc-950 dark:bg-zinc-900 dark:text-zinc-50" : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-white"}`;
+            const content = (
+                <>
+                    <span className="admin-section-nav-icon flex size-4 shrink-0 items-center justify-center">{section.icon}</span>
+                    <span className="admin-section-nav-copy min-w-0 truncate">{section.label}</span>
+                </>
+            );
+            if (section.href) {
+                return (
+                    <Link
+                        key={section.key}
+                        href={section.href}
+                        title={desktopCollapsed ? section.label : undefined}
+                        aria-label={section.label}
+                        className={className}
+                        onClick={onMobileClose}
+                    >
+                        {content}
+                    </Link>
+                );
+            }
             return (
                 <button
                     key={section.key}
                     type="button"
                     title={desktopCollapsed ? section.label : undefined}
                     aria-label={section.label}
-                    className={`admin-section-nav-item relative flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 text-left text-sm transition ${active ? "is-active bg-zinc-100 font-medium text-zinc-950 dark:bg-zinc-900 dark:text-zinc-50" : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-white"}`}
+                    className={className}
                     onPointerEnter={() => onIntent?.(section.key)}
                     onPointerDown={() => onIntent?.(section.key)}
                     onFocus={() => onIntent?.(section.key)}
@@ -98,8 +126,7 @@ export function AdminSectionNav({
                         onMobileClose();
                     }}
                 >
-                    <span className="admin-section-nav-icon flex size-4 shrink-0 items-center justify-center">{section.icon}</span>
-                    <span className="admin-section-nav-copy min-w-0 truncate">{section.label}</span>
+                    {content}
                 </button>
             );
         });
@@ -197,6 +224,7 @@ export const adminSections: AdminSection[] = [
     { key: "backup", label: "数据备份", description: "导出和恢复脱敏业务数据，并区分整库与媒体备份边界。", shortDescription: "导入与恢复", icon: <DatabaseBackup className="size-4" /> },
     { key: "updates", label: "版本更新", description: "集中查看版本更新、更新日志和 GitHub 开源仓库入口。", shortDescription: "升级维护", icon: <ExternalLink className="size-4" /> },
     { key: "announcements", label: "公告通知", description: "发布站内公告，并设置首页或登录后弹窗触达。", shortDescription: "弹窗触达", icon: <Megaphone className="size-4" /> },
+    { key: "announcements" as AdminSectionKey, label: "轮播图管理", description: "管理首页 Banner 的图片、跳转链接和左下角分类胶囊。", shortDescription: "首页轮播", icon: <GalleryVerticalEnd className="size-4" />, href: "/admin/carousel" },
     { key: "works", label: "作品管理", description: "审核用户发布版本，处理驳回、公开预览和作品下架。", shortDescription: "审核与下架", icon: <GalleryVerticalEnd className="size-4" /> },
     { key: "prompts", label: "提示词运营", description: "维护用户端提示词库展示的公共提示词。", shortDescription: "公共资产", icon: <KeyRound className="size-4" /> },
     { key: "adminHelp", label: "使用文档", description: "查看后台配置顺序、运营操作、检查项和风险提示。", shortDescription: "配置与运营", icon: <BookOpen className="size-4" /> },
@@ -210,7 +238,7 @@ export const adminSectionGroups: AdminSectionGroup[] = [
     { title: "上游配置", items: sectionsFor(["channels", "skills"]) },
     { title: "系统管理", items: sectionsFor(["site", "settings", "accountDeletion"]) },
     { title: "存储与备份", items: sectionsFor(["mediaStorage", "externalStorage", "backup"]) },
-    { title: "内容运营", items: sectionsFor(["works", "announcements", "prompts"]) },
+    { title: "内容运营", items: [...sectionsFor(["works", "announcements", "prompts"]), adminSections.find((x) => x.href === "/admin/carousel")!] },
     { title: "帮助与支持", items: sectionsFor(["updates", "adminHelp"]) },
 ];
 

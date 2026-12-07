@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Input, Popconfirm, Space, message } from "antd";
-import { ArrowUp, ArrowDown, DeleteOutlined, PlusOutlined, RefreshCw, Save } from "lucide-react";
+import { ArrowUp, ArrowDown, Trash2, Plus, RefreshCw, Save } from "lucide-react";
 
 type Slide = {
     key: string;
@@ -76,10 +76,30 @@ export function CarouselManagerPanel() {
         }
     };
 
+    const [uploading, setUploading] = useState<number | null>(null);
+    const fileInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+
+    const uploadImage = async (index: number, file: File) => {
+        setUploading(index);
+        try {
+            const form = new FormData();
+            form.append("file", file);
+            const res = await fetch("/api/admin/carousel/upload", { method: "POST", body: form });
+            const payload = await res.json();
+            if (!res.ok) throw new Error(payload.error || "上传失败");
+            update(index, { image: payload.url });
+            message.success("图片已上传，记得点保存");
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "上传失败");
+        } finally {
+            setUploading(null);
+        }
+    };
+
     return (
         <div className="flex flex-col gap-4">
             <Space wrap>
-                <Button type="primary" icon={<PlusOutlined />} onClick={() => setSlides((current) => [...current, newSlide(current.length)])}>新增轮播</Button>
+                <Button type="primary" icon={<Plus />} onClick={() => setSlides((current) => [...current, newSlide(current.length)])}>新增轮播</Button>
                 <Button icon={<Save />} type="primary" loading={saving} onClick={() => void save()}>保存</Button>
                 <Button icon={<RefreshCw />} loading={loading} onClick={() => void load()}>刷新</Button>
                 <span className="text-[12px] text-[var(--ink-3)]">共 {slides.length} 项 · 图片/跳转/分类胶囊均可编辑，拖动箭头调整顺序</span>
@@ -93,14 +113,24 @@ export function CarouselManagerPanel() {
                             <Button size="small" icon={<ArrowUp />} disabled={index === 0} onClick={() => move(index, -1)} aria-label="上移" />
                             <Button size="small" icon={<ArrowDown />} disabled={index === slides.length - 1} onClick={() => move(index, 1)} aria-label="下移" />
                             <Popconfirm title="删除这一项？" okText="删除" cancelText="取消" onConfirm={() => setSlides((current) => current.filter((_, i) => i !== index))}>
-                                <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
+                                <Button size="small" danger icon={<Trash2 />}>删除</Button>
                             </Popconfirm>
                         </Space>
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
                         <label className="flex flex-col gap-1">
-                            <span className="text-[12px] text-[var(--ink-2)]">图片链接（必填）</span>
-                            <Input value={slide.image} placeholder="https://... 或 /carousel/xxx.webp" onChange={(e) => update(index, { image: e.target.value })} />
+                            <span className="text-[12px] text-[var(--ink-2)]">图片链接（必填，可上传或填对象存储公开链接）</span>
+                            <Space.Compact className="w-full">
+                                <Input value={slide.image} placeholder="上传、https://... 或 /carousel/xxx.webp" onChange={(e) => update(index, { image: e.target.value })} />
+                                <Button loading={uploading === index} onClick={() => fileInputRefs.current[index]?.click()}>上传</Button>
+                            </Space.Compact>
+                            <input
+                                ref={(el) => { fileInputRefs.current[index] = el; }}
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif"
+                                className="hidden"
+                                onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadImage(index, f); e.target.value = ""; }}
+                            />
                         </label>
                         <label className="flex flex-col gap-1">
                             <span className="text-[12px] text-[var(--ink-2)]">跳转链接</span>
@@ -135,7 +165,7 @@ export function CarouselManagerPanel() {
             {!loading && !slides.length ? (
                 <div className="rounded-lg border border-dashed border-[var(--border)] p-8 text-center text-[13px] text-[var(--ink-3)]">
                     当前没有轮播项，点击下方「新增轮播」添加；保存空列表将恢复默认轮播。
-                    <div className="mt-3"><Button icon={<PlusOutlined />} onClick={() => setSlides([newSlide(0)])}>新增轮播</Button></div>
+                    <div className="mt-3"><Button icon={<Plus />} onClick={() => setSlides([newSlide(0)])}>新增轮播</Button></div>
                 </div>
             ) : null}
         </div>
