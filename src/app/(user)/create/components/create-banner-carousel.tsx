@@ -22,9 +22,25 @@ const SLIDES: Slide[] = [
 const AUTOPLAY_MS = 5000;
 
 export function CreateBannerCarousel() {
-    const slides = SLIDES;
+    // 后台配置的轮播项；未加载/未配置时用内置默认三条
+    const [slides, setSlides] = useState<Slide[]>(SLIDES);
     const [active, setActive] = useState(0);
     const pausedRef = useRef(false);
+
+    useEffect(() => {
+        let alive = true;
+        fetch("/api/carousel")
+            .then((res) => (res.ok ? res.json() : null))
+            .then((payload) => {
+                const list = payload?.config?.slides;
+                if (alive && Array.isArray(list) && list.length) {
+                    setSlides(list as Slide[]);
+                    setActive(0);
+                }
+            })
+            .catch(() => {});
+        return () => { alive = false; };
+    }, []);
 
     const count = slides.length;
     const go = useCallback((next: number) => setActive(((next % count) + count) % count), [count]);
@@ -35,6 +51,8 @@ export function CreateBannerCarousel() {
         }, AUTOPLAY_MS);
         return () => window.clearInterval(timer);
     }, [count]);
+
+    if (!count) return null;
 
     return (
         <section className="mt-26 w-full sm:mt-26" aria-roledescription="carousel" aria-label="活动与推荐" data-testid="create-banner-carousel">
