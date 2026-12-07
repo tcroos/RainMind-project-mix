@@ -24,11 +24,14 @@ export function LazyMediaImage({
     loading?: "eager" | "lazy";
 }) {
     const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+    const [retryKey, setRetryKey] = useState(0);
     const [placeholderReady, setPlaceholderReady] = useState(false);
     const logoUrl = usePublicSessionStore((state) => state.payload?.settings?.site?.logoUrl) || "/logo.svg";
     const hasPlaceholder = Boolean(placeholderSrc && placeholderSrc !== src);
 
-    useEffect(() => setStatus("loading"), [src]);
+    useEffect(() => { setStatus("loading"); setRetryKey(0); }, [src]);
+    // 偶发网络抖动导致的加载失败自动重试一次（加时间戳破缓存）
+    const effectiveSrc = retryKey > 0 ? `${src}${src.includes("?") ? "&" : "?"}_retry=${retryKey}` : src;
     useEffect(() => setPlaceholderReady(false), [placeholderSrc]);
 
     return (
@@ -58,13 +61,16 @@ export function LazyMediaImage({
                 />
             ) : null}
             <img
-                src={src}
+                src={effectiveSrc}
                 alt={alt}
                 loading={loading}
                 decoding="async"
                 className={cn("transition-[opacity,transform] duration-300", hasPlaceholder && "col-start-1 row-start-1", status === "ready" ? "opacity-100" : "opacity-0", status === "error" && "invisible", imageClassName)}
                 onLoad={() => setStatus("ready")}
-                onError={() => setStatus("error")}
+                onError={() => {
+                    if (retryKey < 1) { setRetryKey((n) => n + 1); setStatus("loading"); }
+                    else setStatus("error");
+                }}
             />
         </span>
     );
