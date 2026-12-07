@@ -73,3 +73,15 @@ describe("时间线并行分路", () => {
         expect(laneDisplayPhase(task(0, "running", "done"))).toBe("generate");
     });
 });
+
+describe("深色模式分路卡", () => {
+    it("分路卡底色跟随主题（深色下不再是白底），实测白底上标题几乎看不见", () => {
+        const html = renderToStaticMarkup(<AgentTimeline process={process(timeline)} live={false} theme={canvasThemes.dark} />);
+        const lanes = html.match(/<li data-agent-lane="[^>]*>/g) || [];
+        expect(lanes).toHaveLength(3);
+        for (const item of lanes) {
+            expect(item).toContain(`background:${canvasThemes.dark.node.subtleSurface}`);
+            expect(item).not.toContain("#f8fafc");
+        }
+    });
+});

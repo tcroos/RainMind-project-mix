@@ -404,7 +404,7 @@ function TimelineLaneCard({ item, live, theme, resolveResultCard, onLocateNode, 
     const check = item.selfCheck;
     const progress = running && item.totalCount && item.totalCount > 1 ? ` · ${item.completedCount || 0}/${item.totalCount}` : "";
     return (
-        <li data-agent-lane={item.lane!.index} data-agent-lane-phase={phase} data-status={item.status} className="min-w-0 rounded-lg border px-2.5 py-2" style={{ borderColor: item.status === "failed" ? "rgba(220,38,38,.28)" : theme.node.stroke, background: theme.toolbar.activeBg }}>
+        <li data-agent-lane={item.lane!.index} data-agent-lane-phase={phase} data-status={item.status} className="min-w-0 rounded-lg border px-2.5 py-2" style={{ borderColor: item.status === "failed" ? "rgba(220,38,38,.28)" : theme.node.stroke, background: theme.node.subtleSurface }}>
             <div className="flex min-w-0 items-center gap-2 text-[12.5px] leading-5" style={{ color: theme.node.text }}>
                 <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded px-1 text-[11px] font-semibold tabular-nums" style={{ background: theme.node.panel, color: item.status === "failed" ? "#dc2626" : BRAND }}>
                     {item.lane!.index + 1}
