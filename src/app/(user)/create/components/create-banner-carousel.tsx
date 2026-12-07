@@ -86,15 +86,6 @@ export function CreateBannerCarousel() {
                             >
                                 <Link href={slide.href || "#"} tabIndex={offset === 0 ? 0 : -1} className="relative block size-full" onClick={(event) => offset !== 0 && (event.preventDefault(), go(index))}>
                                     <img src={slide.image} alt={slide.title} draggable={false} className="size-full object-cover" loading={index < 3 ? "eager" : "lazy"} decoding="async" />
-                                    <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black/60 to-transparent" />
-                                    <span className="absolute bottom-4 left-5 right-5 text-white">
-                                        <span className="mb-1.5 inline-flex rounded-full bg-white/20 px-2 py-0.5 text-[11px] font-medium backdrop-blur-sm">{slide.tag}</span>
-                                        {slide.title ? <strong className="block truncate text-lg font-semibold sm:text-xl">{slide.title}</strong> : null}
-                                        <span className="mt-1 flex items-center justify-between gap-3">
-                                            {slide.subtitle ? <span className="block min-w-0 truncate text-xs text-white/75 sm:text-sm">{slide.subtitle}</span> : <span />}
-                                            <span className="shrink-0 rounded-full bg-white px-3 py-1 text-xs font-medium text-[#18181b]">{slide.cta}</span>
-                                        </span>
-                                    </span>
                                     <span className={cn("pointer-events-none absolute inset-0 bg-black/40 transition-opacity duration-500", offset === 0 ? "opacity-0" : "opacity-100")} />
                                 </Link>
                             </div>
