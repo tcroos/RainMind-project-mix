@@ -252,9 +252,15 @@ export function publicVideoWorkflow(state: VideoWorkflowState | undefined, focus
 }
 
 /** 规划系统提示里的「视频引导创作」工作流说明（内置 Skill）。 */
-export function videoWorkflowInstructions() {
+/**
+ * 视频引导工作流说明。不给 focus = 完整说明（旧行为）；给 focus 时按当前阶段裁剪：
+ * - 新开工作流（没有进行中的阶段）：只带前 4 个阶段（定方向 → 场景）的做法；
+ * - 进行中：只带下一阶段和它之后一个阶段的做法，有待确认产物时才带「确认上一阶段」的规则。
+ * 每轮的具体第一步另由 videoWorkflowContextMessage 给出，所以裁掉的阶段说明不影响本轮。
+ */
+export function videoWorkflowInstructions(focus?: { nextStage?: VideoWorkflowStage | null; awaitingConfirmation?: boolean }) {
     const stages = VIDEO_WORKFLOW_STAGES.map((stage, index) => `${index + 1}.${VIDEO_WORKFLOW_STAGE_LABELS[stage]}(${stage})`).join(" → ");
-    return [
+    const lines = [
         "【内置工作流：视频引导创作】",
         `适用：用户想做视频但没有说清主题和内容（如「我想做个视频」「生成个视频」），或下方给出了进行中的 videoWorkflow。这时不要直接出整套生成计划，而是按阶段带用户一步步做出成片：${stages}。`,
         "需求已经回答了某个阶段（例如已说明类型、时长、画幅，或已给出完整故事）就跳过该阶段（写进 skippedStages / completedStages），不要重复问。需求本身已经很具体（主题、内容、时长都清楚）时可以不走本工作流，videoWorkflow 填 null。",
@@ -271,7 +277,20 @@ export function videoWorkflowInstructions() {
         "7.生成视频：确认分镜图后，为每一镜按镜号顺序规划一个 video 任务「镜头N·标题」，seconds=该镜时长，ratio 与视频一致，prompt 写该镜画面内容 + 运镜 + 台词/氛围，referenceNodeIds 第一个填该镜分镜图的节点短 ID（作为首帧），可再加角色设定图；服务端会让用户在报价卡上确认后再按镜头顺序生成。stage=video，nextStage=null。",
         "8.收尾：视频生成完后系统会自动点评并给出下一步建议，不需要单独规划。",
         "referenceNodeIds 只能填画布上已存在的节点短 ID（见 videoWorkflow.artifacts 与 canvasSnapshot）；没有时填 null。",
-    ].join("\n");
+    ];
+    if (!focus) return lines.join("\n");
+    // lines 下标：0–5 通用规则，6–9 阶段 1–4，10 确认上一阶段，11–14 阶段 5–8，15 参考节点规则。
+    const stepLines: Record<VideoWorkflowStage, number[]> = { direction: [6], story: [7], characters: [8], scenes: [9], storyboard: [11, 12], frames: [12], video: [13], wrapup: [14] };
+    const next = focus.nextStage;
+    const wanted = new Set<number>([0, 1, 2, 3, 4, 5]);
+    if (!next) [6, 7, 8, 9].forEach((index) => wanted.add(index));
+    else {
+        const position = VIDEO_WORKFLOW_STAGES.indexOf(next);
+        for (const stage of VIDEO_WORKFLOW_STAGES.slice(position, position + 2)) stepLines[stage].forEach((index) => wanted.add(index));
+        if (focus.awaitingConfirmation) wanted.add(10);
+        if (position >= VIDEO_WORKFLOW_STAGES.indexOf("characters")) wanted.add(15);
+    }
+    return lines.filter((_line, index) => wanted.has(index)).join("\n");
 }
 
 /** 需要用户确认的图片产物阶段（角色 / 场景 / 分镜图）：下一个 run 先请用户确认或重画；autopilot 时跳过。 */
