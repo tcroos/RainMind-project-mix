@@ -43,7 +43,7 @@ describe("节点版本", () => {
     });
 
     it("重画 ops：seed 保住原内容进入生成中，结果到达后追加为新版本且保留节点名", () => {
-        const start = { nodes: [image({ content: "/v1.webp", prompt: "旧", generated: true } as CanvasNodeData["metadata"])], connections: [] };
+        const start = { projectId: "p", title: "t", selectedNodeIds: [], viewport: { x: 0, y: 0, k: 1 }, nodes: [image({ content: "/v1.webp", prompt: "旧", generated: true } as CanvasNodeData["metadata"])], connections: [] };
         const loading = applyCanvasAgentOps(start, [{ type: "update_node", id: "hero", archiveVersion: "seed", metadata: { status: "loading", agentRedrawRunId: "run" } }]);
         expect(loading.nodes[0]!.metadata).toMatchObject({ content: "/v1.webp", status: "loading", versionIndex: 0, versions: [{ content: "/v1.webp" }] });
         const done = applyCanvasAgentOps(loading, [{ type: "update_node", id: "hero", archiveVersion: true, metadata: { content: "/v2.webp", status: "success", agentRedrawRunId: "" } }]);

@@ -9,6 +9,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
+import { CanvasNodeVersionSwitcher } from "./canvas-node-version-switcher";
 import { canvasNodeAccessibleLabel } from "../utils/canvas-keyboard-nav";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasNodeData, type Position } from "../types";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
@@ -87,6 +88,8 @@ export type CanvasNodeProps = {
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
     /** 改名提交（已去空白；空名不会调用）。页面层写回 title 并标记 titleCustom，进撤销栈 */
     onRename?: (nodeId: string, title: string) => void;
+    /** 切换节点版本（Agent 重画留下的旧版本） */
+    onSwitchVersion?: (nodeId: string, index: number) => void;
 };
 
 import {
@@ -181,6 +184,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onViewImage,
     onContextMenu,
     onRename,
+    onSwitchVersion,
 }: CanvasNodeProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [hovered, setHovered] = useState(false);
@@ -571,6 +575,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 </div>
 
                 {showImageInfo && hasImageContent ? <ImageInfoBar node={data} /> : null}
+                <CanvasNodeVersionSwitcher node={data} visible={hovered || isSelected} onSwitch={onSwitchVersion} />
                 {resourceLabel ? <ResourceLabelBadge reference={resourceLabel} /> : null}
                 <CanvasNodeTitle
                     name={canvasNodeDisplayName(data)}

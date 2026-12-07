@@ -168,7 +168,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
                 }
                 if (run.status === "awaiting_confirmation") {
                     setPaused(false);
-                    reportStage({ key: "plan", text: run.deleteConfirmation ? "要删除画布节点，请确认后再执行" : "视频任务报价已准备好，请确认后开始生成" });
+                    reportStage({ key: "plan", text: canvasAgentConfirmationStageText(run) });
                     return;
                 }
                 setPaused(run.status === "paused");
@@ -269,6 +269,9 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             reportStage({ key: "executing", text: count ? `检查发现 ${count} 项需要改进，正在按建议重新生成…` : "检查发现可以改进的地方，正在按建议重新生成…" });
         });
         listen("run.delete_confirmation_required", () => {
+            void reconcileRun();
+        });
+        listen("run.budget_confirmation_required", () => {
             void reconcileRun();
         });
         listen("run.review.passed", () => reportStage({ key: "finalizing", text: "检查完成，正在整理结果" }));
@@ -477,7 +480,8 @@ const REPLAY_SKIPPED_OPS = new Set<string | undefined>(["select_nodes", "set_vie
  */
 export async function replayFinishedCanvasAgentRuns(input: {
     nodes: CanvasNodeData[];
-    onApplyOps: (ops: CanvasAgentOp[]) => void;
+    /** runId：这批 ops 属于哪个 run（记进该 run 的改动日志，「撤销本次」用） */
+    onApplyOps: (ops: CanvasAgentOp[], runId: string) => void;
     skipRunIds?: Iterable<string>;
     signal?: AbortSignal;
     getRun?: (runId: string) => Promise<Pick<CreativeAgentRun, "id" | "status">>;
@@ -495,7 +499,7 @@ export async function replayFinishedCanvasAgentRuns(input: {
         /* 重放只补数据：不抢用户当前的选中与视口，也不触发任何生成（run_generation）或图像工具 */
         const apply = (ops: CanvasAgentOp[]) => {
             const dataOps = ops.filter((op) => !REPLAY_SKIPPED_OPS.has(op?.type));
-            if (dataOps.length) input.onApplyOps(dataOps);
+            if (dataOps.length) input.onApplyOps(dataOps, runId);
         };
         await watch(runId, { onPlan: apply, onOps: apply, onAssistant: () => undefined, onStage: () => undefined, onPaused: () => undefined }, { signal: input.signal, imageTools: "skip", fromStart: true }).catch(() => undefined);
         replayed.push(runId);
@@ -544,4 +548,11 @@ export function childRemainingText(data?: ChildTaskEventData) {
 function nonNegativeCount(value: unknown) {
     const parsed = Number(value);
     return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
+}
+
+/** 等待确认时运行行的文案：超预算 / 删除节点 / 视频报价。 */
+export function canvasAgentConfirmationStageText(run: Pick<CreativeAgentRun, "budgetConfirmation" | "deleteConfirmation">) {
+    if (run.budgetConfirmation) return "预计花费超出本次预算，请确认后继续";
+    if (run.deleteConfirmation) return "要删除画布节点，请确认后再执行";
+    return "视频任务报价已准备好，请确认后开始生成";
 }

@@ -4,7 +4,8 @@ import { useCallback, useMemo, useRef } from "react";
 
 import { nanoid } from "nanoid";
 import { buildNodeGenerationInputs, type NodeGenerationInput } from "../components/canvas-node-generation";
-import { CanvasNodeType, type CanvasNodeData, type ConnectionHandle } from "../types";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ConnectionHandle } from "../types";
+import { recordLocalCanvasAgentJournal } from "../utils/canvas-agent-run-journal-client";
 import { useCanvasLocalAgentBridge } from "../use-canvas-local-agent-bridge";
 import { applyCanvasAgentOps, type CanvasAgentOp, type CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { createCanvasResourceReferenceIndex, type CanvasResourceReferenceIndex } from "../utils/canvas-resource-references";
@@ -249,7 +250,8 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
         [connections, currentProject?.title, effectiveConfig.size, nodes, projectId, selectedNodeIds, viewport],
     );
     const applyAgentOps = useCallback(
-        (ops?: CanvasAgentOp[]) => {
+        /* options.runId：这批 ops 属于哪个 Agent run —— 记进该 run 的改动日志（「撤销本次」用） */
+        (ops?: CanvasAgentOp[], options?: { runId?: string }) => {
             const safeOps = Array.isArray(ops) ? ops.filter((op) => op?.type) : [];
             const before = {
                 projectId,
@@ -265,6 +267,7 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
                 before,
                 safeOps.filter((op) => op.type !== "run_generation"),
             );
+            if (options?.runId) recordLocalCanvasAgentJournal(options.runId, before, next);
             nodesRef.current = next.nodes;
             connectionsRef.current = next.connections;
             selectedNodeIdsRef.current = new Set(next.selectedNodeIds);
@@ -288,6 +291,20 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
         },
         [currentProject?.title, effectiveConfig.size, projectId],
     );
+    /* 「撤销本次」：整体换上回退后的节点与连线（由自动保存落库）；选中里已不存在的节点一并去掉 */
+    const restoreAgentCanvas = useCallback((nextNodes: CanvasNodeData[], nextConnections: CanvasConnection[]) => {
+        const present = new Set(nextNodes.map((node) => node.id));
+        const selected = new Set(Array.from(selectedNodeIdsRef.current).filter((id) => present.has(id)));
+        nodesRef.current = nextNodes;
+        connectionsRef.current = nextConnections;
+        selectedNodeIdsRef.current = selected;
+        setNodes(nextNodes);
+        setConnections(nextConnections);
+        setSelectedNodeIds(selected);
+        setSelectedConnectionId(null);
+        setContextMenu(null);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- 只用 ref 与 setState
+    }, []);
     useCanvasLocalAgentBridge({ snapshot: agentSnapshot, onApplyOps: applyAgentOps });
     return {
         screenToCanvas,
@@ -315,6 +332,7 @@ export function useCanvasInteractionCore({ state }: { state: CanvasPageState }) 
         mentionReferencesByNodeId,
         agentSnapshot,
         applyAgentOps,
+        restoreAgentCanvas,
     };
 }
 

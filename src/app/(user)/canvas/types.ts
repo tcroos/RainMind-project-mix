@@ -296,6 +296,8 @@ export type CanvasAssistantMessage = {
     process?: CanvasAgentProcess;
     /** 规划模型写给用户的回复（打算怎么做、为什么），计划到达时显示，结果出来后保留 */
     reply?: string;
+    /** 「撤销本次」的结果：回退了几个节点、哪些因用户之后改过而跳过 */
+    canvasUndo?: { revertedCount: number; conflicts: Array<{ title: string; reason: string }> };
 };
 
 export type CanvasAssistantDecision = { label: string; value: string; reason?: string };
@@ -305,6 +307,8 @@ export type CanvasAssistantSession = {
     id: string;
     conversationId?: string;
     title: string;
+    /** 本对话的 Agent 预算（积分）：数字=本对话预算；null=明确不限；不设=跟随默认（见 components/canvas-agent-budget.ts） */
+    budgetPoints?: number | null;
     messages: CanvasAssistantMessage[];
     createdAt: string;
     updatedAt: string;

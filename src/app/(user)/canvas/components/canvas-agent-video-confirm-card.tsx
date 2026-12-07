@@ -70,6 +70,10 @@ export function CanvasAgentVideoConfirmCard({
     const videoTotal = run.videoQuoteTotalPoints || 0;
     const otherTotal = otherTasks.reduce((sum, task) => sum + (taskPoints?.[task.id] || 0), 0);
     const total = Number((videoTotal + otherTotal).toFixed(2));
+    /* 本次预算：已花的规划积分 + 本卡合计超出预算时提示（报价改了会跟着重算） */
+    const budgetLimit = run.budget?.limitPoints;
+    const estimatedWithPlanning = Number((total + (run.usage?.textPoints || 0)).toFixed(2));
+    const overBudget = Boolean(budgetLimit && estimatedWithPlanning > budgetLimit);
     const changed = previousTotalPoints !== undefined && Math.abs(previousTotalPoints - videoTotal) > 0.001;
     const busy = Boolean(confirming || cancelling || requotingTaskId);
     const selectStyle = { borderColor: theme.node.stroke, background: theme.toolbar.panel, color: theme.node.text };
@@ -144,6 +148,11 @@ export function CanvasAgentVideoConfirmCard({
                     {changed ? "按新报价确认" : "确认并生成"}
                 </button>
             </div>
+            {overBudget ? (
+                <div data-agent-video-over-budget className="mt-2 text-[12px] leading-5" style={{ color: "#b45309" }}>
+                    预计共 {estimatedWithPlanning} 积分（含规划），超出本次预算 {budgetLimit} 积分；确认即按此报价继续。
+                </div>
+            ) : null}
             {error ? <div className="mt-2 text-[12px] text-red-600">{error}</div> : null}
         </section>
     );
