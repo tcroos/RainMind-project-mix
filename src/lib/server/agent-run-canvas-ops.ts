@@ -4,7 +4,7 @@ import type { AgentPlan } from "@/lib/server/agent-run-validation";
 import { agentCanvasOutputNodeIds, agentCanvasResultNodeId, agentCanvasTaskNodeId } from "./agent-run-canvas-node-ids";
 import { agentTaskResultItems } from "./agent-run-result-items";
 import { agentRunCanvasSnapshot } from "./agent-run-canvas-snapshot";
-import { canvasSnapshotNodes, canvasTaskSourceNodeIds } from "./agent-run-task-input";
+import { canvasSnapshotNodes, canvasTaskSourceNodeIds, cleanCanvasNodePrompt } from "./agent-run-task-input";
 
 const WORK_COLUMN_X = 400;
 const OUTPUT_COLUMN_X = 800;
@@ -307,7 +307,8 @@ function outputMetadata(runId: string, task: AgentRunTask, status: "loading" | "
         agentTaskId: task.id,
         agentTaskType: task.type,
         model: task.model,
-        prompt: task.prompt,
+        // 产物节点上展示 / 可编辑的提示词：去掉内部上下文块（实测重画后节点提示词里露出「基于画布已有节点进行局部修改」「使用本轮画布引用」）。
+        prompt: cleanCanvasNodePrompt(task.prompt) || task.prompt,
         size: task.ratio,
         quality: task.quality,
         count: task.count,
