@@ -9,6 +9,7 @@ import type { SidebarMode } from "@/components/layout/sidebar-width";
 
 import { isExternalTool, navigationGroups, navigationToolHref, navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
+import { studioOrigin } from "@/lib/studio-origin";
 
 /*
  * 桌面侧栏（rail）与移动抽屉（drawer）的导航，数据源、顺序、外链判定完全一致，
@@ -83,7 +84,7 @@ export function WorkspaceNavList({ variant, activeToolSlug, expanded = true, rai
     return (
         <nav className={styles.nav(expanded)} aria-label="工作空间导航">
             <div className={styles.items}>
-                {FLAT_TOOLS.map((tool) => {
+                {FLAT_TOOLS.filter((tool) => tool.slug !== "marketing" || studioOrigin()).map((tool) => {
                     const Icon = tool.icon;
                     const active = tool.slug === activeToolSlug;
                     const external = isExternalTool(tool);

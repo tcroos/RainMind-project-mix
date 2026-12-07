@@ -16,6 +16,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore, type LocalUser } from "@/stores/use-user-store";
 import { resetClientSessionState } from "@/lib/client-session-reset";
+import { studioOrigin } from "@/lib/studio-origin";
 
 type UserStatusActionsProps = {
     variant?: "default" | "canvas";
@@ -343,6 +344,7 @@ function AccountMenuPanel({ user, avatarUrl, avatarInitial, onNavigate, onLogout
         ...(user.role === "admin" ? [{ key: "admin", label: "管理员后台", icon: ShieldCheck, href: "/admin" }] : []),
         { key: "site", label: "官网首页", icon: Globe, href: "/" },
     ];
+    const lianjingAdminOrigin = user.role === "admin" ? studioOrigin() : null;
     return (
         /* 参考 Lovart 账户弹层：头像 + 邮箱、一行套餐/积分、整宽升级按钮、纯文字菜单、退出登录。
          * 原来的「当前套餐」灰卡 + 重复积分行已被压成一行，菜单行距也更紧，整块宽度与侧栏一致。 */
@@ -412,6 +414,12 @@ function AccountMenuPanel({ user, avatarUrl, avatarInitial, onNavigate, onLogout
                         </button>
                     );
                 })}
+                {lianjingAdminOrigin && (
+                    <a href={`/studio-admin`} target="_blank" rel="noopener noreferrer" className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left text-[12.5px] font-medium text-[var(--ink-1)] transition hover:bg-[var(--surface-soft)]">
+                        <ShieldCheck className="size-4 shrink-0 text-[var(--ink-3)]" />
+                        连镜后台
+                    </a>
+                )}
                 {/* 外观作为普通一行，右侧显示当前模式与箭头，和参考站的「浅色 >」一致 */}
                 <button
                     type="button"

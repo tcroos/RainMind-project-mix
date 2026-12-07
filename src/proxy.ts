@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getTrustedProxyHops } from "@/lib/server/trusted-proxy";
+import { studioOrigin } from "@/lib/studio-origin";
 
 export function proxy(request: NextRequest) {
     // 合作页是独立的静态运营页，通过 /partner 的 iframe 展示；需允许被同源嵌套与外部 CDN 脚本。
@@ -64,7 +65,7 @@ function buildContentSecurityPolicy(nonce: string) {
         "font-src 'self' data: https:",
         `connect-src 'self' https:${isDev ? " http: ws: wss:" : ""}`,
         "worker-src 'self' blob:",
-        "frame-src 'self'",
+        ["frame-src 'self'", studioOrigin()].filter(Boolean).join(" "),
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",

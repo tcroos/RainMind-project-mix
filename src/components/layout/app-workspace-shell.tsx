@@ -17,6 +17,9 @@ import { navigationToolForPathname } from "@/constant/navigation-tools";
 import { appStorageKey } from "@/lib/storage-keys";
 import { DEFAULT_SITE_TITLE, resolveSiteTitle } from "@/lib/site-brand";
 import { usePublicSessionStore } from "@/stores/use-public-session-store";
+import { StudioFrame } from "@/components/layout/studio-frame";
+import { studioOrigin } from "@/lib/studio-origin";
+import { studioHostRoute } from "@/lib/studio-route";
 
 /* 侧栏宽度落在 localStorage：只有一个数字，不值得建 store。
  * 换了新键名（sidebar_width），旧的 sidebar_expanded 偏好不再读取 —— 产品要求默认收起，
@@ -58,6 +61,9 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const siteTitle = resolveSiteTitle(site.title);
     const tool = navigationToolForPathname(pathname);
     const fullscreen = isFullscreenWorkspacePath(pathname);
+    const origin = studioOrigin();
+    const studio = origin ? studioHostRoute(pathname) : null;
+    const hideChrome = studio ? studio.fullscreen : fullscreen;
     const rootSlug = pathname.split("/").filter(Boolean)[0] || "";
     /* 创作页要「背景顶到最上面」：页头是透明的，如果背景画在 <main> 里，
      * 就只能从页头下沿开始，64px 处会留一道横向接缝。
@@ -65,23 +71,23 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
      * 背景走 z-index:-1，正好压在底色之上、页头/侧栏/内容之下。 */
     const ambientBackdrop = rootSlug === "create";
 
-    if (fullscreen) return <div className="h-dvh min-h-0 overflow-hidden">{children}</div>;
+    if (!origin && fullscreen) return <div className="h-dvh min-h-0 overflow-hidden">{children}</div>;
 
     return (
         <div className="workspace-shell relative isolate flex h-dvh min-h-0 flex-col overflow-hidden bg-[var(--surface-canvas)] text-foreground">
             {ambientBackdrop ? <div className="create-ambient" aria-hidden data-testid="create-ambient" /> : null}
-            <AnnouncementMarquee />
+            {!hideChrome && <AnnouncementMarquee />}
             <Suspense fallback={null}>
                 <InsufficientPointsModal />
             </Suspense>
             <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <AppSidebar activeToolSlug={tool?.slug} width={sidebarWidth} onWidthChange={changeSidebarWidth} onToggleExpanded={toggleSidebarExpanded} />
+                {!hideChrome && <AppSidebar activeToolSlug={tool?.slug} width={sidebarWidth} onWidthChange={changeSidebarWidth} onToggleExpanded={toggleSidebarExpanded} />}
                 <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                     {/* 桌面端不再有顶栏：整块内容从最上方开始，不再被一条 64px 的横条切断。
                      * 账号、积分、主题、消息都已收进侧栏底部（AccountRailBar 的展开菜单）。
                      * 窄屏没有侧栏，仍需要一条极简栏放「菜单键 + logo + 消息」，
                      * 所以这里只保留 lg:hidden 的部分。 */}
-                    <div className="flex h-14 shrink-0 items-center justify-between gap-3 px-3 lg:hidden">
+                    {!hideChrome && <div className="flex h-14 shrink-0 items-center justify-between gap-3 px-3 lg:hidden">
                         <div className="flex min-w-0 items-center gap-2.5">
                             <button
                                 type="button"
@@ -99,8 +105,8 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
                         <div className="min-w-0 shrink-0">
                             <UserStatusActions showAccountCluster={false} />
                         </div>
-                    </div>
-                    <div id="workspace-content" className="relative min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+                    </div>}
+                    <div id="workspace-content" className="relative min-h-0 min-w-0 flex-1 overflow-hidden">{studio ? null : children}{origin && <StudioFrame origin={origin} visible={Boolean(studio)} />}</div>
                 </div>
             </div>
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={tool?.slug} onClose={() => setMobileNavOpen(false)} />

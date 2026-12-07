@@ -1,6 +1,7 @@
 import { Blocks, Braces, Clapperboard, House, Images, Maximize2, MessageSquareText } from "lucide-react";
 
 import { FEEDBACK_FORM_URL } from "./site-links";
+import { studioOrigin } from "@/lib/studio-origin";
 
 export { FEEDBACK_FORM_URL };
 
@@ -46,6 +47,7 @@ export const navigationTools = [
         group: "projects",
         icon: Clapperboard,
     },
+    { slug: "marketing", label: "营销工作室", description: "商品短视频", group: "projects", icon: Clapperboard, href: "/studio/marketing" },
     {
         /* 素材、我的提示词、公共词库统一成一个「素材」入口。
          * 不再做 hover 浮层：那是在用「菜单」伪装「切换内容」，与全站极简语言冲突，
@@ -100,7 +102,8 @@ export function isExternalTool(tool: (typeof navigationTools)[number]) {
 }
 
 export function navigationToolForPathname(pathname: string) {
-    const slug = pathname.split("/").filter(Boolean)[0];
+    const [root, embedded] = pathname.split("/").filter(Boolean);
+    const slug = root === "studio" && studioOrigin() ? embedded : root;
     /* 合并前的旧路由在重定向发生前也要保持「素材」高亮，避免侧栏闪一下无选中。 */
     if (slug === "prompts" || slug === "my-prompts") return navigationTools.find((tool) => tool.slug === "assets");
     return navigationTools.find((tool) => tool.slug === slug);
