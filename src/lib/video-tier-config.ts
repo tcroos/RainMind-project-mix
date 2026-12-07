@@ -134,9 +134,10 @@ type TierCandidate = BillingCarrier & { tier?: string };
  * 兼容旧值：模型 tier 为 official/stable/value 时按语义档位匹配，value 再按计费模式细分。 */
 export function videoTierMatchesModel(entry: VideoTierConfig, model: TierCandidate): boolean {
     if (model.tier === entry.id) return true;
-    if (model.tier !== entry.modelTier) return false;
-    if (!entry.billingMode) return true;
-    return videoTierBillingMode(model) === entry.billingMode;
+    // 旧值 "value" 不再按渠道计费模式自动细分——档位归属由后台精确配置的 tier id 决定，
+    // 避免 tier="value" 的模型因绑定渠道按次计费被错误归入 value-fixed 档。
+    if (entry.modelTier === "value") return false;
+    return model.tier === entry.modelTier;
 }
 
 /** 兼容旧值：localStorage / 节点上存的是 tier id，旧的 "value" 需要映射到具体条目。 */
