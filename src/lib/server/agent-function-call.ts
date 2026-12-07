@@ -51,9 +51,13 @@ export async function parseAgentPlanCall(
     try {
         const raw = parsePlanArguments(call.arguments, conversationFallback);
         const conversation = Boolean(conversationFallback) || raw.intent === "conversation";
-        const objective = conversationFallback?.objective || (typeof raw.objective === "string" && raw.objective.trim() ? raw.objective : "普通对话");
+        // 模型偶尔漏填 objective（严格 schema 下仍会发生）：生成计划用简报目标 / 回复首句兜底，不因此整轮作废。
+        const briefObjective = raw.foundation && typeof raw.foundation === "object" ? (raw.foundation as { brief?: { objective?: unknown } }).brief?.objective : undefined;
+        const fallbackObjective = typeof briefObjective === "string" && briefObjective.trim() ? briefObjective.trim() : typeof raw.reply === "string" && raw.reply.trim() ? raw.reply.trim().split(/[。！!\n]/u)[0]!.slice(0, 120) : "";
+        const objective = conversationFallback?.objective || (typeof raw.objective === "string" && raw.objective.trim() ? raw.objective : fallbackObjective || (conversation ? "普通对话" : ""));
         const plan: unknown = {
             ...raw,
+            objective,
             ...(options?.allowProjectHandoff === false ? { projectHandoff: undefined } : {}),
             ...(conversation
                 ? {

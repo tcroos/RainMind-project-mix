@@ -284,7 +284,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             /** 本候选最近一次拿到的上游原文：失败时写进上游原文日志与 candidateFailures.rawExcerpt。 */
             let lastRaw: { text: string; protocol?: string; elapsedMs?: number } | undefined;
             const upstreamLog = (stage: Parameters<typeof logAgentUpstreamRaw>[0]["stage"], raw?: { text: string; protocol?: string; elapsedMs?: number }, error?: unknown) =>
-                logAgentUpstreamRaw({ runId: run.id, stage, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, protocol: raw?.protocol, elapsedMs: raw?.elapsedMs, raw: raw?.text, error: error === undefined ? undefined : error instanceof Error ? error.message : String(error) });
+                logAgentUpstreamRaw({ runId: run.id, stage, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, protocol: raw?.protocol, elapsedMs: raw?.elapsedMs, raw: raw?.text, error: error === undefined ? undefined : error instanceof AgentPlanInvalidError ? error.detail : error instanceof Error ? error.message : String(error) });
             // 本候选渠道已扣费、但计划尚未被采纳的观察轮：候选失败时一并退回。
             let pendingObservationCharges: AgentFunctionCallResult[] = [];
             // 看图能力按候选渠道的模型判断：不能看图时规划不附图、不提供看图工具。

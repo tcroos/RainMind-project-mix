@@ -50,7 +50,7 @@ export type AgentPlan = {
 
 export function validateAgentPlan(value: unknown): asserts value is AgentPlan {
     const plan = value as AgentPlan;
-    if (!plan?.objective?.trim() || !Array.isArray(plan.deliverables)) throw new Error("模型返回的创作计划无效");
+    if (!plan?.objective?.trim() || !Array.isArray(plan.deliverables)) throw new Error(`模型返回的创作计划无效：缺少${!plan?.objective?.trim() ? " objective" : ""}${!Array.isArray(plan?.deliverables) ? " deliverables" : ""}`);
     if (plan.skillIds !== undefined && (!Array.isArray(plan.skillIds) || plan.skillIds.some((id) => typeof id !== "string" || !id.trim()))) throw new Error("模型返回的技能选择无效");
     if (plan.intent === "conversation") {
         if (!plan.reply?.trim() || plan.deliverables.length || plan.projectHandoff) throw new Error("模型返回的对话结果无效");
