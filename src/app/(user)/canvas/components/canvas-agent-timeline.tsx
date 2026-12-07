@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Brain, Check, ChevronRight, Circle, Clapperboard, Eye, FileText, Film, HelpCircle, ImageIcon, LayoutGrid, ListChecks, LoaderCircle, MessageSquarePlus, Music, ScanSearch, Sparkles, Wrench, XCircle } from "lucide-react";
+import { Brain, Check, ChevronRight, Circle, Clapperboard, Eye, FileText, Film, GitFork, HelpCircle, ImageIcon, LayoutGrid, ListChecks, LoaderCircle, MessageSquarePlus, Music, RotateCcw, ScanSearch, ShieldAlert, ShieldCheck, Sparkles, Wrench, XCircle } from "lucide-react";
 
 import { AgentMarkdown } from "@/components/agent/agent-markdown";
 import type { canvasThemes } from "@/lib/canvas-theme";
@@ -27,6 +27,7 @@ export function AgentTimeline({
     resolveResultCard,
     onLocateNode,
     onSuggestion,
+    onRetryTask,
 }: {
     process: CanvasAgentProcess;
     live: boolean;
@@ -34,13 +35,19 @@ export function AgentTimeline({
     resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined;
     onLocateNode?: (nodeId: string) => void;
     onSuggestion?: (text: string) => void;
+    /** 单独重试一个失败的任务（分路卡上的「重试此路」）；run 仍在运行时按钮禁用。 */
+    onRetryTask?: (taskId: string) => void;
 }) {
     const timeline = process.timeline || [];
     const steps = new Map(process.steps.map((step) => [step.key, step]));
+    const lanes = laneGroups(timeline);
     return (
         <div data-agent-timeline className="flex min-w-0 flex-col gap-2.5">
             {timeline.map((item, index) => {
                 const isLast = index === timeline.length - 1;
+                const group = lanes.get(index);
+                if (group === null) return null;
+                if (group) return <TimelineLaneGroup key={`lanes:${item.key}`} items={group} live={live} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} onRetryTask={onRetryTask} />;
                 const streaming = live && isLast;
                 switch (item.kind) {
                     case "thinking":
@@ -170,6 +177,7 @@ const TOOL_LABELS: Record<string, { label: string; icon: typeof Eye }> = {
     read_canvas: { label: "读取画布", icon: ScanSearch },
     read_nodes: { label: "读取节点", icon: FileText },
     view_images: { label: "查看图片", icon: Eye },
+    view_media: { label: "查看画面", icon: Eye },
     ask_user: { label: "提问", icon: HelpCircle },
     steer: { label: "你的补充", icon: MessageSquarePlus },
     arrange_nodes: { label: "整理排版", icon: LayoutGrid },
@@ -308,6 +316,131 @@ function TimelineTaskCard({ item, theme, resolveResultCard, onLocateNode }: { it
                 </div>
             ) : null}
         </div>
+    );
+}
+
+/**
+ * 并行分路分组：时间线里连续的、带 lane 的任务卡合成一组（一组 = 一批并行的镜头 / 批量图）。
+ * 返回 index → 该组全部条目（组的第一项）或 null（组内其余项，不单独渲染）。
+ */
+export function laneGroups(timeline: CanvasAgentTimelineItem[]) {
+    const groups = new Map<number, TaskItem[] | null>();
+    let start = -1;
+    timeline.forEach((item, index) => {
+        if (item.kind === "task" && item.lane) {
+            if (start >= 0) {
+                (groups.get(start) as TaskItem[]).push(item);
+                groups.set(index, null);
+            } else {
+                start = index;
+                groups.set(index, [item]);
+            }
+            return;
+        }
+        start = -1;
+    });
+    return groups;
+}
+
+const LANE_PHASE_LABELS: Record<NonNullable<TaskItem["lane"]>["phase"], string> = { queued: "排队中", refine: "整理提示词", generate: "生成中", check: "看图自检", retry: "重试中", done: "完成", failed: "失败" };
+
+/** 一路的当前阶段：任务状态优先（完成 / 失败），其次分路阶段。 */
+export function laneDisplayPhase(item: TaskItem): NonNullable<TaskItem["lane"]>["phase"] {
+    const phase = item.lane?.phase || "generate";
+    if (item.status === "failed") return "failed";
+    if (item.status === "done") return phase === "check" || phase === "retry" ? phase : "done";
+    return phase === "done" || phase === "failed" ? "generate" : phase;
+}
+
+function TimelineLaneGroup({ items, live, theme, resolveResultCard, onLocateNode, onRetryTask }: { items: TaskItem[]; live: boolean; theme: Theme; resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined; onLocateNode?: (nodeId: string) => void; onRetryTask?: (taskId: string) => void }) {
+    const first = items[0]!.lane!;
+    const total = Math.max(first.total, items.length);
+    const done = items.filter((item) => item.status === "done").length;
+    const failed = items.filter((item) => item.status === "failed").length;
+    const active = items.filter((item) => item.status === "running").length;
+    return (
+        <div data-agent-lane-group={total} className="min-w-0 rounded-xl border px-2.5 py-2" style={{ borderColor: theme.node.stroke, background: theme.node.panel }}>
+            <div className="mb-1.5 flex min-w-0 items-center gap-1.5 px-0.5 text-[12px] font-medium" style={{ color: theme.node.muted }}>
+                <GitFork className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">
+                    并行生成 {total} 路 · 最多 {first.concurrency} 路同时{active ? ` · ${active} 路进行中` : ""}
+                </span>
+                <span className="shrink-0 tabular-nums">
+                    {done}/{total}
+                    {failed ? <span className="ml-1 text-red-600">失败 {failed}</span> : null}
+                </span>
+            </div>
+            <ol className="flex min-w-0 flex-col gap-1.5">
+                {items.map((item) => (
+                    <TimelineLaneCard key={item.key} item={item} live={live} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} onRetryTask={onRetryTask} />
+                ))}
+            </ol>
+        </div>
+    );
+}
+
+function TimelineLaneCard({ item, live, theme, resolveResultCard, onLocateNode, onRetryTask }: { item: TaskItem; live: boolean; theme: Theme; resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined; onLocateNode?: (nodeId: string) => void; onRetryTask?: (taskId: string) => void }) {
+    const meta = TASK_LABELS[item.type || ""] || { label: "执行任务", icon: Sparkles };
+    const Icon = meta.icon;
+    const phase = laneDisplayPhase(item);
+    const running = item.status === "running";
+    const busy = phase === "refine" || phase === "generate" || phase === "check" || phase === "retry";
+    const cards = resolveResultCard ? item.nodeIds.flatMap((nodeId) => resolveResultCard(nodeId) || []) : [];
+    const check = item.selfCheck;
+    const progress = running && item.totalCount && item.totalCount > 1 ? ` · ${item.completedCount || 0}/${item.totalCount}` : "";
+    return (
+        <li data-agent-lane={item.lane!.index} data-agent-lane-phase={phase} data-status={item.status} className="min-w-0 rounded-lg border px-2.5 py-2" style={{ borderColor: item.status === "failed" ? "rgba(220,38,38,.28)" : theme.node.stroke, background: theme.toolbar.activeBg }}>
+            <div className="flex min-w-0 items-center gap-2 text-[12.5px] leading-5" style={{ color: theme.node.text }}>
+                <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded px-1 text-[11px] font-semibold tabular-nums" style={{ background: theme.node.panel, color: item.status === "failed" ? "#dc2626" : BRAND }}>
+                    {item.lane!.index + 1}
+                </span>
+                <Icon className="size-3.5 shrink-0" style={{ color: theme.node.muted }} aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate font-medium">
+                    {item.title}
+                    <span className="font-normal" style={{ color: theme.node.muted }}>
+                        {progress}
+                    </span>
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 text-[11px] leading-5" style={{ color: phase === "failed" ? "#dc2626" : phase === "done" ? "#059669" : BRAND, background: theme.node.panel }} data-agent-lane-chip>
+                    {busy ? <LoaderCircle className="size-3 animate-spin" aria-hidden="true" /> : null}
+                    {LANE_PHASE_LABELS[phase]}
+                    {item.lane!.retries ? ` · 第 ${item.lane!.retries + 1} 次` : ""}
+                </span>
+            </div>
+            {check && check.status !== "skipped" ? (
+                <div className="mt-1 flex min-w-0 items-start gap-1 text-[11.5px] leading-[18px]" style={{ color: check.status === "passed" ? "#059669" : "#b45309" }} data-agent-self-check={check.status}>
+                    {check.status === "passed" ? <ShieldCheck className="mt-px size-3.5 shrink-0" aria-hidden="true" /> : <ShieldAlert className="mt-px size-3.5 shrink-0" aria-hidden="true" />}
+                    <span className="min-w-0 break-words">{check.status === "passed" ? "看图自检通过" : `看图自检：${check.issues.join("；") || "与分镜不符"}`}</span>
+                </div>
+            ) : check?.status === "skipped" && check.reason ? (
+                <div className="mt-1 text-[11.5px] leading-[18px]" style={{ color: theme.node.muted }} data-agent-self-check="skipped">
+                    {check.reason}
+                </div>
+            ) : null}
+            {item.status === "failed" ? (
+                <div className="mt-1 flex min-w-0 items-start gap-2">
+                    <span className="min-w-0 flex-1 break-words text-[12px] leading-5 text-red-600">{item.error || "这一路没有生成成功"}</span>
+                    {onRetryTask ? (
+                        <button
+                            type="button"
+                            disabled={live}
+                            title={live ? "其他分路完成后可以单独重试这一路" : undefined}
+                            data-agent-lane-retry={item.taskId}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-red-950/30"
+                            onClick={() => onRetryTask(item.taskId)}
+                        >
+                            <RotateCcw className="size-3.5" aria-hidden="true" />
+                            重试此路
+                        </button>
+                    ) : null}
+                </div>
+            ) : null}
+            {cards.length ? (
+                <div className="mt-2">
+                    <AgentResultCards cards={cards} theme={theme} onLocateNode={onLocateNode} header={false} />
+                </div>
+            ) : null}
+        </li>
     );
 }
 

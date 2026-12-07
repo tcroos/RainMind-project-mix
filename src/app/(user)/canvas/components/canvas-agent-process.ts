@@ -36,12 +36,16 @@ export type CanvasAgentProcessQuestion = {
     answers?: Array<{ id: string; answer: string; mode?: "delegate" | "autopilot" }>;
 };
 export type CanvasAgentTaskStatus = "running" | "done" | "failed";
+/** 并行分路（多镜头 / 批量图片每个任务一路）：本路阶段、序号、并发上限与自动重试次数。 */
+export type CanvasAgentTaskLane = { index: number; total: number; concurrency: number; phase: "queued" | "refine" | "generate" | "check" | "retry" | "done" | "failed"; retries: number };
+/** 生成后的看图自检结论。 */
+export type CanvasAgentTaskSelfCheck = { status: "passed" | "failed" | "skipped"; issues: string[]; round: number; reason?: string };
 export type CanvasAgentTimelineItem =
     | { kind: "thinking"; key: string; text: string; startedAt?: number; endedAt?: number }
     | { kind: "text"; key: string; text: string; source: "model" | "reply" | "reflection" | "final"; suggestions?: string[]; done?: boolean }
     | { kind: "step"; key: string }
     | { kind: "plan"; key: string }
-    | { kind: "task"; key: string; taskId: string; title: string; type?: string; status: CanvasAgentTaskStatus; nodeIds: string[]; error?: string; completedCount?: number; totalCount?: number; /** 计划里的序号（镜头顺序） */ order?: number }
+    | { kind: "task"; key: string; taskId: string; title: string; type?: string; status: CanvasAgentTaskStatus; nodeIds: string[]; error?: string; completedCount?: number; totalCount?: number; /** 计划里的序号（镜头顺序） */ order?: number; lane?: CanvasAgentTaskLane; selfCheck?: CanvasAgentTaskSelfCheck }
     | { kind: "note"; key: string; text: string };
 export type CanvasAgentProcess = {
     thinking: string;
@@ -87,8 +91,11 @@ export const CANVAS_AGENT_PROCESS_EVENT_TYPES = [
     "task.child.failed",
     "task.completed",
     "task.failed",
+    "task.lane",
+    "task.self_check",
     "run.review.correcting",
     "run.quote.confirmed",
+    "run.quote.auto_approved",
     "run.reflection.started",
     "run.reflection.completed",
     "run.reflection.failed",
@@ -329,22 +336,32 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
             let next = ensurePlan(previous);
             const reply = text(data.reply);
             if (reply && !next.some((item) => item.key === "text:reply")) next = [...closeThinking(next, at), { kind: "text" as const, key: "text:reply", text: reply, source: "reply" as const, done: true }];
-            if (event.type === "canvas.ops" && data.quoteConfirmed === true && !next.some((item) => item.key === "note:quote-confirmed")) next = [...next, { kind: "note" as const, key: "note:quote-confirmed", text: "已确认视频参数与报价，开始生成" }];
+            const auto = autoApprovedNote(data.autoApproved);
+            if (event.type === "canvas.ops" && auto && !next.some((item) => item.key === "note:quote-confirmed")) next = [...next, { kind: "note" as const, key: "note:quote-confirmed", text: auto }];
+            else if (event.type === "canvas.ops" && data.quoteConfirmed === true && !next.some((item) => item.key === "note:quote-confirmed")) next = [...next, { kind: "note" as const, key: "note:quote-confirmed", text: "已确认视频参数与报价，开始生成" }];
             return closeThinking(next, at).slice(-CANVAS_AGENT_TIMELINE_LIMIT);
         }
         case "run.quote.confirmed":
             return has("note:quote-confirmed") ? previous : push({ kind: "note", key: "note:quote-confirmed", text: "已确认视频参数与报价，开始生成" });
+        case "run.quote.auto_approved": {
+            const key = `note:auto-approved:${text(data.taskId) || previous.length}`;
+            return has(key) ? previous : push({ kind: "note", key, text: autoApprovedNote(data) || "已按「自动执行」直接开始生成" });
+        }
         case "task.running":
         case "task.created":
         case "task.child.completed":
         case "task.child.failed":
         case "task.completed":
-        case "task.failed": {
+        case "task.failed":
+        case "task.lane":
+        case "task.self_check": {
             const taskId = text(data.taskId);
             if (!taskId) return previous;
             const key = `task:${taskId}`;
             const nodeIds = Array.isArray(data.outputNodeIds) ? data.outputNodeIds.map(text).filter(Boolean) : [];
-            const status: CanvasAgentTaskStatus = event.type === "task.completed" ? "done" : event.type === "task.failed" ? "failed" : "running";
+            const status: CanvasAgentTaskStatus = event.type === "task.completed" ? "done" : event.type === "task.failed" ? "failed" : event.type === "task.lane" || event.type === "task.self_check" ? taskStatusFromData(data.status) : "running";
+            const lane = taskLane(data.lane);
+            const selfCheck = taskSelfCheck(data.selfCheck);
             const counts = { ...(Number.isFinite(Number(data.completedCount)) ? { completedCount: Number(data.completedCount) } : {}), ...(Number.isFinite(Number(data.totalCount)) ? { totalCount: Number(data.totalCount) } : {}) };
             const existing = previous.find((item): item is Extract<CanvasAgentTimelineItem, { kind: "task" }> => item.kind === "task" && item.key === key);
             if (existing) {
@@ -353,12 +370,14 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
                     status: event.type === "task.child.completed" || event.type === "task.child.failed" || event.type === "task.created" ? existing.status : status,
                     nodeIds: nodeIds.length ? Array.from(new Set([...existing.nodeIds, ...nodeIds])) : existing.nodeIds,
                     ...counts,
-                    ...(status === "failed" && text(data.error) ? { error: clip(text(data.error), 160) } : status === "running" && event.type === "task.running" ? { error: undefined } : {}),
+                    ...(lane ? { lane } : {}),
+                    ...(selfCheck ? { selfCheck } : {}),
+                    ...(status === "failed" && text(data.error) ? { error: clip(text(data.error), 160) } : status === "running" && (event.type === "task.running" || event.type === "task.lane") ? { error: undefined } : {}),
                 };
                 return previous.map((item) => (item.key === key ? updated : item));
             }
             const order = taskOrder(data);
-            const card: Extract<CanvasAgentTimelineItem, { kind: "task" }> = { kind: "task", key, taskId, title: text(data.title) || "创作任务", ...(text(data.type) ? { type: text(data.type) } : {}), status, nodeIds, ...counts, ...(status === "failed" && text(data.error) ? { error: clip(text(data.error), 160) } : {}), ...(order !== undefined ? { order } : {}) };
+            const card: Extract<CanvasAgentTimelineItem, { kind: "task" }> = { kind: "task", key, taskId, title: text(data.title) || "创作任务", ...(text(data.type) ? { type: text(data.type) } : {}), status, nodeIds, ...counts, ...(status === "failed" && text(data.error) ? { error: clip(text(data.error), 160) } : {}), ...(order !== undefined ? { order } : {}), ...(lane ? { lane } : {}), ...(selfCheck ? { selfCheck } : {}) };
             return insertTaskCard(closeThinking(previous, at), card).slice(-CANVAS_AGENT_TIMELINE_LIMIT);
         }
         case "run.review.correcting": {
@@ -385,6 +404,40 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
         default:
             return previous;
     }
+}
+
+const LANE_PHASES = new Set<CanvasAgentTaskLane["phase"]>(["queued", "refine", "generate", "check", "retry", "done", "failed"]);
+
+function taskStatusFromData(value: unknown): CanvasAgentTaskStatus {
+    return value === "completed" ? "done" : value === "failed" ? "failed" : "running";
+}
+
+/** 事件里的分路状态（task.lane / 任务事件都带）。 */
+export function taskLane(value: unknown): CanvasAgentTaskLane | undefined {
+    if (!value || typeof value !== "object") return undefined;
+    const data = value as Record<string, unknown>;
+    const phase = data.phase as CanvasAgentTaskLane["phase"];
+    const index = Number(data.index);
+    const total = Number(data.total);
+    if (!LANE_PHASES.has(phase) || !Number.isInteger(index) || !Number.isInteger(total) || total < 1) return undefined;
+    return { index, total, concurrency: Math.max(1, Number(data.concurrency) || 1), phase, retries: Math.max(0, Number(data.retries) || 0) };
+}
+
+export function taskSelfCheck(value: unknown): CanvasAgentTaskSelfCheck | undefined {
+    if (!value || typeof value !== "object") return undefined;
+    const data = value as Record<string, unknown>;
+    if (data.status !== "passed" && data.status !== "failed" && data.status !== "skipped") return undefined;
+    const issues = Array.isArray(data.issues) ? data.issues.map(text).filter(Boolean).slice(0, 3) : [];
+    return { status: data.status, issues, round: Math.max(1, Number(data.round) || 1), ...(text(data.reason) ? { reason: text(data.reason) } : {}) };
+}
+
+function autoApprovedNote(value: unknown) {
+    if (!value || typeof value !== "object") return "";
+    const data = value as Record<string, unknown>;
+    const points = Number(data.points);
+    const max = Number(data.maxAutoPoints);
+    if (!Number.isFinite(points) || !Number.isFinite(max)) return "";
+    return `已按「自动执行」直接开始生成（报价 ${Number(points.toFixed(2))} 点，不超过 ${Number(max.toFixed(2))} 点阈值）`;
 }
 
 /** 任务在计划里的序号：新事件带 taskIndex；旧事件从 taskNodeId（task-<runId>-<index>）末尾取。 */

@@ -58,6 +58,8 @@ export type CanvasAgentChatMessage = {
     processLive?: boolean;
     /** 规划模型写给用户的回复 */
     reply?: string;
+    /** 这条消息对应的 Agent run（分路卡单独重试用） */
+    runId?: string;
 };
 
 export type CanvasAgentResultMedia = { url: string; type: "image" | "video"; title?: string };
@@ -168,7 +170,15 @@ export function AgentChatMessage({
         return (
             <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
                 <div className="min-w-0 w-full max-w-[96%] text-left text-[14.5px] leading-6" style={{ color }}>
-                    <AgentTimeline process={item.process} live={Boolean(item.processLive)} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} onSuggestion={onSuggestion} />
+                    <AgentTimeline
+                        process={item.process}
+                        live={Boolean(item.processLive)}
+                        theme={theme}
+                        resolveResultCard={resolveResultCard}
+                        onLocateNode={onLocateNode}
+                        onSuggestion={onSuggestion}
+                        onRetryTask={onRetryTask && (item.runId || retryRunId) ? (taskId) => onRetryTask(String(item.runId || retryRunId), taskId) : undefined}
+                    />
                     {showExtra ? (
                         <div className="mt-2 min-w-0" style={{ color: isError ? color : theme.node.text }} data-agent-extra={isError ? "error" : "text"}>
                             {isError && item.title ? <div className="text-[13px] font-medium">{item.title}</div> : null}
