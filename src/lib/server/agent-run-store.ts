@@ -13,6 +13,7 @@ import { canvasFullReadSnapshot, normalizeAgentRunCanvasSnapshot, selectedCanvas
 import { getDramaProject } from "./drama-project-store";
 import type { VideoGenerationQuote } from "@/lib/video-generation-quote";
 import type { VideoWorkflowShot, VideoWorkflowStage, VideoWorkflowState } from "./agent-video-workflow";
+import type { CanvasAgentRunJournal } from "@/lib/canvas-agent-run-journal";
 
 export type AgentRunStatus = "planning" | "running" | "awaiting_confirmation" | "paused" | "completed" | "failed" | "cancelled";
 export type AgentRunReviewStatus = "review_pending" | "reviewing" | "review_completed" | "review_unavailable";
@@ -65,6 +66,8 @@ export type AgentRunChildTask = {
 export type AgentRunTask = {
     id: string;
     targetNodeId?: string;
+    /** 重画：结果原位替换这个已有节点（旧内容进节点版本，可切回），不再在旁边新建产物节点。 */
+    replaceNodeId?: string;
     referenceAssetId?: string;
     referenceUrl?: string;
     referenceType?: "image" | "video" | "audio";
@@ -160,6 +163,16 @@ export type AgentRun = {
     canvasClientAppliedAt?: number;
     /** 服务端画布写回：run 结束而没有浏览器接手时，把结果节点直接写进画布项目。 */
     canvasWriteback?: AgentRunCanvasWriteback;
+    /** 本 run 对画布的改动日志（浏览器应用 ops 时上报 + 服务端写回时记录），「撤销本次」据此回退。 */
+    canvasJournal?: CanvasAgentRunJournal;
+    /** 「撤销本次」的结果：回退了多少节点、哪些因用户之后改过而跳过。 */
+    canvasUndo?: AgentRunCanvasUndo;
+    /** 本次预算（积分）：会话里设置的上限；规划后预计花费超出时停下等用户确认。 */
+    budget?: AgentRunBudget;
+    /** 预计花费超出预算：确认前停在 awaiting_confirmation（与视频报价 / 删除确认共用暂存的画布计划）。 */
+    budgetConfirmation?: AgentRunBudgetConfirmation;
+    /** 本 run 的用量：规划 / 复盘的文本 token 与积分花费（任务积分在汇总时按生成任务记录累加）。 */
+    usage?: AgentRunUsage;
     /** 运行中插话：规划期间用户追加的要求；下一轮规划读到后标记 appliedAt。 */
     steers?: AgentRunSteer[];
     /** 反问：规划模型通过 ask_user 向用户提的问题与回答（含超时未答）。 */
@@ -182,6 +195,19 @@ export type AgentRun = {
     updatedAt: number;
 };
 export type AgentRunDecision = { label: string; value: string; reason: string };
+export type AgentRunCanvasUndo = { at: number; mode: "client" | "server"; revertedNodeIds: string[]; conflicts: Array<{ id: string; title: string; reason: string }> };
+export type AgentRunBudget = { limitPoints: number; source: "conversation" | "default" };
+export type AgentRunBudgetConfirmation = { digest: string; estimatedPoints: number; limitPoints: number; spentPoints: number };
+export type AgentRunUsage = {
+    inputTokens: number;
+    outputTokens: number;
+    /** 上游没有返回 usage 时按字符数估算的部分（展示时加「约」）。 */
+    estimatedTokens?: boolean;
+    /** 规划 / 复盘等文本调用已扣的积分（退费后扣减）。 */
+    textPoints: number;
+    /** 规划后预计的生成任务积分（图片按模型定价、视频按报价）。 */
+    estimatedTaskPoints?: number;
+};
 export type AgentRunCanvasWriteback = { status: "written" | "skipped" | "failed"; reason?: string; nodeIds?: string[]; at: number };
 export type AgentRunImageToolResult = { nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string; reportedAt: number };
 export type AgentRunCancellation = {
@@ -236,6 +262,7 @@ export async function createAgentRun(userId: string, input: CreativeRunRequest) 
         selectedSkillIds: input.skillIds,
         ...(input.modelIds.length ? { requestedModelIds: input.modelIds } : {}),
         ...(input.preferences ? { generationPreferences: input.preferences } : {}),
+        ...(input.budgetPoints ? { budget: { limitPoints: input.budgetPoints, source: input.budgetSource || "default" } } : {}),
         assetIds: [],
         status: "planning",
         tasks: [],
@@ -378,6 +405,10 @@ export async function updateAgentRunById(
             | "timings"
             | "pendingCanvasPlan"
             | "deleteConfirmation"
+            | "canvasJournal"
+            | "canvasUndo"
+            | "budgetConfirmation"
+            | "usage"
         >
     >,
     event?: { type: string; data?: unknown },

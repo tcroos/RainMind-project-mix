@@ -33,7 +33,8 @@ vi.mock("@/lib/server/creative-runtime-store", () => ({
     listRecentCreativeMediaAssets: mocks.listRecentCreativeMediaAssets,
     registerCreativeAssets: mocks.registerCreativeAssets,
 }));
-vi.mock("@/lib/server/generation-task-store", () => ({ linkStoredGenerationTask: mocks.linkStoredGenerationTask }));
+// 用量汇总按 run 读子任务积分记录；单测里没有记录（任务积分为 0）。
+vi.mock("@/lib/server/generation-task-store", () => ({ linkStoredGenerationTask: mocks.linkStoredGenerationTask, listStoredGenerationTaskRecordsByRunIds: vi.fn(async () => []) }));
 vi.mock("@/lib/server/generation-task-scheduler", () => ({ scheduleGenerationTask: mocks.scheduleGenerationTask }));
 // 规划只读工具会尝试读取数据库里更新的画布版本；单测里默认没有保存过的新版本。
 vi.mock("@/lib/server/canvas-project-store", () => ({ getCanvasProject: vi.fn(async () => null) }));
@@ -143,7 +144,6 @@ describe("executeAgentRun backend settings", () => {
         mocks.getAuthSettings.mockResolvedValue(settings("image-model", "image-channel"));
 
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
-
         expect(mocks.run?.status).toBe("completed");
         expect(mocks.run?.reviewed).toBe(false);
         expect(mocks.run?.reviewStatus).toBe("review_pending");
@@ -636,6 +636,32 @@ describe("executeAgentRun backend settings", () => {
         const planEvent = mocks.events.find((event) => event.type === "canvas.ops") as { data?: { reply?: string } } | undefined;
         expect(planEvent?.data?.reply).toBe("我建议使用横版纪实构图，突出舞台、人物和现场氛围。");
         expect(mocks.run?.status).toBe("completed");
+        // 用量：上游没给 usage 时按字符估算 token；采纳计划的积分记为文本花费。
+        expect(mocks.run?.usage).toMatchObject({ textPoints: 1.25, estimatedTokens: true, inputTokens: expect.any(Number), outputTokens: expect.any(Number) });
+        expect(mocks.run!.usage!.inputTokens).toBeGreaterThan(0);
+    });
+
+    it("stops for a budget confirmation when planning plus the estimated tasks exceed the run budget", async () => {
+        mocks.run = { ...planningRun(), budget: { limitPoints: 0.5, source: "conversation" } };
+        mocks.getAuthSettings.mockResolvedValue(canvasSettings("image-default", "image-default-channel", "image-creative", "image-creative-channel") as never);
+        const plan = canvasPlan("image-creative");
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }], usage: { prompt_tokens: 321, completion_tokens: 45 } }, { headers: { "x-vozeb-pro-points-cost": "1.25", "x-vozeb-pro-points-record-id": "points-plan" } });
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.run?.status).toBe("awaiting_confirmation");
+        expect(mocks.run?.budgetConfirmation).toMatchObject({ limitPoints: 0.5, spentPoints: 1.25, digest: expect.any(String) });
+        expect(mocks.run?.pendingCanvasPlan?.ops?.length).toBeGreaterThan(0);
+        expect(mocks.run?.usage).toMatchObject({ inputTokens: 321, outputTokens: 45, textPoints: 1.25 });
+        expect(mocks.run?.usage?.estimatedTokens).toBeUndefined();
+        const gate = mocks.events.find((event) => event.type === "run.budget_confirmation_required") as { data?: Record<string, unknown> } | undefined;
+        expect(gate?.data).toMatchObject({ budgetDigest: mocks.run?.budgetConfirmation?.digest, limitPoints: 0.5 });
+        expect(mocks.events.some((event) => event.type === "canvas.ops")).toBe(false);
+        expect(mocks.fetchInternalApi.mock.calls.some(([url, init]) => init?.method === "POST" && String(url).endsWith("/api/image-tasks"))).toBe(false);
     });
 
     it("passes the persistent summary and recent messages to the planner", async () => {

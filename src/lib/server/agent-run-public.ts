@@ -41,9 +41,28 @@ export function publicAgentRun(run: AgentRun) {
         ...(run.correctionRound ? { correctionRound: run.correctionRound } : {}),
         ...(publicPendingQuestion(run) ? { pendingQuestion: publicPendingQuestion(run) } : {}),
         ...(run.videoWorkflow ? { videoWorkflow: publicVideoWorkflow(run.videoWorkflow, run.status === "completed" ? (run.videoWorkflow.nextStage ?? null) : run.videoWorkflow.stage) } : {}),
+        ...(run.budget ? { budget: { limitPoints: run.budget.limitPoints, source: run.budget.source } } : {}),
+        ...(run.budgetConfirmation ? { budgetConfirmation: { ...run.budgetConfirmation } } : {}),
+        ...(run.usage ? { usage: publicAgentRunUsage(run) } : {}),
+        ...(run.surface === "canvas" ? { canvasJournalNodeCount: run.canvasJournal?.nodes.length || 0 } : {}),
+        ...(run.canvasUndo ? { canvasUndo: { at: run.canvasUndo.at, mode: run.canvasUndo.mode, revertedCount: run.canvasUndo.revertedNodeIds.length, conflicts: run.canvasUndo.conflicts.slice(0, 20).map(({ title, reason }) => ({ title, reason })) } } : {}),
         timings: run.timings,
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,
+    };
+}
+
+/** 用量的同步部分（文本 token 与积分、规划时的预计）；生成任务积分由 GET 详情接口汇总后覆盖。 */
+export function publicAgentRunUsage(run: Pick<AgentRun, "usage" | "budget">) {
+    const usage = run.usage!;
+    return {
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        ...(usage.estimatedTokens ? { estimatedTokens: true } : {}),
+        textPoints: usage.textPoints,
+        spentPoints: usage.textPoints,
+        ...(usage.estimatedTaskPoints !== undefined ? { estimatedPoints: Number((usage.textPoints + usage.estimatedTaskPoints).toFixed(2)) } : {}),
+        ...(run.budget?.limitPoints ? { budgetPoints: run.budget.limitPoints } : {}),
     };
 }
 
@@ -94,7 +113,7 @@ function publicQuestionAnswers(value: unknown) {
 
 export function publicAgentRunSnapshot(run: AgentRun) {
     const value = publicAgentRun(run);
-    return { id: value.id, status: value.status, tasks: value.tasks, videoQuoteDigest: value.videoQuoteDigest, deleteConfirmation: value.deleteConfirmation, videoQuoteTotalPoints: value.videoQuoteTotalPoints, videoQuotes: value.videoQuotes, cancellation: value.cancellation, timings: value.timings, updatedAt: value.updatedAt };
+    return { id: value.id, status: value.status, tasks: value.tasks, videoQuoteDigest: value.videoQuoteDigest, deleteConfirmation: value.deleteConfirmation, ...(value.budgetConfirmation ? { budgetConfirmation: value.budgetConfirmation } : {}), videoQuoteTotalPoints: value.videoQuoteTotalPoints, videoQuotes: value.videoQuotes, cancellation: value.cancellation, timings: value.timings, updatedAt: value.updatedAt };
 }
 
 export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
@@ -118,7 +137,7 @@ export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
     if (event.type === "canvas.ops") {
         const data = recordValue(event.data);
         const decisions = publicAgentRunDecisions(arrayValue(data.decisions));
-        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(data.quoteConfirmed === true ? { quoteConfirmed: true } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
+        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(data.quoteConfirmed === true ? { quoteConfirmed: true } : {}), ...(data.budgetConfirmed === true ? { budgetConfirmed: true } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
     }
     if (event.type === "run.delete_confirmation_required") {
         const data = recordValue(event.data);

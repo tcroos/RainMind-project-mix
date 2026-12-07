@@ -172,7 +172,8 @@ describe("Canvas Agent current-turn references", () => {
         const small = compactMetadata(CanvasNodeType.Image, { content: "data:image/png;base64,short", prompt: "保留人物并改成夜景", status: "success", model: "image-model" });
 
         expect(large).toEqual(small);
-        expect(large).toEqual({ content: "保留人物并改成夜景", size: undefined, naturalWidth: undefined, naturalHeight: undefined, url: undefined });
+        // 有提示词 = 生成出来的媒体：带 generated 标记，Agent 重画时原位替换并保留旧版本
+        expect(large).toEqual({ content: "保留人物并改成夜景", size: undefined, naturalWidth: undefined, naturalHeight: undefined, url: undefined, generated: true });
         expect(JSON.stringify(large)).not.toContain("canvas-binary-marker");
         expect(compactMetadata(CanvasNodeType.Video, { content: "blob:http://localhost/video", prompt: "镜头缓慢推进" })).toMatchObject({ content: "镜头缓慢推进", url: undefined });
     });

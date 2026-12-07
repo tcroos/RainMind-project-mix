@@ -43,8 +43,24 @@ export type CanvasAgentTimelineItem =
     | { kind: "plan"; key: string }
     | { kind: "task"; key: string; taskId: string; title: string; type?: string; status: CanvasAgentTaskStatus; nodeIds: string[]; error?: string; completedCount?: number; totalCount?: number; /** 计划里的序号（镜头顺序） */ order?: number }
     | { kind: "note"; key: string; text: string };
+/** 本 run 的用量（run.usage / run.completed / run.failed 带来）：文本 token、积分；estimatedTokens 表示 token 有估算成分。 */
+export type CanvasAgentProcessUsage = {
+    inputTokens: number;
+    outputTokens: number;
+    estimatedTokens?: boolean;
+    textPoints: number;
+    taskPoints: number;
+    pendingTaskPoints: number;
+    spentPoints: number;
+    estimatedPoints?: number;
+    budgetPoints?: number;
+    /** 终态（completed / failed / cancelled）带来的合计：不再是运行中的「已花 / 预计」 */
+    final?: boolean;
+};
 export type CanvasAgentProcess = {
     thinking: string;
+    /** 用量：运行中按 run.usage 更新，终态事件带来合计 */
+    usage?: CanvasAgentProcessUsage;
     /** 按时间顺序的对话时间线；旧数据没有该字段时面板退回旧布局 */
     timeline?: CanvasAgentTimelineItem[];
     question?: CanvasAgentProcessQuestion;
@@ -96,12 +112,14 @@ export const CANVAS_AGENT_PROCESS_EVENT_TYPES = [
     "run.planned",
     "run.quote_confirmation_required",
     "run.delete_confirmation_required",
+    "run.budget_confirmation_required",
+    "run.usage",
     "run.completed",
     "run.failed",
     "run.cancelled",
 ] as const;
 
-const PLANNING_FINISHED = new Set(["canvas.ops", "run.planned", "run.quote_confirmation_required", "run.delete_confirmation_required", "run.completed", "run.failed", "run.cancelled"]);
+const PLANNING_FINISHED = new Set(["canvas.ops", "run.planned", "run.quote_confirmation_required", "run.delete_confirmation_required", "run.budget_confirmation_required", "run.completed", "run.failed", "run.cancelled"]);
 const DRAFT_KINDS = new Set(["decision", "deliverable", "canvasAction"]);
 
 export function emptyCanvasAgentProcess(): CanvasAgentProcess {
@@ -244,10 +262,18 @@ function reduceProcessCore(state: CanvasAgentProcess, event: CanvasAgentProcessE
             }
             return next({ planItems: [], planFinal: false });
         }
+        case "run.usage": {
+            const usage = processUsage(data, false);
+            return usage ? next({ usage }) : state;
+        }
         default: {
             const workflow = event.type === "run.completed" && data.videoWorkflow ? videoWorkflow(record(data.videoWorkflow)) : undefined;
+            // 终态事件带的用量是合计；不带时保留运行中最后一次的「已花」并标为终态。
+            const terminal = event.type === "run.completed" || event.type === "run.failed" || event.type === "run.cancelled";
+            const finalUsage = terminal ? processUsage(record(data.usage), true) || (state.usage ? { ...state.usage, final: true } : undefined) : undefined;
+            if (finalUsage) state = { ...state, usage: finalUsage };
             if (PLANNING_FINISHED.has(event.type)) {
-                if (!state.active && !state.steps.some((step) => step.status === "running")) return workflow ? next({ videoWorkflow: workflow }) : state;
+                if (!state.active && !state.steps.some((step) => step.status === "running")) return workflow ? next({ videoWorkflow: workflow }) : finalUsage ? next({}) : state;
                 // 规划结束：还在「运行中」的读取步骤按已结束处理（结果事件可能因断线未送达，状态以服务端为准）；没等到回答的问题失效。
                 return next({
                     active: false,
@@ -256,9 +282,45 @@ function reduceProcessCore(state: CanvasAgentProcess, event: CanvasAgentProcessE
                     ...(workflow ? { videoWorkflow: workflow } : {}),
                 });
             }
-            return state;
+            return finalUsage ? next({}) : state;
         }
     }
+}
+
+function processUsage(data: Record<string, unknown>, final: boolean): CanvasAgentProcessUsage | undefined {
+    const count = (value: unknown) => {
+        const number = Number(value);
+        return Number.isFinite(number) && number >= 0 ? number : 0;
+    };
+    const optional = (value: unknown) => (value === undefined || value === null || !Number.isFinite(Number(value)) ? undefined : Number(value));
+    if (data.inputTokens === undefined && data.outputTokens === undefined && data.spentPoints === undefined) return undefined;
+    const estimatedPoints = optional(data.estimatedPoints);
+    const budgetPoints = optional(data.budgetPoints);
+    return {
+        inputTokens: Math.round(count(data.inputTokens)),
+        outputTokens: Math.round(count(data.outputTokens)),
+        ...(data.estimatedTokens === true ? { estimatedTokens: true } : {}),
+        textPoints: count(data.textPoints),
+        taskPoints: count(data.taskPoints),
+        pendingTaskPoints: count(data.pendingTaskPoints),
+        spentPoints: count(data.spentPoints),
+        ...(estimatedPoints !== undefined ? { estimatedPoints } : {}),
+        ...(budgetPoints ? { budgetPoints } : {}),
+        ...(final ? { final: true } : {}),
+    };
+}
+
+/** 用量一行：「输入 1.2k · 输出 320 tokens · 12.5 积分」；token 有估算成分时加「约」，运行中显示「已花 / 预计」。 */
+export function formatCanvasAgentUsage(usage: CanvasAgentProcessUsage | undefined) {
+    if (!usage) return "";
+    const tokens = (value: number) => (value >= 10_000 ? `${(value / 1000).toFixed(0)}k` : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value));
+    const points = (value: number) => String(Number(value.toFixed(2)));
+    const parts: string[] = [];
+    if (usage.inputTokens || usage.outputTokens) parts.push(`${usage.estimatedTokens ? "约 " : ""}输入 ${tokens(usage.inputTokens)} · 输出 ${tokens(usage.outputTokens)} tokens`);
+    if (usage.final) parts.push(`${points(usage.spentPoints)} 积分`);
+    else if (usage.estimatedPoints !== undefined && usage.estimatedPoints > usage.spentPoints) parts.push(`已花 ${points(usage.spentPoints)} / 预计 ${points(usage.estimatedPoints)} 积分`);
+    else parts.push(`已花 ${points(usage.spentPoints)} 积分`);
+    return parts.join(" · ");
 }
 
 /** 存进对话消息的形态：思考保留尾部，避免撑大画布项目文档。 */
@@ -325,11 +387,15 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
             return ensurePlan(previous);
         case "canvas.ops":
         case "run.quote_confirmation_required":
-        case "run.delete_confirmation_required": {
+        case "run.delete_confirmation_required":
+        case "run.budget_confirmation_required": {
             let next = ensurePlan(previous);
             const reply = text(data.reply);
             if (reply && !next.some((item) => item.key === "text:reply")) next = [...closeThinking(next, at), { kind: "text" as const, key: "text:reply", text: reply, source: "reply" as const, done: true }];
             if (event.type === "canvas.ops" && data.quoteConfirmed === true && !next.some((item) => item.key === "note:quote-confirmed")) next = [...next, { kind: "note" as const, key: "note:quote-confirmed", text: "已确认视频参数与报价，开始生成" }];
+            if (event.type === "canvas.ops" && data.budgetConfirmed === true && !next.some((item) => item.key === "note:budget-confirmed")) next = [...next, { kind: "note" as const, key: "note:budget-confirmed", text: "已确认超出本次预算，继续执行" }];
+            // 停下等确认：规划已经结束，模型正文不会再追加，收起流式光标。
+            if (event.type !== "canvas.ops") next = closeTexts(next);
             return closeThinking(next, at).slice(-CANVAS_AGENT_TIMELINE_LIMIT);
         }
         case "run.quote.confirmed":

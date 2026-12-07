@@ -21,6 +21,8 @@ export type AgentRunCanvasSnapshotNode = {
         url?: string;
         naturalWidth?: number;
         naturalHeight?: number;
+        /** 生成出来的媒体节点（不是用户上传的素材）：重画时原位替换并保留旧版本。 */
+        generated?: true;
     };
 };
 
@@ -184,6 +186,7 @@ function normalizeNode(node: Record<string, unknown>, id: string, type: string, 
             url: safeMediaUrl(metadata.serverUrl) || safeMediaUrl(metadata.remoteUrl) || safeMediaUrl(metadata.url),
             naturalWidth: positiveNumber(metadata.naturalWidth),
             naturalHeight: positiveNumber(metadata.naturalHeight),
+            ...(metadata.generated === true ? { generated: true as const } : {}),
         },
     };
 }

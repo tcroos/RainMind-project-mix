@@ -9,6 +9,7 @@ import { LoaderCircle, RotateCcw } from "lucide-react";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { takeCanvasAgentSeed } from "@/lib/canvas-agent-seed";
 import { canvasAgentImageToolOps, type CanvasAgentOp } from "../utils/canvas-agent-ops";
+import { switchCanvasNodeVersion } from "../utils/canvas-node-versions";
 import { replayFinishedCanvasAgentRuns } from "../components/canvas-agent-run-client";
 import { CanvasConfigComposer } from "../components/canvas-config-composer";
 import { CanvasConfigNodePanel } from "../components/canvas-config-node-panel";
@@ -238,6 +239,7 @@ function VozebProCanvasPage() {
         mentionReferencesByNodeId,
         agentSnapshot,
         applyAgentOps,
+        restoreAgentCanvas,
         createNode,
         deleteNodes,
         deleteConnection,
@@ -305,9 +307,9 @@ function VozebProCanvasPage() {
 
     /* Agent 工具 v2：run_image_tool 交给画布现有的图像工具处理函数（需要参数的打开对应弹窗，由用户确认后执行），其余 ops 走纯数据变更 */
     const applyAgentOpsWithImageTools = useCallback(
-        (ops?: CanvasAgentOp[]) => {
+        (ops?: CanvasAgentOp[], options?: { runId?: string }) => {
             const toolOps = canvasAgentImageToolOps(ops);
-            const result = applyAgentOps(toolOps.length ? (ops || []).filter((op) => op?.type !== "run_image_tool") : ops);
+            const result = applyAgentOps(toolOps.length ? (ops || []).filter((op) => op?.type !== "run_image_tool") : ops, options);
             if (toolOps.length)
                 queueMicrotask(() =>
                     toolOps.forEach((op) => {
@@ -424,8 +426,8 @@ function VozebProCanvasPage() {
         void replayFinishedCanvasAgentRuns({
             nodes: nodesRef.current,
             signal: replayController.signal,
-            onApplyOps: (ops) => {
-                applyAgentOps(ops);
+            onApplyOps: (ops, runId) => {
+                applyAgentOps(ops, { runId });
             },
         }).catch(() => undefined);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 每个项目只在加载完成时重放一次
@@ -578,6 +580,24 @@ function VozebProCanvasPage() {
             void flushProjectSave(projectId);
         },
         [projectId, setNodes, updateProject, flushProjectSave],
+    );
+
+    /* 节点版本切换（Agent 重画留下的旧版本）：换上该版本的媒体字段，进撤销栈并立即保存 */
+    const handleSwitchNodeVersion = useCallback(
+        (nodeId: string, index: number) => {
+            let changed = false;
+            const nextNodes = nodesRef.current.map((node) => {
+                if (node.id !== nodeId) return node;
+                const next = switchCanvasNodeVersion(node, index);
+                changed = next !== node;
+                return next;
+            });
+            if (!changed) return;
+            setNodes(nextNodes);
+            updateProject(projectId, { nodes: nextNodes });
+            void flushProjectSave(projectId);
+        },
+        [flushProjectSave, nodesRef, projectId, setNodes, updateProject],
     );
 
     /* 组改名（D3）：写到全部成员的 metadata.groupName；空名恢复「组 N」。一次 setNodes = 一步撤销 */
@@ -867,8 +887,9 @@ function VozebProCanvasPage() {
             onImageDimensions: handleImageDimensions,
             onViewImage: handleViewImage,
             onRename: handleRenameNode,
+            onSwitchVersion: handleSwitchNodeVersion,
         }),
-        [handleRenameNode, generateImageFromTextNode, handleHoverEnd, handleHoverStart, handleImageDimensions, handleNodeContentChange, handleNodeRetryAction, handleOpenPanel, handlePromptSuggestion, handleViewImage, setBatchPrimary, toggleBatchExpanded],
+        [handleRenameNode, handleSwitchNodeVersion, generateImageFromTextNode, handleHoverEnd, handleHoverStart, handleImageDimensions, handleNodeContentChange, handleNodeRetryAction, handleOpenPanel, handlePromptSuggestion, handleViewImage, setBatchPrimary, toggleBatchExpanded],
     );
     const getCanvasNodeViewProps = useCallback(
         (node: CanvasNodeData) => ({
@@ -1297,6 +1318,7 @@ function VozebProCanvasPage() {
                     onSelectNodeIds={setSelectedNodeIds}
                     onSessionsChange={handleAssistantSessionsChange}
                     onApplyOps={applyAgentOpsWithImageTools}
+                    onRestoreCanvas={restoreAgentCanvas}
                     onLocateNode={locateCanvasNode}
                     onPasteImage={pasteAssistantImage}
                     closing={assistantClosing}

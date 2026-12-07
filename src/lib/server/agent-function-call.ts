@@ -1,10 +1,11 @@
 import { normalizeCreativeFoundation, normalizeCreativeReview, type CreativeReview } from "@/lib/creative-agent-contract";
 import type { CreativeGenerationMode } from "@/lib/creative-runtime-contract";
 import type { TextPlanningProtocol } from "./text-planning-runtime";
+import type { TokenUsage } from "./agent-token-usage";
 import { validateAgentPlan, validateAgentPlanGenerationMode, type AgentPlan } from "./agent-run-validation";
 import { stripNullFields } from "./agent-plan-schema";
 
-export type AgentFunctionCallResult = { arguments: string; protocol?: TextPlanningProtocol; elapsedMs?: number; pointsCost?: number; pointsRemaining?: number; pointsRecordId?: string; transport?: "stream" | "complete"; fallbackReason?: string };
+export type AgentFunctionCallResult = { arguments: string; protocol?: TextPlanningProtocol; elapsedMs?: number; pointsCost?: number; pointsRemaining?: number; pointsRecordId?: string; transport?: "stream" | "complete"; fallbackReason?: string; /** 上游返回的 token 用量（没有时缺省，由调用方估算） */ usage?: TokenUsage };
 
 /**
  * The planner model answered, but its plan failed validation. Carries whether the planning charge was refunded so the

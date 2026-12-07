@@ -25,7 +25,7 @@ import { linkStoredGenerationTask } from "@/lib/server/generation-task-store";
 import { maintenanceWorkerContextHeaders } from "@/lib/server/maintenance-auth";
 import { videoFrameAssetIds, type VideoReferenceRole } from "@/lib/video-reference-contract";
 import type { AgentFunctionCallResult } from "./agent-function-call";
-import { agentSurfaceImageSize, canvasReferenceContext, canvasTargetEditContext, mediaPromptAssetContext, canvasReferenceSupportsTask, canvasSnapshotNodes, isMediaReferenceType, resolveAgentTaskRatio, resolveCanvasTaskTargetNodeId, selectedCanvasReferenceNodes } from "./agent-run-task-input";
+import { agentSurfaceImageSize, canvasRedrawReplaceNodeId, canvasReferenceContext, canvasTargetEditContext, mediaPromptAssetContext, canvasReferenceSupportsTask, canvasSnapshotNodes, isMediaReferenceType, resolveAgentTaskRatio, resolveCanvasTaskTargetNodeId, selectedCanvasReferenceNodes } from "./agent-run-task-input";
 import { hasSystemAiCharge, readSystemAiBilling, systemAiBillingHeaders } from "./system-ai-billing";
 import { acceptsMediaReference, agentTaskExecutionAttempt, agentTaskHasResumableSubmission, mergeTaskReferences, taskImageUrls, taskReferences, textConstraintInstruction } from "./agent-run-execution-helpers";
 import { agentRunVideoQuoteDigest, quoteAgentVideoTasks } from "./agent-run-video-quotes";
@@ -34,6 +34,7 @@ import { ModelUnavailableError } from "@/lib/model-availability";
 export { planToOps, taskResultOps } from "./agent-run-canvas-ops";
 import { planReviewCorrection } from "./agent-run-review-correction";
 import { refundReflectionCall, runAgentReflection } from "./agent-run-reflection";
+import { callTokenUsage, createAgentRunUsageMeter, summarizeAgentRunUsage } from "./agent-run-usage";
 export { acceptsMediaReference, mergeTaskReferences, requestedTextLimit, reviewCorrection, taskImageUrls, taskReferences, taskResultItems, textConstraintInstruction } from "./agent-run-execution-helpers";
 
 class AgentChildTaskTerminalError extends Error {}
@@ -183,7 +184,16 @@ export function normalizeTasks(
         };
     });
     tasks.forEach((task) => assertAgentTaskCapabilities(settings, task));
-    return tasks;
+    // 重画 / 重新生成已有的同类媒体节点：结果原位替换该节点（旧内容进节点版本，可切回），不再在旁边新建。
+    // 同一节点只给第一个任务原位替换，其余照常新建，避免两份结果争同一个节点。
+    if (surface !== "canvas") return tasks;
+    const claimed = new Set<string>();
+    return tasks.map((task) => {
+        const replaceNodeId = canvasRedrawReplaceNodeId(snapshot, task);
+        if (!replaceNodeId || claimed.has(replaceNodeId)) return task;
+        claimed.add(replaceNodeId);
+        return { ...task, replaceNodeId, count: 1 };
+    });
 }
 
 export function agentModelOptions(settings: Awaited<ReturnType<typeof getAuthSettings>>) {
@@ -445,6 +455,14 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                 }
                 // 复盘发言：模型看到真实产物后流式说一段收尾话 + 下一步建议；失败或关闭时用原有完成文案。
                 const reflection = completedRun.surface === "canvas" && shouldReflectVideoWorkflow(completedRun) ? await runAgentReflection({ run: completedRun, origin, cookie, settings, emit: (event) => updateAgentRunById(runId, {}, event, ["running"], executionId) }) : undefined;
+                // 复盘发言的 token 与积分记进本 run 用量（发言没能落库时会退费，下面不再计入）。
+                const reflectionUsage = reflection ? createAgentRunUsageMeter(completedRun.usage) : undefined;
+                if (reflection && reflectionUsage) {
+                    reflectionUsage.addTokens(callTokenUsage(reflection.call.usage, [], reflection.call.arguments));
+                    reflectionUsage.addPoints(reflection.call.pointsCost);
+                }
+                const finalUsage = reflectionUsage ? reflectionUsage.snapshot() : completedRun.usage;
+                const usageSummary = await summarizeAgentRunUsage({ ...completedRun, usage: finalUsage });
                 const reply = `${reflection?.message || agentRunCompletionReply(completedRun)}${projectHandoff ? `\n\n已创建${projectHandoff.surface === "canvas" ? "画布" : "短剧"}项目「${projectHandoff.title}」，可以从当前对话直接打开。` : ""}`;
                 const backgroundReview = !shouldBlockOnReview(completedRun) && !completedRun.reviewed;
                 const finished = await updateAgentRunById(
@@ -452,10 +470,11 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                     {
                         status: "completed",
                         executionId: undefined,
+                        ...(finalUsage ? { usage: finalUsage } : {}),
                         ...(backgroundReview ? { reviewStatus: "review_pending" as const, reviewAttempts: completedRun.reviewAttempts || 0 } : {}),
                         timings: { ...(completedRun.timings || { requestAcceptedAt: completedRun.createdAt }), allResultsReadyAt: completedRun.timings?.allResultsReadyAt || Date.now(), runCompletedAt: Date.now() },
                     },
-                    { type: "run.completed", data: { completed: completedRun.tasks.length, assetIds: completedRun.assetIds, projectHandoff, reply: videoWorkflowStageReply(completedRun, reply), ...(reflection ? { reflection: { suggestions: reflection.suggestions } } : {}), ...videoWorkflowCompletionData(completedRun) } },
+                    { type: "run.completed", data: { completed: completedRun.tasks.length, assetIds: completedRun.assetIds, projectHandoff, reply: videoWorkflowStageReply(completedRun, reply), ...(reflection ? { reflection: { suggestions: reflection.suggestions } } : {}), ...videoWorkflowCompletionData(completedRun), usage: usageSummary } },
                     ["running"],
                     executionId,
                 );
@@ -476,17 +495,20 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                         tasks: terminalTasks,
                         timings: { ...(run.timings || { requestAcceptedAt: run.createdAt }), allResultsReadyAt: run.timings?.allResultsReadyAt || Date.now(), runCompletedAt: Date.now() },
                     },
-                    { type: "run.completed", data: { completed: terminalTasks.filter((task) => task.status === "completed").length, partial: true, assetIds: run.assetIds, reply: agentRunFailureMessage(terminalTasks) } },
+                    { type: "run.completed", data: { completed: terminalTasks.filter((task) => task.status === "completed").length, partial: true, assetIds: run.assetIds, reply: agentRunFailureMessage(terminalTasks), usage: await summarizeAgentRunUsage(run) } },
                     ["running"],
                     executionId,
                 );
                 return;
             }
             const failure = agentRunFailureMessage(terminalTasks);
-            await updateAgentRunById(runId, { status: "failed", executionId: undefined, tasks: terminalTasks, failure, failureStage: "task_execution" }, { type: "run.failed", data: { message: failure } }, ["running"], executionId);
+            await updateAgentRunById(runId, { status: "failed", executionId: undefined, tasks: terminalTasks, failure, failureStage: "task_execution" }, { type: "run.failed", data: { message: failure, usage: await summarizeAgentRunUsage(run) } }, ["running"], executionId);
             return;
         }
         const results = await Promise.all(ready.map((task) => runTaskWithRetry(runId, task, origin, cookie, executionId, settings)));
+        // 运行中的花费：每批任务结束后汇总一次「已花 / 预计」，面板据此更新进度行。
+        const usageRun = await getAgentRun(runId);
+        if (usageRun) await updateAgentRunById(runId, {}, { type: "run.usage", data: await summarizeAgentRunUsage(usageRun) }, ["running"], executionId);
         if (results.some((result) => result === "needs_review")) {
             const latest = await getAgentRun(runId);
             if (latest?.status === "running") {
@@ -580,7 +602,7 @@ export async function requestFunctionCall(
         ...hooks,
         onInvalidResponse: (headers) => refundTextResponse(userId, billingModel, headers),
     });
-    return readFunctionCallResult(call.arguments, call.headers, call.protocol, call.elapsedMs, call.transport, call.fallbackReason);
+    return readFunctionCallResult(call.arguments, call.headers, call.protocol, call.elapsedMs, call.transport, call.fallbackReason, call.usage);
 }
 
 /**
@@ -628,7 +650,7 @@ export async function requestPlanningStepCall(input: {
         onContentDelta: input.onContentDelta,
         onInvalidResponse: (responseHeaders) => refundTextResponse(input.userId, input.billingModel, responseHeaders),
     });
-    return { calls: step.calls, billing: readFunctionCallResult(JSON.stringify(step.calls), step.headers, step.protocol, step.elapsedMs, step.transport, step.fallbackReason), ...(step.content ? { content: step.content } : {}) };
+    return { calls: step.calls, billing: readFunctionCallResult(JSON.stringify(step.calls), step.headers, step.protocol, step.elapsedMs, step.transport, step.fallbackReason, step.usage), ...(step.content ? { content: step.content } : {}) };
 }
 
 export function responseOutputText(payload: { output_text?: string; output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }> }) {
@@ -642,9 +664,10 @@ export function responseOutputText(payload: { output_text?: string; output?: Arr
     );
 }
 
-export function readFunctionCallResult(argumentsText: string, headers: Headers, protocol?: AgentFunctionCallResult["protocol"], elapsedMs?: number, transport?: AgentFunctionCallResult["transport"], fallbackReason?: string): AgentFunctionCallResult {
+export function readFunctionCallResult(argumentsText: string, headers: Headers, protocol?: AgentFunctionCallResult["protocol"], elapsedMs?: number, transport?: AgentFunctionCallResult["transport"], fallbackReason?: string, usage?: AgentFunctionCallResult["usage"]): AgentFunctionCallResult {
     const pointsRemaining = Number(headers.get("x-vozeb-pro-points-remaining"));
     return {
+        ...(usage ? { usage } : {}),
         arguments: argumentsText,
         protocol,
         elapsedMs,

@@ -368,6 +368,8 @@ export function compactMetadata(type: CanvasNodeType, metadata: CanvasNodeData["
         naturalWidth: metadata?.naturalWidth,
         naturalHeight: metadata?.naturalHeight,
         url: isStableCanvasMediaUrl(mediaUrl) ? mediaUrl : undefined,
+        /* 生成出来的媒体节点（不是用户上传的素材）：Agent 重画时原位替换并保留旧版本 */
+        ...((isCanvasImageNodeType(type) || type === CanvasNodeType.Video) && (metadata?.agentRunId || metadata?.imageTask || metadata?.videoTask || metadata?.prompt?.trim() || metadata?.versions?.length) ? { generated: true } : {}),
     };
 }
 

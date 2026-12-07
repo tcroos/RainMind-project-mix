@@ -118,7 +118,7 @@ export async function runAgentReflection(
                     if (hasSystemAiCharge(billing)) await refund(run.userId, model, billing);
                 },
             });
-            return { arguments: call.arguments, protocol: call.protocol, elapsedMs: call.elapsedMs, transport: call.transport, ...readSystemAiBilling(call.headers) } as AgentFunctionCallResult;
+            return { arguments: call.arguments, protocol: call.protocol, elapsedMs: call.elapsedMs, transport: call.transport, ...(call.usage ? { usage: call.usage } : {}), ...readSystemAiBilling(call.headers) } as AgentFunctionCallResult;
         };
         let call: AgentFunctionCallResult;
         try {
