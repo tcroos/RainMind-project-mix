@@ -113,7 +113,7 @@ function publicQuestionAnswers(value: unknown) {
 
 export function publicAgentRunSnapshot(run: AgentRun) {
     const value = publicAgentRun(run);
-    return { id: value.id, status: value.status, tasks: value.tasks, videoQuoteDigest: value.videoQuoteDigest, deleteConfirmation: value.deleteConfirmation, videoQuoteTotalPoints: value.videoQuoteTotalPoints, videoQuotes: value.videoQuotes, cancellation: value.cancellation, timings: value.timings, updatedAt: value.updatedAt };
+    return { id: value.id, status: value.status, tasks: value.tasks, videoQuoteDigest: value.videoQuoteDigest, deleteConfirmation: value.deleteConfirmation, ...(value.budgetConfirmation ? { budgetConfirmation: value.budgetConfirmation } : {}), videoQuoteTotalPoints: value.videoQuoteTotalPoints, videoQuotes: value.videoQuotes, cancellation: value.cancellation, timings: value.timings, updatedAt: value.updatedAt };
 }
 
 export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
