@@ -161,7 +161,22 @@ export type CreativeRunRequest = {
     skillIds: string[];
     modelIds: string[];
     preferences?: CreativeGenerationPreferences;
+    /** 会话级风险策略：「自动执行」计价任务的开关与积分阈值（破坏性操作不受影响，始终确认）。 */
+    riskPolicy?: CreativeRunRiskPolicy;
 };
+
+export type CreativeRunRiskPolicy = { autoExecuteCostly: boolean; maxAutoPoints: number };
+/** 自动执行阈值上限：单轮计价任务合计超过它一律走报价确认。 */
+export const CREATIVE_RUN_MAX_AUTO_POINTS = 2000;
+
+export function normalizeCreativeRunRiskPolicy(value: unknown): CreativeRunRiskPolicy | undefined {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const input = value as Record<string, unknown>;
+    if (typeof input.autoExecuteCostly !== "boolean") return undefined;
+    const points = Number(input.maxAutoPoints);
+    const maxAutoPoints = Number.isFinite(points) && points >= 0 ? Math.min(CREATIVE_RUN_MAX_AUTO_POINTS, Math.round(points * 100) / 100) : 0;
+    return { autoExecuteCostly: input.autoExecuteCostly, maxAutoPoints };
+}
 
 export class CreativeRuntimeInputError extends Error {
     constructor(
@@ -192,6 +207,7 @@ export function normalizeCreativeRunRequest(value: unknown): CreativeRunRequest 
     const skillIds = Array.from(new Set((Array.isArray(input.skillIds) ? input.skillIds : []).map((item) => optionalText(item, MAX_ID)).filter((item): item is string => Boolean(item))));
     const modelIds = Array.from(new Set((Array.isArray(input.modelIds) ? input.modelIds : []).map((item) => optionalText(item, MAX_ID)).filter((item): item is string => Boolean(item))));
     const preferences = normalizeCreativeGenerationPreferences(input.preferences);
+    const riskPolicy = normalizeCreativeRunRiskPolicy(input.riskPolicy);
     if (!clientRequestId) throw new CreativeRuntimeInputError("请求标识不能为空");
     if (!surface) throw new CreativeRuntimeInputError("创作入口不正确");
     if (!prompt) throw new CreativeRuntimeInputError("创作需求不能为空");
@@ -202,7 +218,7 @@ export function normalizeCreativeRunRequest(value: unknown): CreativeRunRequest 
     if (surface !== "chat" && !projectId) throw new CreativeRuntimeInputError(surface === "canvas" ? "画布标识不能为空" : "短剧项目标识不能为空");
     if (snapshot !== undefined && !(surface === "drama" && projectId) && new TextEncoder().encode(JSON.stringify(snapshot)).length > MAX_SNAPSHOT_BYTES) throw new CreativeRuntimeInputError("当前项目快照过大", 413);
 
-    return { clientRequestId, surface, conversationId, projectId, prompt, ...(publicPrompt && publicPrompt !== prompt ? { publicPrompt } : {}), snapshot, assetIds, skillIds, modelIds, ...(preferences ? { preferences } : {}) };
+    return { clientRequestId, surface, conversationId, projectId, prompt, ...(publicPrompt && publicPrompt !== prompt ? { publicPrompt } : {}), snapshot, assetIds, skillIds, modelIds, ...(preferences ? { preferences } : {}), ...(riskPolicy ? { riskPolicy } : {}) };
 }
 
 function normalizeCreativeGenerationPreferences(value: unknown): CreativeGenerationPreferences | undefined {

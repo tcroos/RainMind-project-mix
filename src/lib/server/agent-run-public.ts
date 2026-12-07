@@ -18,7 +18,7 @@ export function publicAgentRun(run: AgentRun) {
         requestedModelIds: run.requestedModelIds,
         generationPreferences: run.generationPreferences,
         videoQuoteDigest: run.videoQuoteDigest,
-        deleteConfirmation: run.deleteConfirmation ? { digest: run.deleteConfirmation.digest, message: run.deleteConfirmation.message, nodes: run.deleteConfirmation.nodes.map(({ title, type, ref }) => ({ title, type, ...(ref ? { ref } : {}) })) } : undefined,
+        deleteConfirmation: run.deleteConfirmation ? { digest: run.deleteConfirmation.digest, message: run.deleteConfirmation.message, nodes: run.deleteConfirmation.nodes.map(({ title, type, ref, action }) => ({ title, type, ...(ref ? { ref } : {}), ...(action === "overwrite" ? { action } : {}) })) } : undefined,
         videoQuoteTotalPoints: Number((run.tasks || []).flatMap((task) => task.videoQuotes || []).reduce((sum, item) => sum + item.quote.points, 0).toFixed(2)),
         videoQuotes: (run.tasks || []).flatMap((task) => (task.videoQuotes || []).map(({ copyIndex, quote }) => ({
             targetId: quote.targetId || "",
@@ -92,6 +92,13 @@ function publicQuestionAnswers(value: unknown) {
         }));
 }
 
+function publicAutoApproved(value: unknown) {
+    const data = recordValue(value);
+    const points = Number(data.points);
+    const maxAutoPoints = Number(data.maxAutoPoints);
+    return Number.isFinite(points) && Number.isFinite(maxAutoPoints) ? { points, maxAutoPoints } : undefined;
+}
+
 export function publicAgentRunSnapshot(run: AgentRun) {
     const value = publicAgentRun(run);
     return { id: value.id, status: value.status, tasks: value.tasks, videoQuoteDigest: value.videoQuoteDigest, deleteConfirmation: value.deleteConfirmation, videoQuoteTotalPoints: value.videoQuoteTotalPoints, videoQuotes: value.videoQuotes, cancellation: value.cancellation, timings: value.timings, updatedAt: value.updatedAt };
@@ -118,7 +125,7 @@ export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
     if (event.type === "canvas.ops") {
         const data = recordValue(event.data);
         const decisions = publicAgentRunDecisions(arrayValue(data.decisions));
-        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(data.quoteConfirmed === true ? { quoteConfirmed: true } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
+        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(data.quoteConfirmed === true ? { quoteConfirmed: true } : {}), ...(publicAutoApproved(data.autoApproved) ? { autoApproved: publicAutoApproved(data.autoApproved) } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
     }
     if (event.type === "run.delete_confirmation_required") {
         const data = recordValue(event.data);
@@ -131,7 +138,7 @@ export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
                 ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}),
                 nodes: arrayValue(data.nodes).map((node) => {
                     const item = recordValue(node);
-                    return { title: textValue(item.title), type: textValue(item.type), ...(textValue(item.ref) ? { ref: textValue(item.ref) } : {}) };
+                    return { title: textValue(item.title), type: textValue(item.type), ...(textValue(item.ref) ? { ref: textValue(item.ref) } : {}), ...(item.action === "overwrite" ? { action: "overwrite" } : {}) };
                 }),
             },
         };
@@ -172,6 +179,8 @@ function publicPromptFromExecutionPrompt(prompt: string | undefined) {
         "\n\n请保持与以下已完成产物一致，并将依赖媒体作为真实生成参考：",
         // 执行阶段自纠偏追加的修正段落（REVIEW_CORRECTION_MARKER）。
         "\n\n复盘修正要求：",
+        // 并行分路追加的一致性要求（LANE_CONSISTENCY_MARKER）。
+        "\n\n分路一致性要求：",
         // 历史记录兼容：直选模型模式在 2026-12-03 之前会拼该段内部上下文，新运行不再拼。
         "\n\n以下为内部执行上下文，只用于理解连续创作关系和指代；",
     ];

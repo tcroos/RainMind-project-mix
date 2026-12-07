@@ -16,9 +16,9 @@ import { getCanvasProject } from "@/lib/server/canvas-project-store";
 import { agentPlanJsonIssue, agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
 import { AgentPlanValidationError } from "./agent-plan-schema";
 import { buildAgentPromptSources } from "./agent-prompt-sources";
-import { canvasNodeRefs, deleteConfirmationText, resolveCanvasNodeRef, type AgentCanvasActionPlan } from "./agent-canvas-tools";
+import { canvasNodeRefs, deleteConfirmationDigest, deleteConfirmationText, resolveCanvasNodeRef, type AgentCanvasActionPlan, type AgentCanvasDeleteConfirmation } from "./agent-canvas-tools";
 import type { AgentPlan } from "./agent-run-validation";
-import { normalizeReviewImage } from "./creative-review-service";
+import { agentModelSupportsVision, extractVideoKeyframes, loadVisionImage } from "./agent-vision";
 import type { CreativeAsset } from "@/lib/creative-runtime-contract";
 import { agentModelOptions, agentPlanFallbackExample, agentPlanTool, canContinue, directAgentPlan, directGenerationPreferences, executeTasks, normalizeTasks, planToOps, refundFunctionCall, requestFunctionCall, requestPlanningStepCall } from "./agent-run-execution";
 import { isExplicitProjectHandoffRequest, normalizeAgentProjectHandoff } from "./agent-run-project-handoff";
@@ -29,7 +29,9 @@ import { filterAgentPlannerModels } from "@/lib/server/agent-run-planning-profil
 import { buildAgentRunPlannerAudit } from "@/lib/server/agent-run-audit";
 import { agentRequestDigest, buildAgentRequest, serializeAgentRequest } from "@/lib/server/agent-prompt-json";
 import { orderCreativeAssetsByIds } from "@/lib/creative-asset-references";
-import { quoteAgentVideoTasks } from "./agent-run-video-quotes";
+import { agentRunVideoQuoteTotalPoints, quoteAgentVideoTasks } from "./agent-run-video-quotes";
+import { costlyAutoApproved, taskOverwriteTargets } from "./agent-tool-risk";
+import { agentRunCanvasSnapshot } from "./agent-run-canvas-snapshot";
 import { scheduleGenerationTask } from "@/lib/server/generation-task-scheduler";
 import { ModelUnavailableError } from "@/lib/model-availability";
 import { agentUpstreamExcerpt, logAgentUpstreamRaw } from "./agent-run-upstream-log";
@@ -225,6 +227,8 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 logAgentUpstreamRaw({ runId: run.id, stage, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, protocol: raw?.protocol, elapsedMs: raw?.elapsedMs, raw: raw?.text, error: error === undefined ? undefined : error instanceof Error ? error.message : String(error) });
             // 本候选渠道已扣费、但计划尚未被采纳的观察轮：候选失败时一并退回。
             let pendingObservationCharges: AgentFunctionCallResult[] = [];
+            // 看图能力按候选渠道的模型判断：不能看图时规划不附图、不提供看图工具。
+            const visionSupported = agentModelSupportsVision(candidate);
             try {
                 const billingKey = (keyScope: string) => systemAiIdempotencyKey(keyScope, run.userId, run.id, candidate.channel.id, candidate.upstreamModel);
                 const requestPlan = (input: PlanningMessage[], keyScope: string, onArgumentsDelta?: (delta: string) => void) =>
@@ -242,6 +246,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         mode: unsupported ? "single" : "react",
                         degradedReason: unsupported,
                         finalTool: agentPlanTool,
+                        visionSupported,
                         messages: interaction ? [...planningInput, { role: "user", content: interaction }] : planningInput,
                         drainSteers: () => drainAgentRunSteers(run.id, executionId),
                         askUser: unsupported ? undefined : (call) => askAgentRunUser(run.id, executionId, call.arguments, { signal: controller.signal, ...(videoGuided ? { maxPerRun: VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoGuided: true, ...(activeWorkflow && videoWorkflowAwaitingConfirmation(activeWorkflow) ? { confirmStage: activeWorkflow.stage } : {}) } : {}) }),
@@ -268,7 +273,9 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         executeTool: (call, options) =>
                             executePlannerReadTool(call.name, call.arguments, {
                                 loadView: plannerView,
-                                loadImage: (url) => (options.imagesSupported ? normalizeReviewImage(url, origin, cookie) : Promise.resolve("")),
+                                loadImage: (url) => (options.imagesSupported ? loadVisionImage(url, origin, cookie) : Promise.resolve("")),
+                                loadVideoFrames: async (node) => (options.imagesSupported && node.metadata.url ? (await extractVideoKeyframes({ videoUrl: node.metadata.url, posterUrls: node.metadata.posterUrl ? [node.metadata.posterUrl] : [], origin, cookie })).frames : []),
+                                visionSupported: options.imagesSupported,
                             }),
                         planObservation: async (argumentsText, observed) => {
                             const draft = await parseAgentPlanCall({ arguments: argumentsText }, async () => undefined, undefined, parseOptions).catch(() => undefined);
@@ -291,10 +298,10 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     await events?.flush();
                 } else {
                     try {
-                        planCall = await requestPlan(planningInput, "agent-plan");
+                        planCall = await requestPlan(visionSupported ? planningInput : textOnlyPlanningInput, "agent-plan");
                     } catch (error) {
                         // 渠道不支持图片输入时退回纯文本规划，不因为「看图」让整轮失败。
-                        if (!planningImages.length || controller.signal.aborted || error instanceof GenerationSubmissionUncertainError) throw error;
+                        if (!visionSupported || !planningImages.length || controller.signal.aborted || error instanceof GenerationSubmissionUncertainError) throw error;
                         console.warn("Agent planner rejected image input, retrying text-only", error instanceof Error ? error.message : error);
                         planCall = await requestPlan(textOnlyPlanningInput, "agent-plan-text-only");
                     }
@@ -441,9 +448,12 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             claimed.surface === "canvas"
                 ? { type: "canvas.ops", data: { ops: [...(quotePlan.tasks.length ? planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot) : []), ...canvasPlan.ops], reply, ...(decisions ? { decisions } : {}) } }
                 : { type: "run.planned", data: { reply, tasks: quotePlan.tasks.map(taskPlanSummary), projectHandoff } };
-        // 删除节点必须二次确认：确认前所有画布操作（含生成占位）都暂存，run 停在 awaiting_confirmation。
-        const deleteConfirmation = canvasPlan.deleteConfirmation ? { ...canvasPlan.deleteConfirmation, message: deleteConfirmationText(canvasPlan.deleteConfirmation) } : undefined;
-        const awaitingConfirmation = Boolean(quotePlan.videoQuoteDigest || deleteConfirmation);
+        // 风险分级：破坏性操作（删除节点 / 覆盖用户自己未选中的节点）必须二次确认，确认前所有画布操作（含生成占位）都暂存，
+        // run 停在 awaiting_confirmation；计价任务（视频报价）走报价确认，会话打开「自动执行」且合计不超过阈值时直接执行。
+        const destructive = claimed.surface === "canvas" ? mergeDestructiveConfirmation(run.id, canvasPlan.deleteConfirmation, claimed.snapshot, quotePlan.tasks) : canvasPlan.deleteConfirmation;
+        const deleteConfirmation = destructive ? { ...destructive, message: deleteConfirmationText(destructive) } : undefined;
+        const quoteAutoApproved = Boolean(quotePlan.videoQuoteDigest) && costlyAutoApproved(claimed.riskPolicy, agentRunVideoQuoteTotalPoints(quotePlan.tasks), Boolean(deleteConfirmation));
+        const awaitingConfirmation = Boolean((quotePlan.videoQuoteDigest && !quoteAutoApproved) || deleteConfirmation);
         const planned = await updateAgentRunById(
             run.id,
             {
@@ -461,10 +471,12 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() },
             },
             deleteConfirmation
-                ? { type: "run.delete_confirmation_required", data: { deleteDigest: deleteConfirmation.digest, nodes: deleteConfirmation.nodes.map(({ title, type, ref }) => ({ title, type, ref })), message: deleteConfirmation.message, quoteDigest: quotePlan.videoQuoteDigest, reply } }
-                : quotePlan.videoQuoteDigest
+                ? { type: "run.delete_confirmation_required", data: { deleteDigest: deleteConfirmation.digest, nodes: deleteConfirmation.nodes.map(({ title, type, ref, action }) => ({ title, type, ref, action: action || "delete" })), message: deleteConfirmation.message, quoteDigest: quotePlan.videoQuoteDigest, reply } }
+                : quotePlan.videoQuoteDigest && !quoteAutoApproved
                   ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest, ...(reply ? { reply } : {}) } }
-                  : event,
+                  : quoteAutoApproved && event.type === "canvas.ops"
+                    ? { ...event, data: { ...event.data, quoteConfirmed: true, autoApproved: { points: agentRunVideoQuoteTotalPoints(quotePlan.tasks), maxAutoPoints: claimed.riskPolicy?.maxAutoPoints ?? 0 } } }
+                    : event,
             ["running"],
             executionId,
         );
@@ -594,6 +606,20 @@ function agentPlanDraftItemsFromPlan(plan: AgentPlan) {
     return items.slice(0, 30);
 }
 
+/**
+ * 合并破坏性确认：canvasActions 里的删除 / 覆盖 + 文本任务原位改写用户自己未选中的节点（taskOverwriteTargets）。
+ * 有新增节点时重新计算摘要（确认接口按摘要绑定节点）。
+ */
+export function mergeDestructiveConfirmation(runId: string, fromActions: AgentCanvasDeleteConfirmation | undefined, snapshot: unknown, tasks: Parameters<typeof taskOverwriteTargets>[0]): AgentCanvasDeleteConfirmation | undefined {
+    const refs = canvasNodeRefs(snapshot);
+    const selected = new Set(agentRunCanvasSnapshot(snapshot).selectedNodeIds);
+    const known = new Set((fromActions?.nodes || []).map((node) => node.id));
+    const extra = taskOverwriteTargets(tasks, refs.nodes, selected).filter((node) => !known.has(node.id));
+    if (!extra.length) return fromActions;
+    const nodes = [...(fromActions?.nodes || []), ...extra];
+    return { nodes, digest: deleteConfirmationDigest(runId, nodes) };
+}
+
 const MAX_PLANNING_IMAGES = 4;
 
 async function plannerVisualInputs(run: AgentRun, referencedAssets: CreativeAsset[], referenceSource: string, origin: string, cookie: string) {
@@ -601,6 +627,6 @@ async function plannerVisualInputs(run: AgentRun, referencedAssets: CreativeAsse
         ...(run.surface === "canvas" ? selectedCanvasReferenceNodes(run.snapshot).filter((node) => node.type === "image").map((node) => ({ label: `@${node.alias}`, title: node.title, url: node.url })) : []),
         ...(referenceSource === "current-turn-explicit" ? referencedAssets.filter((asset) => asset.type === "image").flatMap((asset) => (assetAccessUrl(asset) ? [{ label: asset.title, title: asset.title, url: assetAccessUrl(asset)! }] : [])) : []),
     ].slice(0, MAX_PLANNING_IMAGES);
-    const images = await Promise.all(candidates.map(async (candidate) => ({ ...candidate, url: await Promise.resolve().then(() => normalizeReviewImage(candidate.url, origin, cookie)).catch(() => "") })));
+    const images = await Promise.all(candidates.map(async (candidate) => ({ ...candidate, url: await Promise.resolve().then(() => loadVisionImage(candidate.url, origin, cookie)).catch(() => "") })));
     return images.filter((image) => image.url);
 }
