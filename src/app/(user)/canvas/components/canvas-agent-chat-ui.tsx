@@ -869,8 +869,25 @@ export function AgentChatComposer({
 const BRAND_COLOR = "#e2671f";
 
 /** 输入框占位文字随场景变化：新需求 / 回答提问 / 规划中补充要求 / 生成中只能停止 / 等确认。 */
-export function canvasAgentComposerPlaceholder({ running, canSteer, answering, awaitingConfirmation, destructive }: { running?: boolean; canSteer?: boolean; answering?: boolean; awaitingConfirmation?: boolean; /** 等待确认的是删除 / 覆盖节点，而不是报价 */ destructive?: boolean }) {
+export function canvasAgentComposerPlaceholder({
+    running,
+    canSteer,
+    answering,
+    awaitingConfirmation,
+    destructive,
+    budget,
+}: {
+    running?: boolean;
+    canSteer?: boolean;
+    answering?: boolean;
+    awaitingConfirmation?: boolean;
+    /** 等待确认的是删除 / 覆盖节点，而不是报价 */
+    destructive?: boolean;
+    /** 等待确认的是「超出本次预算」（预算卡先于删除卡出现） */
+    budget?: boolean;
+}) {
     if (!running) return "描述你想在画布上做什么，Shift+Enter 换行";
+    if (awaitingConfirmation && budget) return "预计花费超出本次预算：在上面选继续或取消，也可以点停止";
     if (awaitingConfirmation && destructive) return "先确认上面要删除或覆盖的节点，或点停止取消这一轮";
     if (awaitingConfirmation) return "先确认上面的报价，或点停止取消这一轮";
     if (answering) return "直接写下你的回答，或补充要求";

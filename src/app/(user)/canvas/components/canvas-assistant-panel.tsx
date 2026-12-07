@@ -823,7 +823,18 @@ export function CanvasAssistantPanel({
 
     const retryFailedTask = async (runId: string, taskId: string | undefined, failedMessageId: string) => {
         const session = activeSession || localSessions[0];
-        if (!session || runStatesBySession[session.id]) return;
+        if (!session) return;
+        const activeRun = runStatesBySession[session.id];
+        if (activeRun) {
+            // 同一轮还在跑（其他分路未完成）：单独重试失败的那一路，正在进行的事件流会继续带回这一路的进度。
+            if (!taskId || activeRun.runId !== runId) return;
+            try {
+                await retryCreativeAgentTask(runId, taskId, session.conversationId);
+            } catch (error) {
+                message.error(friendlyAgentError(error, "这一路重试失败，请稍后再试。"));
+            }
+            return;
+        }
         const assistantId = failedMessageId;
         bindSessionRun(session.id, { runId, assistantMessageId: assistantId, paused: false, stage: { key: "executing", text: "正在重新执行失败任务" } });
         upsertMessage(session.id, { id: assistantId, runId, role: "assistant", title: undefined, text: "正在重新执行失败任务…", detail: undefined });
@@ -1101,7 +1112,7 @@ export function CanvasAssistantPanel({
                         running={isRunning}
                         stopping={stoppingRun}
                         onStop={() => void stopRun()}
-                        placeholder={canvasAgentComposerPlaceholder({ running: isRunning, canSteer, answering: Boolean(pendingQuestion), awaitingConfirmation: activeRunState?.run?.status === "awaiting_confirmation", destructive: Boolean(activeRunState?.run?.deleteConfirmation) })}
+                        placeholder={canvasAgentComposerPlaceholder({ running: isRunning, canSteer, answering: Boolean(pendingQuestion), awaitingConfirmation: activeRunState?.run?.status === "awaiting_confirmation", destructive: Boolean(activeRunState?.run?.deleteConfirmation), budget: Boolean(activeRunState?.run?.budgetConfirmation) })}
                         theme={theme}
                         onPromptChange={setPrompt}
                         onSubmit={submit}

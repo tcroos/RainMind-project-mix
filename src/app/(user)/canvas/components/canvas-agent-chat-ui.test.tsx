@@ -221,6 +221,10 @@ describe("Agent 输入框", () => {
         expect(canvasAgentComposerPlaceholder({ running: true })).toContain("停止");
         expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true })).toContain("报价");
         expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, destructive: true })).toContain("删除或覆盖");
+        // 预算确认卡不是报价卡：占位不能再说「确认上面的报价」；与删除同时待确认时预算卡在前。
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true })).toContain("本次预算");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true })).not.toContain("报价");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true, destructive: true })).toContain("本次预算");
     });
 });
 
