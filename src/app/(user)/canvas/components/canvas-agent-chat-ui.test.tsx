@@ -242,3 +242,18 @@ describe("视频工作流自动续跑消息", () => {
     });
 });
 
+
+describe("阶段分隔线去重", () => {
+    it("重画后再次进入同一阶段不重复画分隔线；换阶段照常显示", async () => {
+        const { dropRepeatedStageDividers } = await import("./canvas-agent-chat-ui");
+        const messages = [
+            { id: "1", role: "user", text: "继续视频创作：进入「场景」" },
+            { id: "2", role: "assistant", text: "角色图还满意吗" },
+            { id: "3", role: "user", text: "继续视频创作：进入「场景」" },
+            { id: "4", role: "assistant", text: "开始做场景" },
+            { id: "5", role: "user", text: "继续视频创作：进入「分镜表」" },
+            { id: "6", role: "user", text: "我自己说的：进入「分镜表」" },
+        ];
+        expect(dropRepeatedStageDividers(messages).map((item) => item.id)).toEqual(["1", "2", "4", "5", "6"]);
+    });
+});

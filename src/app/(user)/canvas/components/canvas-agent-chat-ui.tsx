@@ -79,6 +79,21 @@ export function canvasAgentWorkflowContinueStage(text: string) {
     return WORKFLOW_CONTINUE.exec(text.trim())?.[1];
 }
 
+/**
+ * 同一阶段的分隔线只显示一次：重画某张图、阶段内先反问再继续时，续跑消息会再发一次「进入「X」」，
+ * 和上一条分隔线是同一阶段，再画一条只会让人以为又换了阶段。
+ */
+export function dropRepeatedStageDividers<T extends { role: string; text: string }>(messages: T[]) {
+    let lastStage = "";
+    return messages.filter((message) => {
+        const stage = message.role === "user" ? canvasAgentWorkflowContinueStage(message.text) : undefined;
+        if (!stage) return true;
+        if (stage === lastStage) return false;
+        lastStage = stage;
+        return true;
+    });
+}
+
 export function AgentStageDivider({ label, theme }: { label: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
     return (
         <div data-agent-stage-divider className="flex items-center gap-3 py-1 text-[11px] leading-4" style={{ color: theme.node.muted }} role="separator" aria-label={`进入「${label}」`}>

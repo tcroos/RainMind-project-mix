@@ -31,7 +31,7 @@ import { canvasAgentTimelineScrollSignature, canSteerCanvasAgentProcess, compact
 import { estimateCreativeVideoCost } from "@/lib/creative-video-estimate";
 import type { CreativeModelCapabilityOption } from "@/lib/creative-model-capabilities";
 import { CanvasAgentQuestionCard } from "./canvas-agent-question-card";
-import { AgentChatComposer, AgentChatMessage, canvasAgentComposerPlaceholder } from "./canvas-agent-chat-ui";
+import { AgentChatComposer, AgentChatMessage, canvasAgentComposerPlaceholder, dropRepeatedStageDividers } from "./canvas-agent-chat-ui";
 import { useCanvasAgentAttachments } from "./use-canvas-agent-attachments";
 import { useCanvasAgentMessageScroll } from "./use-canvas-agent-message-scroll";
 import { CANVAS_AGENT_PANEL_MOTION_MS } from "./canvas-agent-panel-motion";
@@ -255,8 +255,8 @@ export function CanvasAssistantPanel({
     /* 后端 onPlan/onAssistant 会各自推一次相同的确认语，本地也有一条乐观回执，
      * 结果同一条内容渲染两次。这里按「相邻 assistant 文本相同」折叠，保留后一条（带 run 状态）。 */
     const visibleMessages = useMemo(() => {
-        return messages.filter((message, index) => {
-            const next = messages[index + 1];
+        return dropRepeatedStageDividers(messages).filter((message, index, list) => {
+            const next = list[index + 1];
             if (!next) return true;
             if (message.role === "assistant" && next.role === "assistant" && message.text.trim() === next.text.trim()) return false;
             return true;
