@@ -11,6 +11,7 @@
  */
 
 import { getNewApiConfig } from "@/lib/server/newapi-config-store";
+import { postgresQuery } from "@/lib/server/database";
 
 export type ModelHealth = {
     successRate: number;             // new-api 算好的 24h 成功率 0-100
@@ -63,6 +64,40 @@ function toHourlyRates(series: Array<{ ts: number; success_rate: number }> | und
     return bars;
 }
 
+/** 从 rainmind 自己的 generation_tasks 统计视频任务健康（siyu 的 perf-metrics 只采集同步请求，不含异步视频任务）。 */
+async function getVideoModelHealth(): Promise<ModelHealthMap> {
+    try {
+        const result = await postgresQuery<{ model: string; ok: string; bad: string; avgms: string | null }>(
+            `SELECT payload->'config'->>'model' AS model,
+                    count(*) FILTER (WHERE status='success') AS ok,
+                    count(*) FILTER (WHERE status='error') AS bad,
+                    round(avg(extract(epoch FROM (updated_at - submitted_at))*1000)) AS avgms
+             FROM vozeb_pro_generation_tasks
+             WHERE task_type='video' AND submitted_at IS NOT NULL AND submitted_at > now() - interval '24 hours'
+               AND payload->'config'->>'model' IS NOT NULL
+             GROUP BY payload->'config'->>'model'`,
+        );
+        const map: ModelHealthMap = {};
+        for (const row of result.rows) {
+            const name = (row.model || '').trim().toLowerCase();
+            if (!name) continue;
+            const ok = Number(row.ok) || 0;
+            const bad = Number(row.bad) || 0;
+            const total = ok + bad;
+            if (!total) continue;
+            const rate = (ok / total) * 100;
+            map[name] = {
+                successRate: rate,
+                avgLatencyMs: Number(row.avgms) || 0,
+                hourlyRates: Array.from({ length: 12 }, () => rate),
+            };
+        }
+        return map;
+    } catch {
+        return {};
+    }
+}
+
 /** 拉取性能数据，按模型名索引。失败时沿用旧缓存；不抛错、不影响主流程。 */
 export async function getNewApiModelHealth(): Promise<ModelHealthMap> {
     if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.data;
@@ -94,6 +129,11 @@ export async function getNewApiModelHealth(): Promise<ModelHealthMap> {
                     avgLatencyMs: Number(item.avg_latency_ms) || 0,
                     hourlyRates: toHourlyRates(item.recent_success_series, rate),
                 };
+            }
+            // 合并视频任务健康（异步任务不在 siyu perf-metrics 里）
+            const videoMap = await getVideoModelHealth();
+            for (const [name, health] of Object.entries(videoMap)) {
+                map[name] = health;
             }
             cache = { at: Date.now(), data: map };
             return map;
