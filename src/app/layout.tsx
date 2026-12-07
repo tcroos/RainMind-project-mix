@@ -72,6 +72,8 @@ export default async function RootLayout({
         <html lang="zh-CN" suppressHydrationWarning className="font-sans">
             <head>
                 <script id="theme-bootstrap" nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
+                {/* 站点品牌同步注入：让客户端 store 首帧就有配置的 logo/title，避免先闪默认图标再换 */}
+                <script id="site-bootstrap" nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: `window.__SITE_BOOTSTRAP__=${JSON.stringify({ logoUrl: site.logoUrl || "/logo.svg", title: site.title })};` }} />
                 <link rel="icon" href={iconHref} />
                 <link rel="shortcut icon" href={iconHref} />
                 <link rel="apple-touch-icon" href={iconHref} />

@@ -33,7 +33,15 @@ type PublicSessionStore = {
     ready: boolean;
 };
 
-export const usePublicSessionStore = create<PublicSessionStore>(() => ({ payload: null, ready: false }));
+type SiteBootstrap = { logoUrl?: string; title?: string };
+function bootstrapPayload(): PublicSessionPayload | null {
+    if (typeof window === "undefined") return null;
+    const boot = (window as Window & { __SITE_BOOTSTRAP__?: SiteBootstrap }).__SITE_BOOTSTRAP__;
+    if (!boot) return null;
+    return { settings: { site: { logoUrl: boot.logoUrl || "/logo.svg", title: boot.title || "" } } as PublicSessionPayload["settings"] };
+}
+
+export const usePublicSessionStore = create<PublicSessionStore>(() => ({ payload: bootstrapPayload(), ready: false }));
 
 export const PUBLIC_SETTINGS_CHANGED_EVENT = "vozeb-pro-public-settings-changed";
 const SESSION_CACHE_TTL_MS = 30_000;
