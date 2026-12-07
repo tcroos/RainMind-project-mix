@@ -108,6 +108,8 @@ describe("规划只读工具的数据来源", () => {
     it("对外摘要只含工具名与参数概要", () => {
         expect(plannerToolCallSummary("read_nodes", JSON.stringify({ nodeIds: ["n2", "n3", "n5"] }))).toBe("读取画布 3 个节点：n2、n3、n5");
         expect(plannerToolCallSummary("read_canvas", JSON.stringify({ page: null, nodeType: "image" }))).toBe("浏览画布图片节点概览（第 1 页）");
+        expect(plannerToolCallSummary("read_nodes", JSON.stringify({ nodeIds: [] }))).toBe("读取节点内容");
+        expect(plannerToolCallSummary("view_images", "{}")).toBe("查看节点画面");
         expect(plannerToolCallSummary("view_images", JSON.stringify({ nodeIds: ["n1"] }))).toBe("查看 1 张节点图片：n1");
         const unknown: PlannerCanvasView = { source: "submitted", title: "", selectedNodeRefs: [], nodes: [], connections: [], removedNodeRefs: [] };
         return expect(executePlannerReadTool("delete_everything", "{}", { loadView: async () => unknown, loadImage: async () => "" })).resolves.toMatchObject({ ok: false });

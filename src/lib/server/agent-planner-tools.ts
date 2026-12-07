@@ -176,6 +176,8 @@ export function plannerToolCallSummary(name: string, argumentsText: string) {
         const type = typeof args.nodeType === "string" ? NODE_TYPE_LABELS[args.nodeType] || "" : "";
         return `浏览画布${type ? `${type}节点` : ""}概览（第 ${page} 页）`;
     }
+    // 模型没给节点（调用会失败）时不显示「读取画布 0 个节点」这种怪话。
+    if (!ids.length && (name === "read_nodes" || name === "view_images" || name === "view_media")) return name === "read_nodes" ? "读取节点内容" : "查看节点画面";
     if (name === "read_nodes") return `读取画布 ${ids.length} 个节点${ids.length ? `：${ids.slice(0, 6).join("、")}${ids.length > 6 ? "…" : ""}` : ""}`;
     if (name === "view_images") return `查看 ${ids.length} 张节点图片${ids.length ? `：${ids.slice(0, 4).join("、")}` : ""}`;
     if (name === "view_media") return `查看 ${ids.length} 个节点画面${ids.length ? `：${ids.slice(0, 4).join("、")}` : ""}`;
