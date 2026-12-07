@@ -84,7 +84,7 @@ const canvasActionSchema = strictObject("一个画布结构操作。多个操作
         type: "string",
         enum: [...AGENT_CANVAS_ACTIONS],
         description:
-            "read_nodes=读取节点完整内容后在回复里说明；create_node=新建文本/空白节点；update_node=修改节点标题或文本内容；delete_nodes=删除节点（服务端强制用户二次确认）；move_nodes=移动节点到坐标；connect_nodes=从 fromNodeId 连线到 toNodeId；group_nodes=把 nodeIds 编成一组；arrange_nodes=整理排版（服务端按节点尺寸与连线自动算坐标，nodeIds 为空或 null=整理画布全部节点）；image_tool=对图片节点调用画布已有图像工具",
+            "read_nodes=读取节点完整内容后在回复里说明；create_node=新建文本/空白节点；update_node=修改节点标题或文本内容；delete_nodes=删除节点（服务端强制用户二次确认；删除后用户可用「撤销本次」恢复，回复里不要说删除不可撤销）；move_nodes=移动节点到坐标；connect_nodes=从 fromNodeId 连线到 toNodeId；group_nodes=把 nodeIds 编成一组；arrange_nodes=整理排版（服务端按节点尺寸与连线自动算坐标，nodeIds 为空或 null=整理画布全部节点）；image_tool=对图片节点调用画布已有图像工具",
     },
     nodeIds: optStrArray("操作对象节点短 ID 列表（read_nodes/update_node/delete_nodes/move_nodes/group_nodes/image_tool 必填，update_node 与 image_tool 只能 1 个）", "节点短 ID，如 n2"),
     nodeType: optEnum([...AGENT_CANVAS_NODE_TYPES], "create_node 的节点类型；其他操作为 null"),

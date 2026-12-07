@@ -385,14 +385,27 @@ async function setAgentRunStatusRecord(run: AgentRun, status: AgentRunStatus) {
             if (current.userId !== run.userId || current.status !== run.status) return null;
             const tasks = status === "cancelled" ? cancelActiveTasks(current.tasks) : current.tasks;
             const ops = status === "cancelled" && current.surface === "canvas" ? cancelledRunCanvasOps(current.id, tasks) : [];
+            const cancelMessage = status === "cancelled" ? agentRunCancelledAtConfirmationMessage(current) : undefined;
             return {
                 run: { ...current, status, tasks, executionId: undefined, ...(status === "cancelled" ? { cancellation: undefined } : {}) },
-                event: { type: `run.${status}`, ...(ops.length ? { data: { ops } } : {}) },
-                assistant: terminalAssistant(status),
+                event: { type: `run.${status}`, ...(ops.length || cancelMessage ? { data: { ...(ops.length ? { ops } : {}), ...(cancelMessage ? { message: cancelMessage } : {}) } } : {}) },
+                assistant: cancelMessage ? { status: "cancelled" as const, content: cancelMessage } : terminalAssistant(status),
             };
         },
         [run.status],
     );
+}
+
+/**
+ * 在确认卡上点了「不删除 / 不修改 / 取消」：说清楚画布没有被改动，而不是笼统的「Agent 任务已取消」。
+ * 其他时候的取消（运行中点停止）返回 undefined，沿用原文案。
+ */
+export function agentRunCancelledAtConfirmationMessage(run: Pick<AgentRun, "status" | "deleteConfirmation" | "budgetConfirmation" | "videoQuoteDigest">) {
+    if (run.status !== "awaiting_confirmation") return undefined;
+    if (run.budgetConfirmation) return "已取消这一轮：预计花费超出本次预算，没有开始生成，画布没有改动。";
+    if (run.deleteConfirmation) return run.deleteConfirmation.nodes.some((node) => node.action === "overwrite") ? "好的，不修改了，画布保持原样。" : "好的，不删除了，画布保持原样。";
+    if (run.videoQuoteDigest) return "已取消视频生成，没有扣除视频费用。";
+    return undefined;
 }
 
 function cancelActiveTasks(tasks: AgentRunTask[]) {

@@ -295,9 +295,9 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             finish();
         });
         listen("run.cancelled", (event) => {
-            const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
+            const payload = read<{ data?: { ops?: CanvasAgentOp[]; message?: string } }>(event);
             if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
-            handlers.onAssistant("Agent 任务已取消。");
+            handlers.onAssistant(payload.data?.message?.trim() || "Agent 任务已取消。");
             handlers.onTerminalApplied?.();
             finish();
         });
