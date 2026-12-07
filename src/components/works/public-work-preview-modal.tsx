@@ -152,6 +152,26 @@ export function PublicWorkPreviewModal({
         [activeSlug, relatedItems, work?.category],
     );
 
+    /* 预加载右侧作品图片拿真实宽高比：CSS columns 瀑布流若等 img 自己加载会不断重排（打开弹窗先乱一阵），
+     * 这里先用离屏 Image 探测比例，拿到后固定 aspect-ratio 再渲染，卡片高度一开始就确定，零抖动。 */
+    const [imageRatios, setImageRatios] = useState<Record<string, number>>({});
+    useEffect(() => {
+        if (!open) return;
+        let alive = true;
+        const pending = related.filter((item) => item.preview?.mediaType === "image" && !imageRatios[item.slug]);
+        if (!pending.length) return;
+        pending.forEach((item) => {
+            const probe = new Image();
+            probe.onload = () => {
+                if (!alive || !probe.naturalWidth || !probe.naturalHeight) return;
+                const ratio = probe.naturalWidth / probe.naturalHeight;
+                setImageRatios((current) => ({ ...current, [item.slug]: ratio > 0.35 && ratio < 2.6 ? ratio : 0.8 }));
+            };
+            probe.src = imagePreviewUrl(item.preview!.url, 480);
+        });
+        return () => { alive = false; };
+    }, [open, related, imageRatios]);
+
     const contentAssets = useMemo(() => work?.assets.filter((asset) => asset.role === "content" && (asset.mediaType === "image" || asset.mediaType === "video")).sort((left, right) => left.sortOrder - right.sortOrder) || [], [work]);
     const primary = contentAssets[0];
     const canUseOriginal = Boolean((onUseReferences || (onUseImage && activeSlug === slug)) && primary?.mediaType === "image");
@@ -454,7 +474,7 @@ export function PublicWorkPreviewModal({
                 ) : (
                     <div className="columns-2 gap-1.5 pb-8 md:columns-3 xl:columns-4">
                         {related.map((item) => (
-                            <RelatedCard key={item.slug} item={item} onOpen={() => select(item.slug)} onExpand={() => item.preview && setLightbox({ url: item.preview.url, mediaType: item.preview.mediaType as "image" | "video", title: item.title })} />
+                            <RelatedCard key={item.slug} item={item} ratio={imageRatios[item.slug]} onOpen={() => select(item.slug)} onExpand={() => item.preview && setLightbox({ url: item.preview.url, mediaType: item.preview.mediaType as "image" | "video", title: item.title })} />
                         ))}
                     </div>
                 )}
@@ -581,7 +601,7 @@ function LibraryPicker({ open, onClose, onPick, max }: { open: boolean; onClose:
 
 const ICON_BUTTON = { color: "var(--wd-icon-text)", backgroundColor: "var(--wd-icon)" } as const;
 
-function RelatedCard({ item, onOpen, onExpand }: { item: PublicGalleryItem; onOpen: () => void; onExpand: () => void }) {
+function RelatedCard({ item, ratio, onOpen, onExpand }: { item: PublicGalleryItem; ratio?: number; onOpen: () => void; onExpand: () => void }) {
     return (
         <div className="group/card relative mb-1.5 break-inside-avoid">
             <button
@@ -596,7 +616,11 @@ function RelatedCard({ item, onOpen, onExpand }: { item: PublicGalleryItem; onOp
             </button>
             <button type="button" onClick={onOpen} title={item.title} className="group/rel relative block w-full overflow-hidden rounded-xl text-left ring-2 ring-transparent transition-[box-shadow] duration-200 hover:ring-white" style={{ backgroundColor: "var(--wd-card)" }}>
                 {item.preview?.mediaType === "image" ? (
-                    <img src={imagePreviewUrl(item.preview.url, 480)} alt={item.title} loading="lazy" className="block w-full transition-transform duration-500 group-hover/rel:scale-[1.04]" />
+                    ratio ? (
+                        <img src={imagePreviewUrl(item.preview.url, 480)} alt={item.title} loading="lazy" className="block w-full object-cover transition-transform duration-500 group-hover/rel:scale-[1.04]" style={{ aspectRatio: ratio }} />
+                    ) : (
+                        <span className="block w-full animate-pulse bg-[var(--wd-card)]" style={{ aspectRatio: 0.8 }} aria-hidden />
+                    )
                 ) : (
                     <video src={`${item.preview!.url}#t=0.1`} muted playsInline preload="metadata" className="block aspect-video w-full object-cover" />
                 )}
