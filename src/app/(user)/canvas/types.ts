@@ -204,6 +204,11 @@ export type CanvasNodeMetadata = {
     groupId?: string;
     /* 组的显示名（用户双击组标题改的名）：写在每个成员上，组解散时一起清掉；缺省显示「组 N」 */
     groupName?: string;
+    /* 节点版本：Agent 重画已有节点时原位替换，旧内容留在这里（含当前一版），versionIndex 指向当前展示的一版（见 utils/canvas-node-versions.ts） */
+    versions?: import("./utils/canvas-node-versions").CanvasNodeVersion[];
+    versionIndex?: number;
+    /* Agent 重画进行中：哪个 run 在替换这个节点（完成或撤销后清掉），用于服务端写回判定可写 */
+    agentRedrawRunId?: string;
     /* 用户手动改过节点名：重新生成时保留 title，不再用提示词覆盖 */
     titleCustom?: boolean;
     primaryImageId?: string;

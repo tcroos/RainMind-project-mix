@@ -1,7 +1,7 @@
 import type { AgentRunTask } from "@/lib/server/agent-run-store";
 import type { AgentPlan } from "@/lib/server/agent-run-validation";
 
-import { agentCanvasOutputNodeIds, agentCanvasTaskNodeId } from "./agent-run-canvas-node-ids";
+import { agentCanvasOutputNodeIds, agentCanvasResultNodeId, agentCanvasTaskNodeId } from "./agent-run-canvas-node-ids";
 import { agentTaskResultItems } from "./agent-run-result-items";
 import { agentRunCanvasSnapshot } from "./agent-run-canvas-snapshot";
 import { canvasSnapshotNodes, canvasTaskSourceNodeIds } from "./agent-run-task-input";
@@ -87,7 +87,8 @@ export function planToOps(plan: AgentPlan, tasks: AgentRunTask[], runId: string,
     ];
     const taskNodeIds = new Map(tasks.map((task, index) => [task.id, agentCanvasTaskNodeId(runId, index)]));
     const existingNodeIds = new Set(snapshotNodeMap.keys());
-    const layout = agentRunOutputLayout(tasks, tasks.map((task, index) => (task.type === "text" ? 0 : agentCanvasOutputNodeIds(runId, index, task).length)), snapshot);
+    // 重画任务的产物就是原节点（原位替换），不占产物行的位置。
+    const layout = agentRunOutputLayout(tasks, tasks.map((task, index) => (task.type === "text" || task.replaceNodeId ? 0 : agentCanvasOutputNodeIds(runId, index, task).length)), snapshot);
     const originX = layout[0]?.originX ?? 0;
     const originY = Math.min(...layout.map((item) => item.taskY), Number.POSITIVE_INFINITY);
     ops[0]!.position = { x: originX, y: Number.isFinite(originY) ? originY : START_Y };
@@ -129,6 +130,14 @@ export function planToOps(plan: AgentPlan, tasks: AgentRunTask[], runId: string,
             if (dependencyNodeId) ops.push({ type: "connect_nodes", fromNodeId: dependencyNodeId, toNodeId: taskNodeId });
         }
         outputNodeIds.forEach((outputNodeId, copyIndex) => {
+            if (outputNodeId === task.replaceNodeId) {
+                // 重画：不新建节点，原节点进入生成中；archiveVersion=seed 先把当前内容记成第 1 版（之后结果到达时追加新版本）。
+                ops.push(
+                    { type: "update_node", id: outputNodeId, archiveVersion: "seed", metadata: { ...outputMetadata(runId, task, "loading"), agentRedrawRunId: runId } },
+                    { type: "connect_nodes", fromNodeId: taskNodeId, toNodeId: outputNodeId },
+                );
+                return;
+            }
             ops.push(
                 {
                     type: "add_node",
@@ -139,7 +148,7 @@ export function planToOps(plan: AgentPlan, tasks: AgentRunTask[], runId: string,
                     metadata: outputMetadata(runId, task, "loading"),
                 },
                 { type: "connect_nodes", fromNodeId: taskNodeId, toNodeId: outputNodeId },
-                ...sourceNodeIds.map((sourceNodeId) => ({ type: "connect_nodes", fromNodeId: sourceNodeId, toNodeId: outputNodeId })),
+                ...sourceNodeIds.filter((sourceNodeId) => sourceNodeId !== outputNodeId).map((sourceNodeId) => ({ type: "connect_nodes", fromNodeId: sourceNodeId, toNodeId: outputNodeId })),
             );
         });
     });
@@ -188,8 +197,9 @@ function taskChildResultOps(runId: string, index: number, task: AgentRunTask, ev
     const outputNodeId = childIndex >= 0 ? agentCanvasOutputNodeIds(runId, index, task)[childIndex] : undefined;
     if (!outputNodeId) return null;
     const child = task.childTasks?.[childIndex];
-    const sourceNodeIds = canvasTaskSourceNodeIds(task);
+    const sourceNodeIds = canvasTaskSourceNodeIds(task).filter((sourceNodeId) => sourceNodeId !== outputNodeId);
     const failed = eventType === "task.child.failed";
+    const replacing = outputNodeId === task.replaceNodeId;
     const completedCount = task.childTasks?.filter((item) => item.status === "completed").length || 0;
     const failedCount = task.childTasks?.filter((item) => item.status === "failed").length || 0;
     return {
@@ -198,9 +208,10 @@ function taskChildResultOps(runId: string, index: number, task: AgentRunTask, ev
             {
                 type: "update_node",
                 id: outputNodeId,
+                ...(replacing && !failed ? { archiveVersion: true } : {}),
                 metadata: failed
                     ? { ...outputMetadata(runId, task, "error"), errorDetails: child?.error || "生成任务失败", agentGenerationTaskIds: child?.id ? [child.id] : [] }
-                    : { ...completedMediaMetadata(task, agentTaskResultItems(child?.result)[0] || {}), agentRunId: runId, agentTaskId: task.id, agentTaskType: task.type, agentGenerationTaskIds: child?.id ? [child.id] : [] },
+                    : { ...completedMediaMetadata(task, agentTaskResultItems(child?.result)[0] || {}), agentRunId: runId, agentTaskId: task.id, agentTaskType: task.type, agentGenerationTaskIds: child?.id ? [child.id] : [], ...(replacing ? { agentRedrawRunId: "" } : {}) },
             },
             {
                 type: "update_node",
@@ -225,7 +236,8 @@ export function cancelledRunCanvasOps(runId: string, tasks: AgentRunTask[]) {
             ...outputNodeIds.map((id) => ({
                 type: "update_node",
                 id,
-                metadata: { status: "cancelled", agentTaskStatus: "cancelled", errorDetails: "任务已取消" },
+                // 重画取消：原节点内容没动，恢复成正常展示。
+                metadata: id === task.replaceNodeId ? { status: "success", agentTaskStatus: "cancelled", errorDetails: "", agentRedrawRunId: "" } : { status: "cancelled", agentTaskStatus: "cancelled", errorDetails: "任务已取消" },
             })),
         ];
     });
@@ -247,10 +259,12 @@ export function taskResultOps(runId: string, index: number, task: AgentRunTask) 
     }
 
     const plannedNodeIds = agentCanvasOutputNodeIds(runId, index, task);
-    const nodeIds = results.map((_, resultIndex) => `output-${runId}-${index}-${resultIndex}`);
-    const sourceNodeIds = canvasTaskSourceNodeIds(task);
+    const nodeIds = results.map((_, resultIndex) => agentCanvasResultNodeId(runId, index, task, resultIndex));
+    const allSourceNodeIds = canvasTaskSourceNodeIds(task);
     const ops: Array<Record<string, unknown>> = results.flatMap((record, resultIndex) => {
         const outputNodeId = nodeIds[resultIndex];
+        const sourceNodeIds = allSourceNodeIds.filter((sourceNodeId) => sourceNodeId !== outputNodeId);
+        const replacing = outputNodeId === task.replaceNodeId;
         const metadata = task.type === "text" ? { content: String(record.content || ""), status: "success" } : completedMediaMetadata(task, record);
         const nodeOp =
             task.type === "text"
@@ -268,8 +282,9 @@ export function taskResultOps(runId: string, index: number, task: AgentRunTask) 
                   ? {
                         type: "update_node",
                         id: outputNodeId,
-                        patch: { title: results.length > 1 ? `${task.title} ${resultIndex + 1}` : task.title },
-                        metadata: { ...metadata, agentRunId: runId, agentTaskId: task.id, agentTaskType: task.type, agentGenerationTaskIds: task.taskIds?.length ? task.taskIds : task.taskId ? [task.taskId] : [] },
+                        // 重画保留原节点名（用户可能改过名）；新内容追加为最新版本。
+                        ...(replacing ? { archiveVersion: true } : { patch: { title: results.length > 1 ? `${task.title} ${resultIndex + 1}` : task.title } }),
+                        metadata: { ...metadata, agentRunId: runId, agentTaskId: task.id, agentTaskType: task.type, agentGenerationTaskIds: task.taskIds?.length ? task.taskIds : task.taskId ? [task.taskId] : [], ...(replacing ? { agentRedrawRunId: "" } : {}) },
                     }
                   : {
                         type: "add_node",
@@ -340,17 +355,19 @@ function failedTaskOutputOps(runId: string, index: number, task: AgentRunTask) {
     }
     const missingChildren = Math.max(0, plannedCount - (task.childTasks?.length || 0));
     entries.push(...Array.from({ length: missingChildren }, () => ({ status: "failed" as const, error: task.error || "生成任务失败", taskId: "" })));
-    const nodeIds = entries.map((_, resultIndex) => `output-${runId}-${index}-${resultIndex}`);
-    const sourceNodeIds = canvasTaskSourceNodeIds(task);
+    const nodeIds = entries.map((_, resultIndex) => agentCanvasResultNodeId(runId, index, task, resultIndex));
+    const allSourceNodeIds = canvasTaskSourceNodeIds(task);
     const ops = entries.flatMap((entry, resultIndex) => {
         const id = nodeIds[resultIndex];
+        const sourceNodeIds = allSourceNodeIds.filter((sourceNodeId) => sourceNodeId !== id);
+        const replacing = id === task.replaceNodeId;
         const metadata =
             entry.status === "completed"
-                ? { ...completedMediaMetadata(task, entry.result), agentRunId: runId, agentTaskId: task.id, agentTaskType: task.type, agentGenerationTaskIds: entry.taskId ? [entry.taskId] : [] }
+                ? { ...completedMediaMetadata(task, entry.result), agentRunId: runId, agentTaskId: task.id, agentTaskType: task.type, agentGenerationTaskIds: entry.taskId ? [entry.taskId] : [], ...(replacing ? { agentRedrawRunId: "" } : {}) }
                 : { ...outputMetadata(runId, task, "error"), errorDetails: entry.error, agentGenerationTaskIds: entry.taskId ? [entry.taskId] : [] };
         const nodeOp =
             resultIndex < plannedCount
-                ? { type: "update_node", id, patch: { title: entries.length > 1 ? `${task.title} ${resultIndex + 1}` : task.title }, metadata }
+                ? { type: "update_node", id, ...(replacing ? (entry.status === "completed" ? { archiveVersion: true } : {}) : { patch: { title: entries.length > 1 ? `${task.title} ${resultIndex + 1}` : task.title } }), metadata }
                 : { type: "add_node", id, nodeType: task.type, title: `${task.title} ${resultIndex + 1}`, position: { x: OUTPUT_COLUMN_X + resultIndex * 380, y: START_Y + index * ROW_GAP }, metadata };
         return [nodeOp, { type: "connect_nodes", fromNodeId: agentCanvasTaskNodeId(runId, index), toNodeId: id }, ...sourceNodeIds.map((sourceNodeId) => ({ type: "connect_nodes", fromNodeId: sourceNodeId, toNodeId: id }))];
     });

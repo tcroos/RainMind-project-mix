@@ -76,6 +76,27 @@ describe("Agent Canvas result operations", () => {
     });
 });
 
+describe("Agent Canvas redraw in place", () => {
+    const snapshot = { nodes: [{ id: "hero", type: "image", metadata: { generated: true, content: "/old.webp", prompt: "旧提示词" } }] };
+
+    it("marks the existing node as redrawing instead of adding a new output node", () => {
+        const task = imageTask({ targetNodeId: "hero", replaceNodeId: "hero", references: [{ nodeId: "hero", type: "image", url: "/old.webp" }] });
+        const ops = planToOps({ foundation: { brief: {}, direction: {} }, deliverables: [] } as never, [task], "run", snapshot);
+        expect(ops.some((op) => op.type === "add_node" && op.id === "hero")).toBe(false);
+        expect(ops).toContainEqual(expect.objectContaining({ type: "update_node", id: "hero", archiveVersion: "seed", metadata: expect.objectContaining({ status: "loading", agentRedrawRunId: "run" }) }));
+        expect(ops.some((op) => op.type === "connect_nodes" && op.fromNodeId === "hero" && op.toNodeId === "hero")).toBe(false);
+    });
+
+    it("writes the result back onto the same node as a new version and keeps the user's title", () => {
+        const task = imageTask({ targetNodeId: "hero", replaceNodeId: "hero", status: "completed", attempts: 1, taskId: "child", result: { url: "https://cdn.example.com/new.png", width: 512, height: 512 } });
+        const output = taskResultOps("run", 0, task);
+        const update = output.ops.find((op) => op.type === "update_node" && op.id === "hero") as Record<string, unknown> | undefined;
+        expect(update).toMatchObject({ archiveVersion: true, metadata: { agentRedrawRunId: "" } });
+        expect(update?.patch).toBeUndefined();
+        expect(output.ops.some((op) => op.type === "add_node")).toBe(false);
+    });
+});
+
 function imageTask(patch: Partial<AgentRunTask>): AgentRunTask {
     return {
         id: "image-task",

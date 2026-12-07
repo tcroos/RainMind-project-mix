@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 import { getNodeSpec } from "../constants";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type ViewportTransform } from "../types";
 import { fitNodeAspectRatio, nodeSizeFromAspect, nodeSizeFromRatio } from "./canvas-node-size";
+import { archiveCanvasNodeVersion, seedCanvasNodeVersion } from "./canvas-node-versions";
 
 export type CanvasAgentOp =
     | {
@@ -19,7 +20,17 @@ export type CanvasAgentOp =
           height?: number;
           metadata?: CanvasNodeMetadata;
       }
-    | { type: "update_node"; id: string; patch?: Partial<CanvasNodeData>; metadata?: CanvasNodeMetadata }
+    | {
+          type: "update_node";
+          id: string;
+          patch?: Partial<CanvasNodeData>;
+          metadata?: CanvasNodeMetadata;
+          /**
+           * 原位替换（重画）：true=替换前的内容存进 metadata.versions，新内容成为最新一版；
+           * "seed"=只把当前内容记成一版（重画开始时用，结果到达前保住原内容与原提示词）。见 utils/canvas-node-versions.ts。
+           */
+          archiveVersion?: boolean | "seed";
+      }
     | { type: "delete_node"; id?: string; ids?: string[]; nodeType?: CanvasNodeType }
     | { type: "delete_connections"; id?: string; ids?: string[]; all?: boolean }
     | { type: "connect_nodes"; id?: string; fromNodeId: string; toNodeId: string }
@@ -95,7 +106,8 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             if (!op.id) return;
             nodes = nodes.map((node) => {
                 if (node.id !== op.id) return node;
-                const updated = { ...node, ...op.patch, metadata: { ...node.metadata, ...op.patch?.metadata, ...op.metadata } };
+                const versions = op.archiveVersion === "seed" ? seedCanvasNodeVersion(node.metadata) : op.archiveVersion ? archiveCanvasNodeVersion(node.metadata, { ...op.patch?.metadata, ...op.metadata }) : undefined;
+                const updated = { ...node, ...op.patch, metadata: { ...node.metadata, ...op.patch?.metadata, ...op.metadata, ...versions } };
                 const naturalWidth = updated.metadata?.naturalWidth;
                 const naturalHeight = updated.metadata?.naturalHeight;
                 if (!isCanvasVisualMedia(updated.type) || !naturalWidth || !naturalHeight || updated.metadata?.freeResize) return updated;
@@ -125,7 +137,7 @@ export function applyCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops?: CanvasA
             connections = op.all ? [] : connections.filter((conn) => !ids.has(conn.id));
         }
         if (op.type === "connect_nodes") {
-            if (!op.fromNodeId || !op.toNodeId) return;
+            if (!op.fromNodeId || !op.toNodeId || op.fromNodeId === op.toNodeId) return;
             const exists = connections.some((conn) => conn.fromNodeId === op.fromNodeId && conn.toNodeId === op.toNodeId);
             const hasNodes = nodes.some((node) => node.id === op.fromNodeId) && nodes.some((node) => node.id === op.toNodeId);
             if (!exists && hasNodes) connections = [...connections, { id: op.id || nanoid(), fromNodeId: op.fromNodeId, toNodeId: op.toNodeId }];
