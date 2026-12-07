@@ -65,14 +65,7 @@ export function AdminSectionNav({
     onMobileClose: () => void;
     currentUser: PublicUser;
 }) {
-    const allowedGroups = adminSectionGroups.map((group) => ({
-        ...group,
-        items: group.items.filter((section) =>
-            section.href
-                ? canAccessAdminSection(currentUser, "announcements")
-                : canAccessAdminSection(currentUser, section.key),
-        ),
-    })).filter((group) => group.items.length);
+    const allowedGroups = adminSectionGroups.map((group) => ({ ...group, items: group.items.filter((section) => canAccessAdminSection(currentUser, section.key)) })).filter((group) => group.items.length);
     const activeGroup = allowedGroups.find((group) => group.items.some((section) => section.key === activeKey));
     const activeGroupTitle = activeGroup?.title;
     const site = usePublicSessionStore((state) => state.payload?.settings?.site) || { title: DEFAULT_SITE_TITLE, logoUrl: "/logo.svg" };
@@ -224,8 +217,8 @@ export const adminSections: AdminSection[] = [
     { key: "backup", label: "数据备份", description: "导出和恢复脱敏业务数据，并区分整库与媒体备份边界。", shortDescription: "导入与恢复", icon: <DatabaseBackup className="size-4" /> },
     { key: "updates", label: "版本更新", description: "集中查看版本更新、更新日志和 GitHub 开源仓库入口。", shortDescription: "升级维护", icon: <ExternalLink className="size-4" /> },
     { key: "announcements", label: "公告通知", description: "发布站内公告，并设置首页或登录后弹窗触达。", shortDescription: "弹窗触达", icon: <Megaphone className="size-4" /> },
-    { key: "announcements" as AdminSectionKey, label: "轮播图管理", description: "管理首页 Banner 的图片、跳转链接和左下角分类胶囊。", shortDescription: "首页轮播", icon: <GalleryVerticalEnd className="size-4" />, href: "/admin/carousel" },
-    { key: "announcements" as AdminSectionKey, label: "合作申请", description: "查看生态联盟入驻申请，跟进处理状态。", shortDescription: "入驻申请", icon: <UserPlus className="size-4" />, href: "/admin/partner-applications" },
+    { key: "carousel", label: "首页轮播", description: "管理首页 Banner 的图片、跳转链接和分类胶囊。", shortDescription: "首页轮播", icon: <GalleryVerticalEnd className="size-4" /> },
+    { key: "partnerApplications", label: "合作申请", description: "查看生态联盟入驻申请，跟进处理状态。", shortDescription: "入驻申请", icon: <UserPlus className="size-4" /> },
     { key: "works", label: "作品管理", description: "审核用户发布版本，处理驳回、公开预览和作品下架。", shortDescription: "审核与下架", icon: <GalleryVerticalEnd className="size-4" /> },
     { key: "prompts", label: "提示词运营", description: "维护用户端提示词库展示的公共提示词。", shortDescription: "公共资产", icon: <KeyRound className="size-4" /> },
     { key: "adminHelp", label: "使用文档", description: "查看后台配置顺序、运营操作、检查项和风险提示。", shortDescription: "配置与运营", icon: <BookOpen className="size-4" /> },
@@ -239,7 +232,7 @@ export const adminSectionGroups: AdminSectionGroup[] = [
     { title: "上游配置", items: sectionsFor(["channels", "skills"]) },
     { title: "系统管理", items: sectionsFor(["site", "settings", "accountDeletion"]) },
     { title: "存储与备份", items: sectionsFor(["mediaStorage", "externalStorage", "backup"]) },
-    { title: "内容运营", items: [...sectionsFor(["works", "announcements", "prompts"]), adminSections.find((x) => x.href === "/admin/carousel")!, adminSections.find((x) => x.href === "/admin/partner-applications")!] },
+    { title: "内容运营", items: sectionsFor(["works", "announcements", "prompts", "carousel", "partnerApplications"]) },
     { title: "帮助与支持", items: sectionsFor(["updates", "adminHelp"]) },
 ];
 

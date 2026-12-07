@@ -47,6 +47,8 @@ const loadSkillsSection = () => import("./admin-upstream-sections").then((module
 const loadAnnouncementsSection = () => import("./admin-content-sections").then((module) => module.AdminAnnouncementsSection);
 const loadPromptsSection = () => import("./admin-content-sections").then((module) => module.AdminPromptsSection);
 const loadWorksSection = () => import("@/app/admin/works/components/admin-works-section").then((module) => module.AdminWorksSection);
+const loadCarouselSection = () => import("./admin-carousel-section").then((module) => module.AdminCarouselSection);
+const loadPartnerApplicationsSection = () => import("./admin-partner-applications-section").then((module) => module.AdminPartnerApplicationsSection);
 const loadHelpSection = () => import("./admin-help-section").then((module) => module.AdminHelpSection);
 const loadUsersSection = () => import("./admin-users-section").then((module) => module.AdminUsersSection);
 const loadLogsSection = () => import("./admin-logs-section").then((module) => module.AdminLogsSection);
@@ -74,6 +76,8 @@ const sectionLoaders: Partial<Record<AdminSectionKey, () => Promise<unknown>>> =
     announcements: loadAnnouncementsSection,
     prompts: loadPromptsSection,
     works: loadWorksSection,
+    carousel: loadCarouselSection,
+    partnerApplications: loadPartnerApplicationsSection,
     adminHelp: loadHelpSection,
     users: loadUsersSection,
     logs: loadLogsSection,
@@ -101,6 +105,8 @@ const AdminSkillsSection = dynamic(loadSkillsSection, { loading: AdminSectionLoa
 const AdminAnnouncementsSection = dynamic(loadAnnouncementsSection, { loading: AdminSectionLoading });
 const AdminPromptsSection = dynamic(loadPromptsSection, { loading: AdminSectionLoading });
 const AdminWorksSection = dynamic(loadWorksSection, { loading: AdminSectionLoading });
+const AdminCarouselSection = dynamic(loadCarouselSection, { loading: AdminSectionLoading });
+const AdminPartnerApplicationsSection = dynamic(loadPartnerApplicationsSection, { loading: AdminSectionLoading });
 const AdminHelpSection = dynamic(loadHelpSection, { loading: AdminSectionLoading });
 const AdminUsersSection = dynamic(loadUsersSection, { loading: AdminSectionLoading });
 const AdminLogsSection = dynamic(loadLogsSection, { loading: AdminSectionLoading });
@@ -253,6 +259,8 @@ export function AdminDashboard(props: AdminDashboardProps) {
                     {activeSection === "cdk" ? <AdminCdkSection controller={controller} /> : null}
                     {activeSection === "announcements" ? <AdminAnnouncementsSection controller={controller} /> : null}
                     {activeSection === "works" ? <AdminWorksSection /> : null}
+                    {activeSection === "carousel" ? <AdminCarouselSection /> : null}
+                    {activeSection === "partnerApplications" ? <AdminPartnerApplicationsSection /> : null}
                     {activeSection === "prompts" ? <AdminPromptsSection controller={controller} /> : null}
                     {activeSection === "users" ? <AdminUsersSection controller={controller} /> : null}
                     {activeSection === "logs" ? <AdminLogsSection controller={controller} /> : null}

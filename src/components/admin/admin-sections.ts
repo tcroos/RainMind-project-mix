@@ -26,6 +26,8 @@ export const ADMIN_SECTION_KEYS = [
     "logs",
     "generationOperations",
     "prompts",
+    "carousel",
+    "partnerApplications",
     "adminHelp",
 ] as const;
 
@@ -56,6 +58,8 @@ export const ADMIN_SECTION_PERMISSIONS: Record<AdminSectionKey, readonly AdminPe
     announcements: ["content.manage"],
     works: ["content.manage"],
     prompts: ["content.manage"],
+    carousel: ["content.manage"],
+    partnerApplications: ["content.manage"],
     updates: [],
     adminHelp: [],
 };

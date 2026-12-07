@@ -21,9 +21,20 @@ const SLIDES: Slide[] = [
 
 const AUTOPLAY_MS = 5000;
 
+const CACHE_KEY = "rainmind-carousel-slides";
+
 export function CreateBannerCarousel() {
-    // 后台配置的轮播项；未加载/未配置时用内置默认三条
-    const [slides, setSlides] = useState<Slide[]>(SLIDES);
+    // 首屏从本地缓存读取上次配置（避免闪内置旧图）；随后用服务端配置覆盖
+    const [slides, setSlides] = useState<Slide[]>(() => {
+        if (typeof window === "undefined") return [];
+        try {
+            const cached = window.localStorage.getItem(CACHE_KEY);
+            const parsed = cached ? (JSON.parse(cached) as Slide[]) : [];
+            return Array.isArray(parsed) && parsed.length ? parsed : [];
+        } catch {
+            return [];
+        }
+    });
     const [active, setActive] = useState(0);
     const pausedRef = useRef(false);
 
@@ -33,10 +44,10 @@ export function CreateBannerCarousel() {
             .then((res) => (res.ok ? res.json() : null))
             .then((payload) => {
                 const list = payload?.config?.slides;
-                if (alive && Array.isArray(list) && list.length) {
-                    setSlides(list as Slide[]);
-                    setActive(0);
-                }
+                if (!alive || !Array.isArray(list) || !list.length) return;
+                setSlides(list as Slide[]);
+                setActive(0);
+                try { window.localStorage.setItem(CACHE_KEY, JSON.stringify(list)); } catch { /* ignore */ }
             })
             .catch(() => {});
         return () => { alive = false; };
@@ -52,7 +63,9 @@ export function CreateBannerCarousel() {
         return () => window.clearInterval(timer);
     }, [count]);
 
-    if (!count) return null;
+    if (!count) {
+        return <section className="mt-26 w-full sm:mt-26" aria-roledescription="carousel" aria-label="活动与推荐"><div className="relative mx-auto aspect-[16/7] w-full animate-pulse rounded-[14px] bg-[var(--surface-soft)] sm:aspect-[56/10]" /></section>;
+    }
 
     return (
         <section className="mt-26 w-full sm:mt-26" aria-roledescription="carousel" aria-label="活动与推荐" data-testid="create-banner-carousel">
