@@ -243,7 +243,8 @@ export async function reflectionInput(
     }
     const reply = run.pendingCanvasPlan?.reply || "";
     const selfCheck = selfCheckIssueLines(run);
-    const text = [`用户的要求：${(run.publicPrompt || run.prompt).slice(0, 1500)}`, reply ? `你之前对用户说的计划：${reply.slice(0, 600)}` : "", `任务与结果：\n${lines.join("\n\n")}`, selfCheck ? `完成后的看图自检发现：\n${selfCheck}\n请在评价里如实提到这些问题。` : "", images.length ? `共附上 ${images.length} 张结果图片，顺序与上面的编号一致。` : ""].filter(Boolean).join("\n\n");
+    const steered = steeredIntentLines(run);
+    const text = [`用户的要求：${(run.publicPrompt || run.prompt).slice(0, 1500)}`, steered, reply ? `你之前对用户说的计划：${reply.slice(0, 600)}` : "", `任务与结果：\n${lines.join("\n\n")}`, selfCheck ? `完成后的看图自检发现：\n${selfCheck}\n请在评价里如实提到这些问题。` : "", images.length ? `共附上 ${images.length} 张结果图片，顺序与上面的编号一致。` : ""].filter(Boolean).join("\n\n");
     return { text, images };
 }
 
@@ -253,6 +254,16 @@ export function reflectionImageUrls(result: unknown) {
         const preferred = preferredMediaUrl(item);
         return preferred ? [preferred] : [];
     });
+}
+
+/**
+ * 规划中途的插话（已被规划读到的）：最初的要求可能已被改掉（例如「改成竖版」「不要猫了」），
+ * 复盘必须按插话修正后的最终意图评价，而不是按最初那句话。
+ */
+export function steeredIntentLines(run: Pick<AgentRun, "steers">) {
+    const applied = (run.steers || []).filter((steer) => steer.appliedAt && steer.text.trim()).slice(-5);
+    if (!applied.length) return "";
+    return [`用户在规划过程中追加或修改了要求（按时间顺序，后面的覆盖前面的，也覆盖上面最初的要求）：`, ...applied.map((steer, index) => `${index + 1}. ${steer.text.trim().slice(0, 300)}`), "评价时以这些修改后的最终意图为准，不要按被改掉的旧要求评价。"].join("\n");
 }
 
 function selfCheckIssueLines(run: AgentRun) {

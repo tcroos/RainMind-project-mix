@@ -62,6 +62,18 @@ describe("执行后复盘发言", () => {
         expect(text).toContain("失败：上游超时");
     });
 
+    it("复盘输入带上规划中已生效的插话，按修改后的最终意图评价（未生效的插话不算）", async () => {
+        const steered = run({ steers: [{ id: "s1", text: "改成竖版海报", createdAt: 1, appliedAt: 2 }, { id: "s2", text: "背景换成白天", createdAt: 3, appliedAt: 4 }, { id: "s3", text: "还没读到的", createdAt: 5 }] } as Partial<AgentRun>);
+        const { text } = await reflectionInput(steered, "http://x", "", async () => "");
+        expect(text).toContain("1. 改成竖版海报");
+        expect(text).toContain("2. 背景换成白天");
+        expect(text).toContain("以这些修改后的最终意图为准");
+        expect(text).not.toContain("还没读到的");
+        expect(text.indexOf("改成竖版海报")).toBeLessThan(text.indexOf("任务与结果"));
+        const plain = await reflectionInput(run(), "http://x", "", async () => "");
+        expect(plain.text).not.toContain("追加或修改了要求");
+    });
+
     it("成功：started → 流式正文（id=reflection）→ completed(suggestions)，返回发言与计费", async () => {
         const events: Array<{ type: string; data?: unknown }> = [];
         const request = vi.fn(async (input: StructuredTextRequest) => {
