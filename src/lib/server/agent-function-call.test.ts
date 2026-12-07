@@ -137,3 +137,12 @@ describe("计划漏填 objective", () => {
         expect((error as AgentPlanInvalidError).detail).toContain("缺少 objective");
     });
 });
+
+describe("决策摘要不完整", () => {
+    it("丢掉缺字段的决策条目，计划照常可用", async () => {
+        const refund = vi.fn().mockResolvedValue(undefined);
+        const plan = await parseAgentPlanCall({ arguments: JSON.stringify({ intent: "generation", objective: "白天水彩海报", reply: "好", decisions: [{ label: "风格转向", value: "", reason: "" }, { label: "画幅", value: "3:4", reason: "竖版海报" }], deliverables: [{ id: "a", title: "海报", type: "image", prompt: "水彩城市", count: 1 }] }) }, refund);
+        expect(plan.decisions).toEqual([{ label: "画幅", value: "3:4", reason: "竖版海报" }]);
+        expect(refund).not.toHaveBeenCalled();
+    });
+});

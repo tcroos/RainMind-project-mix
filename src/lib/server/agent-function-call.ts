@@ -55,8 +55,11 @@ export async function parseAgentPlanCall(
         const briefObjective = raw.foundation && typeof raw.foundation === "object" ? (raw.foundation as { brief?: { objective?: unknown } }).brief?.objective : undefined;
         const fallbackObjective = typeof briefObjective === "string" && briefObjective.trim() ? briefObjective.trim() : typeof raw.reply === "string" && raw.reply.trim() ? raw.reply.trim().split(/[。！!\n]/u)[0]!.slice(0, 120) : "";
         const objective = conversationFallback?.objective || (typeof raw.objective === "string" && raw.objective.trim() ? raw.objective : fallbackObjective || (conversation ? "普通对话" : ""));
+        // 决策摘要只是展示用：缺 label / value / reason 的条目直接丢掉，不因此让整轮计划作废（实测插话重规划时出现过空 value）。
+        const decisions = Array.isArray(raw.decisions) ? raw.decisions.filter((item) => { const entry = item as Record<string, unknown> | null; return Boolean(entry && [entry.label, entry.value, entry.reason].every((field) => typeof field === "string" && field.trim())); }) : raw.decisions;
         const plan: unknown = {
             ...raw,
+            ...(Array.isArray(raw.decisions) ? { decisions } : {}),
             objective,
             ...(options?.allowProjectHandoff === false ? { projectHandoff: undefined } : {}),
             ...(conversation
