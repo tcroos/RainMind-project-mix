@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createIncrementalPlanParser, type AgentPlanDraftItem } from "./agent-plan-stream-parser";
+import { agentPlanDraftItem, createIncrementalPlanParser, type AgentPlanDraftItem } from "./agent-plan-stream-parser";
 
 const plan = {
     intent: "generation",
@@ -74,5 +74,15 @@ describe("create_agent_plan 增量解析", () => {
             { kind: "deliverable", index: 0, title: "好" },
             { kind: "deliverable", index: 2, title: "也好" },
         ]);
+    });
+});
+
+describe("画布操作草稿条目显示节点名称而不是短 ID", () => {
+    it("删除节点优先用 confirmNodeTitles，其次按快照解析，最后才是短 ID", () => {
+        expect(agentPlanDraftItem("canvasAction", 0, { action: "delete_nodes", nodeIds: ["n2", "n3"], confirmNodeTitles: ["旧海报", "草稿文案"] })?.title).toBe("「旧海报」、「草稿文案」");
+        expect(agentPlanDraftItem("canvasAction", 0, { action: "delete_nodes", nodeIds: ["n2"] }, (id) => (id === "n2" ? "旧海报" : undefined))?.title).toBe("「旧海报」");
+        expect(agentPlanDraftItem("canvasAction", 0, { action: "delete_nodes", nodeIds: ["n9"] })?.title).toBe("n9");
+        // update_node 仍以新内容 / 标题为主
+        expect(agentPlanDraftItem("canvasAction", 0, { action: "update_node", nodeIds: ["n2"], content: "新文案" }, () => "旧海报")?.title).toBe("新文案");
     });
 });

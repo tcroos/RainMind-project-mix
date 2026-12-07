@@ -115,7 +115,7 @@ export function createIncrementalPlanParser(onItem: (item: AgentPlanDraftItem) =
 }
 
 /** 把一个完整的计划元素转成草稿展示条目（类型 + 标题/提示词前 80 字 + 序号）；结构不对时返回 undefined。 */
-export function agentPlanDraftItem(kind: AgentPlanDraftKind, index: number, value: unknown): AgentPlanDraftItem | undefined {
+export function agentPlanDraftItem(kind: AgentPlanDraftKind, index: number, value: unknown, nodeTitle?: (id: string) => string | undefined): AgentPlanDraftItem | undefined {
     const item = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
     if (!item) return undefined;
     if (kind === "decision") {
@@ -133,7 +133,11 @@ export function agentPlanDraftItem(kind: AgentPlanDraftKind, index: number, valu
     const action = text(item.action);
     if (!action) return undefined;
     const nodeIds = Array.isArray(item.nodeIds) ? item.nodeIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim())).slice(0, 6) : [];
-    const title = text(item.title) || text(item.content) || text(item.instruction) || nodeIds.join("、") || [text(item.fromNodeId), text(item.toNodeId)].filter(Boolean).join(" → ") || (action === "arrange_nodes" ? "整理全部节点" : "");
+    // 节点用画布上显示的名称（删除确认要求模型逐个写出 confirmNodeTitles），没有时按快照解析，最后才退回短 ID（n2）。
+    const confirmTitles = Array.isArray(item.confirmNodeTitles) ? item.confirmNodeTitles.filter((title): title is string => typeof title === "string" && Boolean(title.trim())).slice(0, 6) : [];
+    const nodeNames = confirmTitles.length ? confirmTitles.map((title) => `「${title.trim()}」`) : nodeIds.map((id) => (nodeTitle?.(id) ? `「${nodeTitle(id)}」` : id));
+    const named = action === "delete_nodes" || action === "move_nodes" || action === "group_nodes" || action === "arrange_nodes" || action === "read_nodes";
+    const title = (named ? nodeNames.join("、") : "") || text(item.title) || text(item.content) || text(item.instruction) || nodeNames.join("、") || [text(item.fromNodeId), text(item.toNodeId)].filter(Boolean).join(" → ") || (action === "arrange_nodes" ? "整理全部节点" : "");
     return { kind, index, type: action, title: clip(title) };
 }
 

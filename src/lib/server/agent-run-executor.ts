@@ -512,7 +512,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         }
         // 草稿只是展示：校验（及修复）通过后用正式计划替换前端的计划草稿，再发出正式计划事件。
         if (planningEvents) {
-            await planningEvents.planDraftReset("final", agentPlanDraftItemsFromPlan(plan));
+            await planningEvents.planDraftReset("final", agentPlanDraftItemsFromPlan(plan, claimed.snapshot));
             await planningEvents.flush();
         }
         // 本轮工作流状态：计划给出的阶段与上一轮合并；进行中却没再填写 = 用户换了话题，工作流结束。
@@ -711,8 +711,10 @@ export function readNodesObservationText(view: PlannerCanvasView, nodeIds: strin
 }
 
 /** 正式计划的展示条目（与流式草稿同一格式），用于替换前端草稿。 */
-function agentPlanDraftItemsFromPlan(plan: AgentPlan) {
+function agentPlanDraftItemsFromPlan(plan: AgentPlan, snapshot?: unknown) {
     const items: AgentPlanDraftItem[] = [];
+    const nodes = snapshot ? agentRunCanvasSnapshot(snapshot).nodes : [];
+    const nodeTitle = (id: string) => nodes.find((node) => node.id === id || node.ref === id)?.title || undefined;
     (plan.decisions || []).forEach((item, index) => {
         const draft = agentPlanDraftItem("decision", index, item);
         if (draft) items.push(draft);
@@ -722,7 +724,7 @@ function agentPlanDraftItemsFromPlan(plan: AgentPlan) {
         if (draft) items.push(draft);
     });
     (plan.canvasActions || []).forEach((item, index) => {
-        const draft = agentPlanDraftItem("canvasAction", index, item);
+        const draft = agentPlanDraftItem("canvasAction", index, item, nodeTitle);
         if (draft) items.push(draft);
     });
     return items.slice(0, 30);
