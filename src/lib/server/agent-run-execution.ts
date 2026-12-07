@@ -43,6 +43,8 @@ export { acceptsMediaReference, mergeTaskReferences, requestedTextLimit, reviewC
 import { taskResultItems } from "./agent-run-execution-helpers";
 
 class AgentChildTaskTerminalError extends Error {}
+export const AGENT_TASK_QUEUED_MESSAGE = "排队中：同时生成的任务已达上限，前面的完成后自动开始";
+
 class AgentChildTaskDeferredError extends Error {
     constructor(
         message: string,
@@ -618,11 +620,21 @@ async function reviewTaskInputs(run: AgentRun, origin: string, cookie: string) {
 }
 
 /**
+ * 分路同时跑的路数：不超过 Agent 并发，也不超过这批视觉任务各自类型的用户并发（如视频 2 路），
+ * 否则多出来的一路提交时会被「当前用户视频任务已达到并发上限」拒掉。
+ */
+export function laneConcurrency(limits: { agent?: number; image?: number; video?: number; audio?: number; text?: number }, tasks: Array<Pick<AgentRunTask, "type">>) {
+    const types = Array.from(new Set(tasks.map((task) => task.type).filter((type) => type === "image" || type === "video")));
+    const typeLimit = types.length ? Math.min(...types.map((type) => limits[type] || 1)) : Infinity;
+    return Math.max(1, Math.min(limits.agent || 1, typeLimit));
+}
+
+/**
  * 并行分路执行一批就绪任务：最多 generationConcurrency.agent 路同时跑，一路空出来就拉起下一个刚满足依赖的任务。
  * 未报价的依赖视频不在这里领取（交回外层先报价确认）。任何一路需要人工确认（needs_review）或等待（deferred）后不再领新任务。
  */
 async function runTaskLanes(runId: string, initial: AgentRunTask[], origin: string, cookie: string, executionId: string, settings: Awaited<ReturnType<typeof getAuthSettings>>): Promise<LaneResult[]> {
-    const concurrency = Math.max(1, settings.generationConcurrency.agent || 1);
+    const concurrency = laneConcurrency(settings.generationConcurrency, initial);
     const seen = new Set<string>();
     const queue = [...initial];
     const next = async (): Promise<AgentRunTask | undefined> => {
@@ -993,6 +1005,8 @@ export async function dispatchTask(task: AgentRunTask, origin: string, cookie: s
                 context: { ...context, clientRequestId: `${run.clientRequestId}:${task.id}:${attempt}:${index + 1}` },
             };
             const response = await fetchInternalApi(`${origin}${path}`, { method: "POST", headers: runtimeRequestHeaders(cookie, { "Content-Type": "application/json" }), body: JSON.stringify(bodyForCopy), cache: "no-store" });
+            // 用户同类任务已到并发上限（429）：不算失败，本路先排队，执行循环稍后再提交。
+            if (response.status === 429) throw new AgentChildTaskDeferredError(AGENT_TASK_QUEUED_MESSAGE);
             if (!response.ok) throw new Error((await response.text()) || "生成任务创建失败");
             const payload = (await response.json()) as { task?: { id?: string } };
             const createdTaskId = payload.task?.id;

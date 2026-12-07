@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { directAgentPlan, directGenerationPreferences, normalizeTasks, planToOps, readFunctionCallResult, taskResultOps } from "./agent-run-execution";
+import { directAgentPlan, directGenerationPreferences, laneConcurrency, normalizeTasks, planToOps, readFunctionCallResult, taskResultOps } from "./agent-run-execution";
 import { agentSurfaceImageSize, normalizeCanvasPlanForSelection, resolveAgentTaskRatio } from "./agent-run-task-input";
 
 describe("directAgentPlan", () => {
@@ -436,5 +436,16 @@ describe("directCanvasTextContent（画布文本节点直接写入 vs 交给文�
         expect(directCanvasTextContent(text(`把文字节点的标题设为“正在生成中”`))).toBe("正在生成中");
         expect(directCanvasTextContent(text(`在画布上加一个文字节点，内容写成 夏日特饮${edit}`))).toBe("夏日特饮");
         expect(directCanvasTextContent(text(`画布上新建便签，显示「明天 10 点开会」\n\n严格输出要求：只输出正文`))).toBe("明天 10 点开会");
+    });
+});
+
+describe("分路并发不超过同类任务的用户并发", () => {
+    it("视频 6 路、Agent 并发 4、视频并发 2 → 同时 2 路；纯图片按图片并发；混合取较小", () => {
+        const video = Array.from({ length: 6 }, () => ({ type: "video" as const }));
+        expect(laneConcurrency({ agent: 4, image: 4, video: 2 }, video)).toBe(2);
+        expect(laneConcurrency({ agent: 2, image: 4, video: 2 }, [{ type: "image" }, { type: "image" }])).toBe(2);
+        expect(laneConcurrency({ agent: 4, image: 3, video: 2 }, [{ type: "image" }, { type: "video" }])).toBe(2);
+        expect(laneConcurrency({ agent: 4 }, [{ type: "text" }])).toBe(4);
+        expect(laneConcurrency({ agent: 0, video: 0 }, video)).toBe(1);
     });
 });
