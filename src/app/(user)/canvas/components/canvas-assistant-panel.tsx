@@ -141,6 +141,8 @@ export function CanvasAssistantPanel({
     const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
     const [smartPlanning, setSmartPlanning] = useState(true);
     const [generationPreferences, setGenerationPreferences] = useState<CreativeGenerationPreferences>({});
+    /** 还没有对话时设置的「自动执行」（第一条消息创建对话时带上）。 */
+    const [draftRiskPolicy, setDraftRiskPolicy] = useState<CanvasAssistantSession["riskPolicy"]>();
     const [runStatesBySession, setRunStatesBySession] = useState<CanvasAssistantRunStates>({});
     const runStatesRef = useRef(runStatesBySession);
     runStatesRef.current = runStatesBySession;
@@ -391,7 +393,8 @@ export function CanvasAssistantPanel({
 
     const sendMessage = async (text: string, savedReferences?: CanvasAssistantReference[], skillIdOverride?: string) => {
         const skillId = skillIdOverride ?? selectedSkillId;
-        const session = activeSession || createSession();
+        // 还没有对话时先打开的「自动执行」记在 draftRiskPolicy 上，随新对话一起保存。
+        const session = activeSession || { ...createSession(), ...(draftRiskPolicy ? { riskPolicy: draftRiskPolicy } : {}) };
         if (!activeSession) {
             commitSessionState([session], session.id);
         }
@@ -1052,7 +1055,7 @@ export function CanvasAssistantPanel({
                                 middle={
                                     <div className="flex min-w-0 items-center gap-1.5">
                                         <CanvasAgentGenerationSettings preferences={generationPreferences} models={selectedModels} onChange={setGenerationPreferences} />
-                                        <CanvasAgentAutoExecute policy={activeSession?.riskPolicy} disabled={!activeSession} onChange={(riskPolicy) => activeSession && updateSession(activeSession.id, (current) => ({ ...current, riskPolicy }))} />
+                                        <CanvasAgentAutoExecute policy={activeSession ? activeSession.riskPolicy : draftRiskPolicy} onChange={(riskPolicy) => (activeSession ? updateSession(activeSession.id, (current) => ({ ...current, riskPolicy })) : setDraftRiskPolicy(riskPolicy))} />
                                     </div>
                                 }
                                 onSelectSkill={(skill) => setSelectedSkillId(skill.id)}

@@ -18,8 +18,8 @@ describe("对话级「自动执行」", () => {
         expect(updateCanvasAgentRiskPolicy(on, { maxAutoPoints: Number.NaN }).maxAutoPoints).toBe(50);
     });
 
-    it("按钮文案带阈值", () => {
-        expect(canvasAgentRiskPolicyLabel(undefined)).toBe("自动");
-        expect(canvasAgentRiskPolicyLabel({ autoExecuteCostly: true, maxAutoPoints: 100 })).toBe("自动 ≤100");
+    it("按钮文案：关闭只显示图标，打开显示阈值", () => {
+        expect(canvasAgentRiskPolicyLabel(undefined)).toBe("");
+        expect(canvasAgentRiskPolicyLabel({ autoExecuteCostly: true, maxAutoPoints: 100 })).toBe("≤100");
     });
 });

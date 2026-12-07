@@ -23,7 +23,8 @@ export function updateCanvasAgentRiskPolicy(current: unknown, patch: Partial<Cre
     return { autoExecuteCostly: patch.autoExecuteCostly ?? base.autoExecuteCostly, maxAutoPoints: Number.isFinite(points) ? Math.min(CREATIVE_RUN_MAX_AUTO_POINTS, Math.max(0, Math.round(points))) : base.maxAutoPoints };
 }
 
+/** 工具行按钮上的短文案：关闭时只显示闪电图标（空串），打开时显示阈值点数（工具行很窄，完整说明在提示与弹层里）。 */
 export function canvasAgentRiskPolicyLabel(value: unknown) {
     const policy = canvasAgentRiskPolicy(value);
-    return policy.autoExecuteCostly ? `自动 ≤${policy.maxAutoPoints}` : "自动";
+    return policy.autoExecuteCostly ? `≤${policy.maxAutoPoints}` : "";
 }
