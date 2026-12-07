@@ -149,6 +149,34 @@ describe("Agent 对话时间线", () => {
         expect(split.timeline?.map((item) => item.kind)).toEqual(["task", "note", "task"]);
     });
 
+    it("并行分路：task.lane / task.self_check 原地更新每路阶段与自检，分路卡仍按计划顺序；自动执行记一条备注", () => {
+        const lane = (index: number, phase: string, retries = 0) => ({ index, total: 3, concurrency: 2, phase, retries });
+        const state = run([
+            { id: 1, type: "canvas.ops", data: { ops: [], reply: "三个镜头并行生成", quoteConfirmed: true, autoApproved: { points: 9, maxAutoPoints: 50 } } },
+            { id: 2, type: "task.lane", data: { taskId: "s2", taskIndex: 1, title: "镜头2", type: "video", status: "ready", lane: lane(1, "refine") } },
+            { id: 3, type: "task.lane", data: { taskId: "s1", taskIndex: 0, title: "镜头1", type: "video", status: "ready", lane: lane(0, "generate") } },
+            { id: 4, type: "task.failed", data: { taskId: "s2", taskIndex: 1, title: "镜头2", type: "video", error: "上游超时", lane: lane(1, "generate") } },
+            { id: 5, type: "task.lane", data: { taskId: "s2", taskIndex: 1, title: "镜头2", type: "video", status: "failed", lane: lane(1, "failed") } },
+            { id: 6, type: "task.completed", data: { taskId: "s1", taskIndex: 0, title: "镜头1", type: "video", lane: lane(0, "generate") } },
+            { id: 7, type: "task.self_check", data: { taskId: "s1", taskIndex: 0, status: "completed", lane: lane(0, "check"), selfCheck: { status: "failed", issues: ["服装颜色与参考不一致"], round: 1 } } },
+            { id: 8, type: "task.lane", data: { taskId: "s3", taskIndex: 2, title: "镜头3", type: "image", status: "ready", lane: lane(2, "retry", 1) } },
+        ]);
+        expect(state.timeline?.[0]).toMatchObject({ kind: "text", key: "text:reply" });
+        expect(state.timeline?.[1]).toMatchObject({ kind: "note", text: "已按「自动执行」直接开始生成（报价 9 点，不超过 50 点阈值）" });
+        const tasks = state.timeline!.filter((item) => item.kind === "task");
+        expect(tasks.map((item) => (item.kind === "task" ? [item.title, item.status, item.lane?.phase, item.lane?.index] : []))).toEqual([
+            ["镜头1", "done", "check", 0],
+            ["镜头2", "failed", "failed", 1],
+            ["镜头3", "running", "retry", 2],
+        ]);
+        expect(tasks[0]).toMatchObject({ selfCheck: { status: "failed", issues: ["服装颜色与参考不一致"], round: 1 } });
+        expect(tasks[1]).toMatchObject({ error: "上游超时" });
+        expect(tasks[2]).toMatchObject({ lane: { retries: 1, concurrency: 2, total: 3 } });
+        // 单独的 run.quote.auto_approved（执行中依赖视频）也记备注
+        const later = run([{ id: 1, type: "run.quote.auto_approved", data: { taskId: "v", points: 4, maxAutoPoints: 10 } }]);
+        expect(later.timeline).toEqual([{ kind: "note", key: "note:auto-approved:v", text: "已按「自动执行」直接开始生成（报价 4 点，不超过 10 点阈值）" }]);
+    });
+
     it("重放与逐条去重得到同一条时间线；run.planning 重新开始时清空", () => {
         const once = run(flow);
         const duplicated = run([...flow.slice(0, 8), ...flow.slice(2, 8), ...flow.slice(8)]);

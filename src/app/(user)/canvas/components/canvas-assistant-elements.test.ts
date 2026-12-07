@@ -105,7 +105,9 @@ describe("Canvas Agent current-turn references", () => {
         expect(controlsSource).toContain('compact ? "max-w-[280px]"');
         expect(controlsSource).toContain('compact ? "max-h-40"');
         expect(toolbar.indexOf("{left}")).toBeLessThan(toolbar.indexOf('"发送"'));
-        expect(assistantSource.indexOf("middle={<CanvasAgentGenerationSettings")).toBeGreaterThan(assistantSource.indexOf("<CreativeAgentControls"));
+        expect(assistantSource.indexOf("<CanvasAgentGenerationSettings")).toBeGreaterThan(assistantSource.indexOf("<CreativeAgentControls"));
+        // 「自动执行」紧跟在生成参数之后（同在 middle 槽里）
+        expect(assistantSource.indexOf("<CanvasAgentAutoExecute")).toBeGreaterThan(assistantSource.indexOf("<CanvasAgentGenerationSettings"));
         expect(controls.indexOf("skillOpen")).toBeLessThan(controls.indexOf("smartPlanning"));
         expect(controls.indexOf("smartPlanning")).toBeLessThan(controls.indexOf("modelOpen"));
         expect(controls.indexOf("modelOpen")).toBeLessThan(controls.indexOf("{middle}"));

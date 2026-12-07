@@ -312,6 +312,8 @@ export type CanvasAssistantSession = {
     messages: CanvasAssistantMessage[];
     createdAt: string;
     updatedAt: string;
+    /** 本对话的「自动执行」：计价生成合计不超过阈值时直接开始（破坏性操作始终确认）。 */
+    riskPolicy?: { autoExecuteCostly: boolean; maxAutoPoints: number };
 };
 
 export type ConnectionHandle = {

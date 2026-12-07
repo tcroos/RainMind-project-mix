@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { canvasFullReadSnapshot, normalizeAgentRunCanvasSnapshot } from "./agent-run-canvas-snapshot";
-import { executePlannerReadTool, loadPlannerCanvasView, plannerToolCallSummary, type PlannerCanvasView } from "./agent-planner-tools";
+import { agentPlannerTools, executePlannerReadTool, loadPlannerCanvasView, plannerToolCallSummary, type PlannerCanvasView } from "./agent-planner-tools";
 
 const longText = "很长的文案".repeat(300);
 const submission = {
@@ -111,5 +111,28 @@ describe("规划只读工具的数据来源", () => {
         expect(plannerToolCallSummary("view_images", JSON.stringify({ nodeIds: ["n1"] }))).toBe("查看 1 张节点图片：n1");
         const unknown: PlannerCanvasView = { source: "submitted", title: "", selectedNodeRefs: [], nodes: [], connections: [], removedNodeRefs: [] };
         return expect(executePlannerReadTool("delete_everything", "{}", { loadView: async () => unknown, loadImage: async () => "" })).resolves.toMatchObject({ ok: false });
+    });
+
+    it("view_media：图片附原图、视频附关键帧（没有时用封面）；模型不能看图时直接拒绝且不取图", async () => {
+        const view = await loadPlannerCanvasView(run());
+        const videoNode = { ...view.nodes.find((node) => node.ref === "n72")!, id: "vid", ref: "n99", type: "video", metadata: { url: "http://127.0.0.1:4010/v.mp4", posterUrl: "http://127.0.0.1:4010/p.png" } };
+        const withVideo = { ...view, nodes: [...view.nodes, videoNode] } as PlannerCanvasView;
+        const loadImage = vi.fn(async (url: string) => `data:image/jpeg;base64,${Buffer.from(url).toString("base64")}`);
+        const loadVideoFrames = vi.fn(async () => ["data:image/jpeg;base64,F1", "data:image/jpeg;base64,F2", "data:image/jpeg;base64,F3"]);
+        const result = await executePlannerReadTool("view_media", JSON.stringify({ nodeIds: ["n1", "n99", "n2"] }), { loadView: async () => withVideo, loadImage, loadVideoFrames });
+        expect(result.ok).toBe(true);
+        expect(result.images).toHaveLength(4);
+        expect(JSON.parse(result.content)).toMatchObject({ attached: [{ ref: "n1", images: "第 1 张" }, { ref: "n99", images: "第 2–4 张", frames: "首 / 中 / 尾关键帧" }], notMedia: ["n2"] });
+
+        const poster = await executePlannerReadTool("view_media", JSON.stringify({ nodeIds: ["n99"] }), { loadView: async () => withVideo, loadImage, loadVideoFrames: async () => [] });
+        expect(JSON.parse(poster.content).attached[0]).toMatchObject({ frames: "封面" });
+
+        loadImage.mockClear();
+        const blind = await executePlannerReadTool("view_media", JSON.stringify({ nodeIds: ["n1"] }), { loadView: async () => withVideo, loadImage, visionSupported: false });
+        expect(blind.ok).toBe(false);
+        expect(blind.summary).toBe("当前模型不能看图");
+        expect(loadImage).not.toHaveBeenCalled();
+        expect(agentPlannerTools(false).map((tool) => tool.name)).toEqual(["read_canvas", "read_nodes"]);
+        expect(agentPlannerTools(true).map((tool) => tool.name)).toContain("view_media");
     });
 });

@@ -76,11 +76,32 @@ describe("画布规划多轮 ReAct 循环", () => {
         const { input, stepCalls } = harness([[read("c1")], [read("c2")], [final()]]);
         const result = await runAgentPlanningLoop(input);
         expect(stepCalls).toHaveLength(3);
-        expect(stepCalls[0]!.tools).toEqual(["read_canvas", "read_nodes", "view_images", "create_agent_plan"]);
+        expect(stepCalls[0]!.tools).toEqual(["read_canvas", "read_nodes", "view_images", "view_media", "create_agent_plan"]);
         expect(stepCalls[2]!.forceTool).toBe("create_agent_plan");
-        expect(stepCalls[2]!.tools).toEqual(["read_canvas", "read_nodes", "view_images", "create_agent_plan"]);
+        expect(stepCalls[2]!.tools).toEqual(["read_canvas", "read_nodes", "view_images", "view_media", "create_agent_plan"]);
         expect(stepCalls[2]!.messages.some((message) => message.role === "user" && message.content.includes("只读观察次数已用完"))).toBe(true);
         expect(result.audit).toMatchObject({ forcedFinal: true, observationRounds: 2, rounds: 3 });
+    });
+
+    it("模型不能看图：不提供看图工具、首轮就去掉附图、说明里写明看不到画面，工具执行时 imagesSupported=false", async () => {
+        const withImage: PlanningStepMessage[] = [base[0]!, { ...base[1]!, images: ["data:image/jpeg;base64,AAAA"] }];
+        const { input, stepCalls } = harness([[read("c1")], [final()]], { messages: withImage, visionSupported: false });
+        await runAgentPlanningLoop(input);
+        expect(stepCalls[0]!.tools).toEqual(["read_canvas", "read_nodes", "create_agent_plan"]);
+        expect(stepCalls.every((call) => call.messages.every((message) => !message.images?.length))).toBe(true);
+        expect(stepCalls[0]!.messages[0]!.content).toContain("你当前看不到任何图片或视频画面");
+        expect(stepCalls[0]!.messages[0]!.content).not.toContain("view_media");
+        expect(vi.mocked(input.executeTool).mock.calls[0]![1]).toEqual({ imagesSupported: false });
+    });
+
+    it("看图工具返回的画面（含视频关键帧）随下一条用户消息附上，最多 8 张", async () => {
+        const view: PlanningToolCall = { id: "v1", name: "view_media", arguments: JSON.stringify({ nodeIds: ["n1", "n2"] }) };
+        const frames = Array.from({ length: 10 }, (_, index) => `data:image/jpeg;base64,F${index}`);
+        const { input, stepCalls } = harness([[view], [final()]], { executeTool: vi.fn(async () => ({ ok: true, content: "{}", summary: "已查看", images: frames })) });
+        await runAgentPlanningLoop(input);
+        const attached = stepCalls[1]!.messages.at(-1)!;
+        expect(attached.role).toBe("user");
+        expect(attached.images).toHaveLength(8);
     });
 
     it("强制出计划后网关仍返回读取调用：该轮退费并改用单轮 JSON 规划拿计划", async () => {

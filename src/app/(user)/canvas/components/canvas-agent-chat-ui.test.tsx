@@ -220,6 +220,7 @@ describe("Agent 输入框", () => {
         expect(canvasAgentComposerPlaceholder({ running: true, canSteer: true })).toContain("补充要求");
         expect(canvasAgentComposerPlaceholder({ running: true })).toContain("停止");
         expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true })).toContain("报价");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, destructive: true })).toContain("删除或覆盖");
     });
 });
 

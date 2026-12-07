@@ -46,6 +46,8 @@ import { CanvasNodeType, isCanvasImageNodeType, type CanvasAssistantMessage, typ
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "../utils/canvas-agent-ops";
 import { canvasAgentReferenceAliases, collectCanvasAgentMentionAssets, remapCanvasAgentReferences } from "./canvas-agent-mention";
 import { CanvasAgentGenerationSettings } from "./canvas-agent-generation-settings";
+import { CanvasAgentAutoExecute } from "./canvas-agent-auto-execute";
+import { canvasAgentRunRiskPolicy } from "./canvas-agent-risk-policy";
 import { CanvasAgentVideoConfirmCard, type CanvasAgentVideoRequote } from "./canvas-agent-video-confirm-card";
 import { CreativeRunDeleteConfirmation } from "@/components/agent/creative-run-delete-confirmation";
 
@@ -153,6 +155,8 @@ export function CanvasAssistantPanel({
     /* 「撤销本次」进行中 / 失败提示（按 run） */
     const [undoState, setUndoState] = useState<Record<string, { undoing?: boolean; error?: string }>>({});
     const [generationPreferences, setGenerationPreferences] = useState<CreativeGenerationPreferences>({});
+    /** 还没有对话时设置的「自动执行」（第一条消息创建对话时带上）。 */
+    const [draftRiskPolicy, setDraftRiskPolicy] = useState<CanvasAssistantSession["riskPolicy"]>();
     const [runStatesBySession, setRunStatesBySession] = useState<CanvasAssistantRunStates>({});
     const runStatesRef = useRef(runStatesBySession);
     runStatesRef.current = runStatesBySession;
@@ -403,7 +407,8 @@ export function CanvasAssistantPanel({
 
     const sendMessage = async (text: string, savedReferences?: CanvasAssistantReference[], skillIdOverride?: string) => {
         const skillId = skillIdOverride ?? selectedSkillId;
-        const session = activeSession || (draftBudget !== undefined ? { ...createSession(), budgetPoints: draftBudget } : createSession());
+        // 还没有对话时先设的「本次预算」与打开的「自动执行」记在 draft* 上，随新对话一起保存。
+        const session = activeSession || { ...createSession(), ...(draftBudget !== undefined ? { budgetPoints: draftBudget } : {}), ...(draftRiskPolicy ? { riskPolicy: draftRiskPolicy } : {}) };
         if (!activeSession) {
             commitSessionState([session], session.id);
             setDraftBudget(undefined);
@@ -436,6 +441,7 @@ export function CanvasAssistantPanel({
                 modelIds: smartPlanning ? [] : selectedModelIds,
                 preferences: generationPreferences.mode ? generationPreferences : undefined,
                 ...resolveCanvasAgentRunBudget(session.budgetPoints, defaultBudget),
+                riskPolicy: canvasAgentRunRiskPolicy(session.riskPolicy),
             });
             const run = payload.run;
             createdRunId = run.id;
@@ -1095,7 +1101,7 @@ export function CanvasAssistantPanel({
                         running={isRunning}
                         stopping={stoppingRun}
                         onStop={() => void stopRun()}
-                        placeholder={canvasAgentComposerPlaceholder({ running: isRunning, canSteer, answering: Boolean(pendingQuestion), awaitingConfirmation: activeRunState?.run?.status === "awaiting_confirmation" })}
+                        placeholder={canvasAgentComposerPlaceholder({ running: isRunning, canSteer, answering: Boolean(pendingQuestion), awaitingConfirmation: activeRunState?.run?.status === "awaiting_confirmation", destructive: Boolean(activeRunState?.run?.deleteConfirmation) })}
                         theme={theme}
                         onPromptChange={setPrompt}
                         onSubmit={submit}
@@ -1118,7 +1124,12 @@ export function CanvasAssistantPanel({
                                 models={models}
                                 selectedModels={selectedModels}
                                 smartPlanning={smartPlanning}
-                                middle={<CanvasAgentGenerationSettings preferences={generationPreferences} models={selectedModels} onChange={setGenerationPreferences} />}
+                                middle={
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                        <CanvasAgentGenerationSettings preferences={generationPreferences} models={selectedModels} onChange={setGenerationPreferences} />
+                                        <CanvasAgentAutoExecute policy={activeSession ? activeSession.riskPolicy : draftRiskPolicy} onChange={(riskPolicy) => (activeSession ? updateSession(activeSession.id, (current) => ({ ...current, riskPolicy })) : setDraftRiskPolicy(riskPolicy))} />
+                                    </div>
+                                }
                                 onSelectSkill={(skill) => setSelectedSkillId(skill.id)}
                                 onToggleModel={toggleModel}
                                 onClearModels={enableSmartPlanning}

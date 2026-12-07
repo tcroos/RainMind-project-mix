@@ -58,6 +58,8 @@ export type CanvasAgentChatMessage = {
     processLive?: boolean;
     /** 规划模型写给用户的回复 */
     reply?: string;
+    /** 这条消息对应的 Agent run（分路卡单独重试用） */
+    runId?: string;
 };
 
 export type CanvasAgentResultMedia = { url: string; type: "image" | "video"; title?: string };
@@ -168,7 +170,15 @@ export function AgentChatMessage({
         return (
             <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
                 <div className="min-w-0 w-full max-w-[96%] text-left text-[14.5px] leading-6" style={{ color }}>
-                    <AgentTimeline process={item.process} live={Boolean(item.processLive)} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} onSuggestion={onSuggestion} />
+                    <AgentTimeline
+                        process={item.process}
+                        live={Boolean(item.processLive)}
+                        theme={theme}
+                        resolveResultCard={resolveResultCard}
+                        onLocateNode={onLocateNode}
+                        onSuggestion={onSuggestion}
+                        onRetryTask={onRetryTask && (item.runId || retryRunId) ? (taskId) => onRetryTask(String(item.runId || retryRunId), taskId) : undefined}
+                    />
                     {showExtra ? (
                         <div className="mt-2 min-w-0" style={{ color: isError ? color : theme.node.text }} data-agent-extra={isError ? "error" : "text"}>
                             {isError && item.title ? <div className="text-[13px] font-medium">{item.title}</div> : null}
@@ -859,8 +869,9 @@ export function AgentChatComposer({
 const BRAND_COLOR = "#e2671f";
 
 /** 输入框占位文字随场景变化：新需求 / 回答提问 / 规划中补充要求 / 生成中只能停止 / 等确认。 */
-export function canvasAgentComposerPlaceholder({ running, canSteer, answering, awaitingConfirmation }: { running?: boolean; canSteer?: boolean; answering?: boolean; awaitingConfirmation?: boolean }) {
+export function canvasAgentComposerPlaceholder({ running, canSteer, answering, awaitingConfirmation, destructive }: { running?: boolean; canSteer?: boolean; answering?: boolean; awaitingConfirmation?: boolean; /** 等待确认的是删除 / 覆盖节点，而不是报价 */ destructive?: boolean }) {
     if (!running) return "描述你想在画布上做什么，Shift+Enter 换行";
+    if (awaitingConfirmation && destructive) return "先确认上面要删除或覆盖的节点，或点停止取消这一轮";
     if (awaitingConfirmation) return "先确认上面的报价，或点停止取消这一轮";
     if (answering) return "直接写下你的回答，或补充要求";
     if (canSteer) return "补充要求，Agent 会在下一步读到";

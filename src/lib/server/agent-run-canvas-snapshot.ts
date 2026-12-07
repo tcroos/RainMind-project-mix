@@ -23,6 +23,10 @@ export type AgentRunCanvasSnapshotNode = {
         naturalHeight?: number;
         /** 生成出来的媒体节点（不是用户上传的素材）：重画时原位替换并保留旧版本。 */
         generated?: true;
+        /** 视频节点的封面 / 海报（看图工具在没有 ffmpeg 时用它兜底）。 */
+        posterUrl?: string;
+        /** Agent 产出的节点（metadata.agentRunId）；不是用户自己的节点，覆盖时不需要风险确认。 */
+        agentCreated?: boolean;
     };
 };
 
@@ -83,7 +87,7 @@ export function normalizeAgentRunCanvasSnapshot(snapshot: unknown, authoritative
         // 媒体地址保留在服务端快照里只用于判断「有图」与执行图像工具，规划模型只看到 hasMedia。
         // 以前直接丢掉，导致选中任一节点（包括 Agent 刚生成后自动选中的结果）后，用户说「反推第二张图」时短 ID 解析不到（impl3 端到端发现）。
         if (!keepAll && !retainedNodeIds.has(id) && type !== "config") {
-            if (!INTERNAL_NODE_TYPES.has(type)) nodes.push({ ...normalized, metadata: normalized.metadata.url ? { url: normalized.metadata.url } : {}, outline: true });
+            if (!INTERNAL_NODE_TYPES.has(type)) nodes.push({ ...normalized, metadata: { ...(normalized.metadata.url ? { url: normalized.metadata.url } : {}), ...(normalized.metadata.agentCreated ? { agentCreated: true } : {}) }, outline: true });
             continue;
         }
         nodes.push(normalized);
@@ -187,6 +191,8 @@ function normalizeNode(node: Record<string, unknown>, id: string, type: string, 
             naturalWidth: positiveNumber(metadata.naturalWidth),
             naturalHeight: positiveNumber(metadata.naturalHeight),
             ...(metadata.generated === true ? { generated: true as const } : {}),
+            ...(safeMediaUrl(metadata.posterUrl) || safeMediaUrl(metadata.coverUrl) || safeMediaUrl(metadata.thumbnailUrl) ? { posterUrl: safeMediaUrl(metadata.posterUrl) || safeMediaUrl(metadata.coverUrl) || safeMediaUrl(metadata.thumbnailUrl) } : {}),
+            ...(text(metadata.agentRunId) || metadata.agentCreated === true ? { agentCreated: true } : {}),
         },
     };
 }

@@ -250,6 +250,7 @@ export function assistantMessageToChatMessage(message: CanvasAssistantMessage, o
         text: message.role === "error" ? friendlyAgentError(message.text) : formatAgentMessageText(message.text),
         meta: message.meta,
         detail: message.detail,
+        ...(message.runId ? { runId: message.runId } : {}),
         ...(attachments?.length ? { attachments } : {}),
         ...(message.decisions?.length ? { decisions: message.decisions } : {}),
         ...(message.review ? { review: message.review } : {}),
