@@ -999,6 +999,25 @@ CREATE INDEX IF NOT EXISTS audit_logs_action_idx ON audit_logs (action);
 CREATE INDEX IF NOT EXISTS audit_logs_actor_user_idx ON audit_logs (actor_user_id);
 CREATE INDEX IF NOT EXISTS audit_logs_target_idx ON audit_logs (target_type, target_id);
 
+CREATE TABLE IF NOT EXISTS partner_applications (
+    id text PRIMARY KEY,
+    contact_name text NOT NULL,
+    partner_role text NOT NULL,
+    brand_name text NOT NULL,
+    site_url text,
+    resource_desc text,
+    contact_info text NOT NULL,
+    selected_tags jsonb NOT NULL DEFAULT '[]'::jsonb,
+    status text NOT NULL DEFAULT 'pending',
+    remark text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT partner_applications_status CHECK (status IN ('pending', 'processing', 'processed', 'rejected'))
+);
+
+CREATE INDEX IF NOT EXISTS partner_applications_created_idx ON partner_applications (created_at DESC);
+CREATE INDEX IF NOT EXISTS partner_applications_status_idx ON partner_applications (status);
+
 ${POSTGRESQL_TRIGGER_SCHEMA_SQL}
 
 INSERT INTO schema_migrations (version)
