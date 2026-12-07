@@ -1068,9 +1068,15 @@ export function linkAgentChildTask(run: AgentRun, task: AgentRunTask, taskId: st
     });
 }
 
+const CANVAS_TEXT_REWRITE_INTENT = /改写|重写|扩写|缩写|续写|仿写|润色|翻译|译成|译为|精简|简化|优化|改得|改成更|写得更|变得更|更(?:活泼|正式|简洁|生动|口语|专业|有趣|幽默|温柔|有力|吸引)|风格|语气|口吻|版本|总结|概括|提炼|生成|创作|起草|拟一|想一|编一|列出|扩展|丰富/u;
+
 export function directCanvasTextContent(task: AgentRunTask) {
     if (task.type !== "text") return null;
-    const prompt = task.prompt.split(/\n\n(?:严格输出要求|基于画布已有节点|请保持与以下已完成产物一致)：/u)[0]?.trim() || "";
+    // 截掉执行器追加的内部上下文段（标记后面可能还有修饰语，如「基于画布已有节点进行局部修改：」）。
+    const prompt = task.prompt.split(/\n\n(?:严格输出要求|基于画布已有节点|请保持与以下已完成产物一致|统一创作约束|执行以下已选 Skill 约束|使用本轮画布引用|使用已引用创作资产|以下为内部执行上下文)[^：\n]{0,24}：/u)[0]?.trim() || "";
+    // 改写 / 扩写 / 润色 / 翻译 / 续写等是「让模型写」，不是「把内容设成某句话」，交给文本模型。
+    // 引号里的是用户要放进节点的原话（可能恰好含「版本」「生成」），不参与意图判断。
+    if (CANVAS_TEXT_REWRITE_INTENT.test(prompt.replace(/[“"「『'`][^”"」』'`]{0,500}[”"」』'`]/gu, ""))) return null;
     if (!/(?:文字|文本|内容|文案|标题).{0,16}(?:节点|卡片|便签)|(?:节点|卡片|便签).{0,16}(?:文字|文本|内容|文案|标题)|画布/u.test(prompt)) return null;
     const quoted = prompt.match(/(?:内容|文字|文本|文案|标题)[^“"「『'`]{0,18}(?:写(?:着|成)?|写为|为|是|设置为|设为|改为|改成|填(?:写)?为)[:：\s]*[“"「『'`]([^”"」』'`]{1,500})[”"」』'`]/u);
     if (quoted?.[1]?.trim()) return quoted[1].trim();

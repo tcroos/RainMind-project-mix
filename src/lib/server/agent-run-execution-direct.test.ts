@@ -415,3 +415,26 @@ function generationSettings() {
         generationDefaults: { canvasImageCount: 1, imageSize: "1:1", imageQuality: "high", videoSeconds: 5, videoQuality: "720p", audioVoice: "alloy", audioFormat: "mp3" },
     };
 }
+
+describe("directCanvasTextContent（画布文本节点直接写入 vs 交给文本模型）", () => {
+    const text = (prompt: string) => ({ id: "t1", type: "text", title: "文案", prompt, status: "ready", dependencies: [] }) as never;
+    const edit = "\n\n基于画布已有节点进行局部修改：「宣传语」当前内容：夏日特饮第二杯半价";
+
+    it("改写 / 润色 / 翻译等带内部后缀时交给模型，不把「更活泼的版本」当原文写进节点", async () => {
+        const { directCanvasTextContent } = await import("./agent-run-execution");
+        expect(directCanvasTextContent(text(`把这个文本节点的内容改写成更活泼的版本${edit}`))).toBeNull();
+        expect(directCanvasTextContent(text(`把文本节点内容重写成更正式的语气${edit}`))).toBeNull();
+        expect(directCanvasTextContent(text(`把节点文字润色为广告文案${edit}`))).toBeNull();
+        expect(directCanvasTextContent(text(`把便签内容翻译为英文${edit}`))).toBeNull();
+        expect(directCanvasTextContent(text(`文本节点内容扩写为三段${edit}`))).toBeNull();
+        expect(directCanvasTextContent(text(`把画布上的标题缩写成十个字以内`))).toBeNull();
+    });
+
+    it("明确给出原话时仍直接写入（引号里的「版本」「生成」不算改写意图）；内部后缀不进内容", async () => {
+        const { directCanvasTextContent } = await import("./agent-run-execution");
+        expect(directCanvasTextContent(text(`把文本节点内容改为「第二版本」${edit}`))).toBe("第二版本");
+        expect(directCanvasTextContent(text(`把文字节点的标题设为“正在生成中”`))).toBe("正在生成中");
+        expect(directCanvasTextContent(text(`在画布上加一个文字节点，内容写成 夏日特饮${edit}`))).toBe("夏日特饮");
+        expect(directCanvasTextContent(text(`画布上新建便签，显示「明天 10 点开会」\n\n严格输出要求：只输出正文`))).toBe("明天 10 点开会");
+    });
+});
