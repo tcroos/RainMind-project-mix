@@ -2,6 +2,14 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getTrustedProxyHops } from "@/lib/server/trusted-proxy";
 
 export function proxy(request: NextRequest) {
+    // 合作页是独立的静态运营页，通过 /partner 的 iframe 展示；需允许被同源嵌套与外部 CDN 脚本。
+    if (request.nextUrl.pathname === "/partner.html") {
+        const relaxed = "default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: http:; frame-ancestors 'self';";
+        const response = NextResponse.next();
+        response.headers.set("Content-Security-Policy", relaxed);
+        response.headers.delete("X-Frame-Options");
+        return response;
+    }
     const nonce = crypto.randomUUID().replaceAll("-", "");
     const contentSecurityPolicy = buildContentSecurityPolicy(nonce);
     const requestHeaders = new Headers(request.headers);
