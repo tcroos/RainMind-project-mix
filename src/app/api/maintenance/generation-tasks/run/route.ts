@@ -5,6 +5,7 @@ import { runGenerationTaskRecoveryBatch } from "@/lib/server/generation-task-rec
 import { getNextGenerationTaskDueAt } from "@/lib/server/generation-task-scheduler";
 import { isAuthorizedWorkerRequest, isWorkerTokenConfigured } from "@/lib/server/maintenance-auth";
 import { getInstallStatus } from "@/lib/server/install-status";
+import { recoverInterruptedGenerationWorkOnce } from "@/lib/server/agent-run-boot-recovery";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +16,8 @@ export async function POST(request: Request) {
     if (!isAuthorizedWorkerRequest(request)) return NextResponse.json({ code: 401, data: null, msg: "Worker 认证失败" }, { status: 401 });
     try {
         if (!(await getInstallStatus()).database.schemaReady) return NextResponse.json({ code: 0, data: { claimed: 0 }, msg: "等待初始化数据库" });
+        // 服务重启后第一次被 worker 调用：先释放上一个进程留下的租约，让中断的 Agent run / 子任务立即被重新认领（每进程一次）。
+        await recoverInterruptedGenerationWorkOnce();
         const workerId = request.headers.get("x-vozeb-pro-worker-id")?.trim();
         const result = await runGenerationTaskRecoveryBatch({
             origin: resolveInternalOrigin(new URL(request.url).origin),
