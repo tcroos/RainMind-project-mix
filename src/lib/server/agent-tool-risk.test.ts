@@ -68,6 +68,7 @@ describe("破坏性确认卡", () => {
                 { action: "update_node", nodeIds: ["img"], title: "新标题" },
             ] as never,
             snapshot,
+            "run-1",
         );
         expect(issues).toEqual([]);
         expect(plan.deleteConfirmation?.nodes).toEqual([expect.objectContaining({ id: "mine", title: "我的文案", action: "overwrite" })]);
@@ -81,6 +82,7 @@ describe("破坏性确认卡", () => {
                 { action: "update_node", nodeIds: ["mine"], content: "新正文" },
             ] as never,
             snapshot,
+            "run-1",
         );
         const confirmation = plan.deleteConfirmation!;
         expect(confirmation.nodes.map((item) => [item.id, item.action])).toEqual([
