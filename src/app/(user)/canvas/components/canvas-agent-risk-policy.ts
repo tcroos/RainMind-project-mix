@@ -25,5 +25,5 @@ export function updateCanvasAgentRiskPolicy(current: unknown, patch: Partial<Cre
 
 export function canvasAgentRiskPolicyLabel(value: unknown) {
     const policy = canvasAgentRiskPolicy(value);
-    return policy.autoExecuteCostly ? `自动执行 ≤${policy.maxAutoPoints}点` : "自动执行";
+    return policy.autoExecuteCostly ? `自动 ≤${policy.maxAutoPoints}` : "自动";
 }

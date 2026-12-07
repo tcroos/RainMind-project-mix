@@ -44,6 +44,14 @@ describe("时间线并行分路", () => {
         expect(live).toMatch(/disabled=""[^>]*data-agent-lane-retry="s1"|data-agent-lane-retry="s1"[^>]*disabled=""/u);
     });
 
+    it("分路卡的图片 / 视频产物用小缩略图，点击定位节点", () => {
+        const items: CanvasAgentTimelineItem[] = [task(0, "done", "done", { nodeIds: ["n-0"] }), task(1, "done", "done", { nodeIds: ["n-1"] })];
+        const html = renderToStaticMarkup(<AgentTimeline process={process(items)} live={false} theme={canvasThemes.light} resolveResultCard={(nodeId) => ({ nodeId, kind: "image", status: "ready", url: `/api/generation-log-assets/${nodeId}.png`, title: nodeId })} />);
+        expect(html.match(/data-agent-lane-thumbs/g)).toHaveLength(2);
+        expect(html).toContain("在画布中定位：n-1");
+        expect(html).not.toContain("data-agent-result-cards");
+    });
+
     it("阶段：任务状态优先（失败 / 完成），完成后仍在自检或重画时显示自检 / 重试", () => {
         expect(laneDisplayPhase(task(0, "failed", "generate"))).toBe("failed");
         expect(laneDisplayPhase(task(0, "done", "generate"))).toBe("done");

@@ -70,12 +70,13 @@ export function CanvasAgentAutoExecute({ policy, onChange, disabled = false }: {
         <Popover content={content} trigger="click" placement="topLeft" open={open && !disabled} onOpenChange={(next) => setOpen(next)} arrow={false}>
             <button
                 type="button"
+                title={value.autoExecuteCostly ? `自动执行：报价不超过 ${value.maxAutoPoints} 点直接开始` : "自动执行（已关闭）"}
                 disabled={disabled}
                 data-agent-auto-execute={value.autoExecuteCostly ? "on" : "off"}
                 aria-pressed={value.autoExecuteCostly}
                 aria-label={value.autoExecuteCostly ? `自动执行已开启，阈值 ${value.maxAutoPoints} 点` : "自动执行已关闭"}
                 className={cn(
-                    "inline-flex h-9 min-w-0 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[12.5px] transition disabled:opacity-50",
+                    "inline-flex h-9 min-w-0 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-1.5 text-[12px] tabular-nums transition disabled:opacity-50",
                     value.autoExecuteCostly ? "border-[#f3c3a3] bg-[#fff4ec] text-[#c2551a] dark:border-[#6b3a1d] dark:bg-[#3a2416] dark:text-[#f0a46e]" : "border-[#dce3e8] bg-[#f7f9fa] text-[#54616d] hover:bg-[#f1f4f6] dark:border-[#3b444d] dark:bg-[#242a30] dark:text-[#b5bec7]",
                 )}
             >

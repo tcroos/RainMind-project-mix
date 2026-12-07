@@ -1026,7 +1026,7 @@ export function CanvasAssistantPanel({
                         running={isRunning}
                         stopping={stoppingRun}
                         onStop={() => void stopRun()}
-                        placeholder={canvasAgentComposerPlaceholder({ running: isRunning, canSteer, answering: Boolean(pendingQuestion), awaitingConfirmation: activeRunState?.run?.status === "awaiting_confirmation" })}
+                        placeholder={canvasAgentComposerPlaceholder({ running: isRunning, canSteer, answering: Boolean(pendingQuestion), awaitingConfirmation: activeRunState?.run?.status === "awaiting_confirmation", destructive: Boolean(activeRunState?.run?.deleteConfirmation) })}
                         theme={theme}
                         onPromptChange={setPrompt}
                         onSubmit={submit}

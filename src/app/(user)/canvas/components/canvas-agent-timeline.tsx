@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Brain, Check, ChevronRight, Circle, Clapperboard, Eye, FileText, Film, GitFork, HelpCircle, ImageIcon, LayoutGrid, ListChecks, LoaderCircle, MessageSquarePlus, Music, RotateCcw, ScanSearch, ShieldAlert, ShieldCheck, Sparkles, Wrench, XCircle } from "lucide-react";
 
 import { AgentMarkdown } from "@/components/agent/agent-markdown";
+import { imagePreviewUrl } from "@/lib/media-image-url";
 import type { canvasThemes } from "@/lib/canvas-theme";
 import { canvasAgentPlanItemLabel, canvasAgentPlanItemStatus, type CanvasAgentProcess, type CanvasAgentVideoWorkflow, type CanvasAgentProcessStep, type CanvasAgentTimelineItem } from "./canvas-agent-process";
 import { AgentResultCards, type CanvasAgentResultCard } from "./canvas-agent-chat-ui";
@@ -435,12 +436,46 @@ function TimelineLaneCard({ item, live, theme, resolveResultCard, onLocateNode, 
                     ) : null}
                 </div>
             ) : null}
-            {cards.length ? (
-                <div className="mt-2">
-                    <AgentResultCards cards={cards} theme={theme} onLocateNode={onLocateNode} header={false} />
+            {cards.length ? <LaneResults cards={cards} theme={theme} onLocateNode={onLocateNode} /> : null}
+        </li>
+    );
+}
+
+/** 分路卡里的产物：图片 / 视频用小缩略图（多路并排时不把时间线撑得很长），文本 / 音频沿用结果卡。 */
+function LaneResults({ cards, theme, onLocateNode }: { cards: CanvasAgentResultCard[]; theme: Theme; onLocateNode?: (nodeId: string) => void }) {
+    const media = cards.filter((card) => card.kind === "image" || card.kind === "video");
+    const others = cards.filter((card) => card.kind !== "image" && card.kind !== "video");
+    return (
+        <div className="mt-1.5 flex min-w-0 flex-col gap-1.5">
+            {media.length ? (
+                <div className="flex min-w-0 flex-wrap gap-1.5" data-agent-lane-thumbs>
+                    {media.map((card) => (
+                        <button
+                            key={card.nodeId}
+                            type="button"
+                            className="relative size-14 shrink-0 overflow-hidden rounded-md border focus-visible:outline focus-visible:outline-2"
+                            style={{ borderColor: theme.node.stroke, background: theme.node.panel }}
+                            onClick={() => onLocateNode?.(card.nodeId)}
+                            aria-label={`在画布中定位：${card.title || "生成结果"}`}
+                            data-agent-result-card={card.kind}
+                        >
+                            {card.status === "ready" && card.url ? (
+                                card.kind === "video" ? (
+                                    <video src={card.url} muted playsInline preload="metadata" className="size-full object-cover" aria-hidden="true" />
+                                ) : (
+                                    <img src={imagePreviewUrl(card.url, 160)} alt="" className="size-full object-cover" loading="lazy" draggable={false} />
+                                )
+                            ) : card.status === "error" ? (
+                                <XCircle className="m-auto size-4 text-red-600" aria-hidden="true" />
+                            ) : (
+                                <LoaderCircle className="m-auto size-4 animate-spin" style={{ color: theme.node.muted }} aria-hidden="true" />
+                            )}
+                        </button>
+                    ))}
                 </div>
             ) : null}
-        </li>
+            {others.length ? <AgentResultCards cards={others} theme={theme} onLocateNode={onLocateNode} header={false} /> : null}
+        </div>
     );
 }
 

@@ -19,7 +19,7 @@ describe("对话级「自动执行」", () => {
     });
 
     it("按钮文案带阈值", () => {
-        expect(canvasAgentRiskPolicyLabel(undefined)).toBe("自动执行");
-        expect(canvasAgentRiskPolicyLabel({ autoExecuteCostly: true, maxAutoPoints: 100 })).toBe("自动执行 ≤100点");
+        expect(canvasAgentRiskPolicyLabel(undefined)).toBe("自动");
+        expect(canvasAgentRiskPolicyLabel({ autoExecuteCostly: true, maxAutoPoints: 100 })).toBe("自动 ≤100");
     });
 });
