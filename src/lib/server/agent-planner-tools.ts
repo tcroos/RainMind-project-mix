@@ -11,10 +11,12 @@ import type { TextPlanningTool } from "@/lib/server/text-planning-runtime";
 import { agentRunCanvasSnapshot, normalizeAgentRunCanvasSnapshot, type AgentRunCanvasSnapshot, type AgentRunCanvasSnapshotNode } from "./agent-run-canvas-snapshot";
 import { cleanCanvasNodePrompt } from "./agent-run-task-input";
 
-export const AGENT_PLANNER_READ_TOOL_NAMES = ["read_canvas", "read_nodes", "view_images"] as const;
+export const AGENT_PLANNER_READ_TOOL_NAMES = ["read_canvas", "read_nodes", "view_images", "view_media"] as const;
+/** 需要模型能看图的工具：模型不能看图时不提供（见 agentPlannerTools）。 */
+export const AGENT_PLANNER_VISION_TOOL_NAMES: ReadonlySet<string> = new Set(["view_images", "view_media"]);
 export type AgentPlannerReadToolName = (typeof AGENT_PLANNER_READ_TOOL_NAMES)[number];
 
-export const PLANNER_TOOL_LIMITS = { pageSize: 30, maxPageSize: 60, previewChars: 120, readNodes: 10, nodeContentChars: 6000, readTotalChars: 24_000, images: 4 } as const;
+export const PLANNER_TOOL_LIMITS = { pageSize: 30, maxPageSize: 60, previewChars: 120, readNodes: 10, nodeContentChars: 6000, readTotalChars: 24_000, images: 4, mediaNodes: 4, framesPerVideo: 3, mediaImages: 8 } as const;
 
 const nullableInt = (description: string) => ({ type: ["integer", "null"], description });
 const nodeIdList = (description: string, max: number) => ({ type: "array", description: `${description}（1–${max} 个，使用 canvasSnapshot.nodes[].ref 短 ID，如 n3）`, items: { type: "string", description: "节点短 ID" } });
@@ -47,7 +49,18 @@ export const agentPlannerReadTools: TextPlanningTool[] = [
         strict: true,
         parameters: { type: "object", properties: { nodeIds: nodeIdList("要查看的图片节点", PLANNER_TOOL_LIMITS.images) }, required: ["nodeIds"], additionalProperties: false },
     },
+    {
+        name: "view_media",
+        description: "查看画布上图片或视频节点的画面（最多 4 个节点）：图片按原图附上，视频取首 / 中 / 尾关键帧附上；图片与关键帧随工具结果附在下一条消息里。需要判断画面内容、角色是否一致、视频是否符合分镜时使用。只读。",
+        strict: true,
+        parameters: { type: "object", properties: { nodeIds: nodeIdList("要查看的图片或视频节点", PLANNER_TOOL_LIMITS.mediaNodes) }, required: ["nodeIds"], additionalProperties: false },
+    },
 ];
+
+/** 本轮可用的只读工具：模型不能看图时去掉 view_images / view_media。 */
+export function agentPlannerTools(visionSupported = true): TextPlanningTool[] {
+    return visionSupported ? agentPlannerReadTools : agentPlannerReadTools.filter((tool) => !AGENT_PLANNER_VISION_TOOL_NAMES.has(tool.name));
+}
 
 export function isAgentPlannerReadTool(name: string): name is AgentPlannerReadToolName {
     return (AGENT_PLANNER_READ_TOOL_NAMES as readonly string[]).includes(name);
@@ -148,6 +161,10 @@ export type PlannerToolResult = {
 export type PlannerToolContext = {
     loadView: () => Promise<PlannerCanvasView>;
     loadImage: (url: string) => Promise<string>;
+    /** 视频关键帧（data: 图片）；不提供时视频节点只能用封面兜底。 */
+    loadVideoFrames?: (node: PlannerCanvasNode) => Promise<string[]>;
+    /** 当前模型能否看图；false 时看图工具直接返回「看不到」，不取图。默认 true。 */
+    visionSupported?: boolean;
 };
 
 /** 工具调用的对外摘要：工具名 + 参数概要，不含节点原文。 */
@@ -161,22 +178,25 @@ export function plannerToolCallSummary(name: string, argumentsText: string) {
     }
     if (name === "read_nodes") return `读取画布 ${ids.length} 个节点${ids.length ? `：${ids.slice(0, 6).join("、")}${ids.length > 6 ? "…" : ""}` : ""}`;
     if (name === "view_images") return `查看 ${ids.length} 张节点图片${ids.length ? `：${ids.slice(0, 4).join("、")}` : ""}`;
+    if (name === "view_media") return `查看 ${ids.length} 个节点画面${ids.length ? `：${ids.slice(0, 4).join("、")}` : ""}`;
     return `调用 ${name}`;
 }
 
 export async function executePlannerReadTool(name: string, argumentsText: string, context: PlannerToolContext): Promise<PlannerToolResult> {
-    if (!isAgentPlannerReadTool(name)) return failure(`未知工具 ${name}，只能调用 read_canvas / read_nodes / view_images 或 create_agent_plan`, "工具不可用");
+    if (!isAgentPlannerReadTool(name)) return failure(`未知工具 ${name}，只能调用 read_canvas / read_nodes / view_images / view_media 或 create_agent_plan`, "工具不可用");
+    if (AGENT_PLANNER_VISION_TOOL_NAMES.has(name) && context.visionSupported === false) return failure("当前模型不能查看图片或视频画面，请根据节点标题与文本内容判断，不要描述画面细节", "当前模型不能看图");
     const args = parseArguments(argumentsText);
     const view = await context.loadView();
     if (name === "read_canvas") return readCanvas(view, args);
     const requested = stringList(args.nodeIds);
-    const max = name === "read_nodes" ? PLANNER_TOOL_LIMITS.readNodes : PLANNER_TOOL_LIMITS.images;
+    const max = name === "read_nodes" ? PLANNER_TOOL_LIMITS.readNodes : name === "view_media" ? PLANNER_TOOL_LIMITS.mediaNodes : PLANNER_TOOL_LIMITS.images;
     if (!requested.length) return failure("nodeIds 不能为空", "参数无效：未指定节点");
     if (requested.length > max) return failure(`${name} 一次最多 ${max} 个节点`, `参数无效：超过 ${max} 个节点`);
     const resolved = requested.map((value) => ({ value, node: resolveViewNode(view, value) }));
     const notFound = resolved.filter((item) => !item.node).map((item) => item.value);
     const found = resolved.flatMap((item) => (item.node ? [item.node] : []));
     if (name === "read_nodes") return readNodes(view, found, notFound);
+    if (name === "view_media") return viewMedia(found, notFound, context);
     return viewImages(found, notFound, context);
 }
 
@@ -246,6 +266,49 @@ async function viewImages(nodes: PlannerCanvasNode[], notFound: string[], contex
         content: JSON.stringify(payload),
         summary: images.length ? `已查看 ${images.length} 张图片${failed.length + notImage.length + notFound.length ? `，${failed.length + notImage.length + notFound.length} 个节点无法查看` : ""}` : "没有可查看的图片",
         images: images.map((item) => item.url),
+    };
+}
+
+/** view_media：图片节点附原图，视频节点附关键帧（ffmpeg 不可用时用封面）；总图数 ≤ mediaImages。 */
+async function viewMedia(nodes: PlannerCanvasNode[], notFound: string[], context: PlannerToolContext): Promise<PlannerToolResult> {
+    const visual = nodes.filter((node) => ["image", "panorama", "video"].includes(node.type) && (node.metadata.url || node.metadata.posterUrl));
+    const unsupported = nodes.filter((node) => !visual.includes(node)).map((node) => node.ref || node.id);
+    const loaded = await Promise.all(
+        visual.map(async (node) => {
+            if (node.type !== "video") return { node, frames: [await context.loadImage(node.metadata.url!).catch(() => "")].filter(Boolean) };
+            const frames = context.loadVideoFrames ? await context.loadVideoFrames(node).catch(() => [] as string[]) : [];
+            if (frames.length) return { node, frames: frames.slice(0, PLANNER_TOOL_LIMITS.framesPerVideo) };
+            const poster = node.metadata.posterUrl ? await context.loadImage(node.metadata.posterUrl).catch(() => "") : "";
+            return { node, frames: poster ? [poster] : [], posterOnly: true };
+        }),
+    );
+    const images: string[] = [];
+    const attached: Array<Record<string, unknown>> = [];
+    const failed: string[] = [];
+    for (const item of loaded) {
+        const room = PLANNER_TOOL_LIMITS.mediaImages - images.length;
+        const frames = item.frames.slice(0, Math.max(0, room));
+        if (!frames.length) {
+            failed.push(item.node.ref || item.node.id);
+            continue;
+        }
+        const from = images.length + 1;
+        images.push(...frames);
+        attached.push({ ...nodeIdentity(item.node), images: frames.length > 1 ? `第 ${from}–${from + frames.length - 1} 张` : `第 ${from} 张`, ...(item.node.type === "video" ? { frames: "posterOnly" in item && item.posterOnly ? "封面" : "首 / 中 / 尾关键帧" } : {}) });
+    }
+    const payload = {
+        attached,
+        ...(images.length ? { note: "画面按 attached 的顺序附在下一条用户消息里；只描述你真正看到的内容" } : {}),
+        ...(notFound.length ? { notFound } : {}),
+        ...(unsupported.length ? { notMedia: unsupported } : {}),
+        ...(failed.length ? { unavailable: failed } : {}),
+    };
+    const skipped = failed.length + unsupported.length + notFound.length;
+    return {
+        ok: images.length > 0,
+        content: JSON.stringify(payload),
+        summary: images.length ? `已查看 ${attached.length} 个节点（${images.length} 张画面）${skipped ? `，${skipped} 个节点无法查看` : ""}` : "没有可查看的画面",
+        images,
     };
 }
 

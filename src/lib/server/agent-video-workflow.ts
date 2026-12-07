@@ -52,8 +52,15 @@ export type VideoWorkflowState = {
      * 重画完成、用户确认满意后直接使用，不再重复提问；推进到下一阶段后清空。
      */
     carriedAnswers?: VideoWorkflowCarriedAnswer[];
+    /**
+     * 本阶段产物的看图自检没通过的镜头（见 agent-run-self-check.ts）：下一轮请用户确认本阶段产物时，把「重画这些镜头」作为推荐选项
+     * （走原有的重画路径）。下一轮计划合并后自然清空。
+     */
+    selfCheckIssues?: VideoWorkflowSelfCheckIssue[];
     updatedAt: number;
 };
+
+export type VideoWorkflowSelfCheckIssue = { index: number; title: string; problem: string; fix?: string };
 
 export type VideoWorkflowCarriedAnswer = { question: string; answer: string; stage?: VideoWorkflowStage };
 export const VIDEO_WORKFLOW_MAX_CARRIED_ANSWERS = 8;
@@ -335,6 +342,12 @@ export function videoWorkflowContextMessage(state: VideoWorkflowState | undefine
         ...(state.brief ? [`- 创作简报：${state.brief}`] : []),
         ...(artifacts.length ? ["- 各阶段产物节点（可作为 referenceNodeIds）：", ...artifacts] : []),
         `- 本轮做法：${videoWorkflowNextAction(state)}`,
+        ...(state.selfCheckIssues?.length
+            ? [
+                  "- 上一阶段产物的看图自检发现以下问题。请用户确认上一阶段产物时，把「重画这些镜头」作为推荐选项（写明镜头与问题）；用户选重画时只重画这些镜头，并把修正要求写进提示词：",
+                  ...state.selfCheckIssues.map((issue) => `  · 第 ${issue.index + 1} 项「${issue.title}」：${issue.problem}${issue.fix ? `（修正：${issue.fix}）` : ""}`),
+              ]
+            : []),
         ...(state.shots?.length
             ? [
                   `- 当前分镜（共 ${state.shots.length} 镜，${videoWorkflowTotalSeconds(state.shots)} 秒）：`,

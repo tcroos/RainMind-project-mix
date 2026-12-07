@@ -106,7 +106,34 @@ export type AgentRunTask = {
     assetIds?: string[];
     result?: unknown;
     error?: string;
+    /** 并行分路（见 agent-run-lanes.ts）：多镜头 / 批量图片阶段每个任务一路，带本路阶段与重试次数，时间线据此画分路卡。 */
+    lane?: AgentRunTaskLane;
+    /** 生成后的看图自检（见 agent-run-self-check.ts）：是否符合分镜 / 简报，问题与修正建议。 */
+    selfCheck?: AgentRunTaskSelfCheck;
 };
+export type AgentRunTaskLane = {
+    /** 分路编号（= 计划顺序，从 0 起）。 */
+    index: number;
+    /** 本次并行的总路数与并发上限。 */
+    total: number;
+    concurrency: number;
+    phase: "queued" | "refine" | "generate" | "check" | "retry" | "done" | "failed";
+    /** 本路自动重试次数（失败重试 + 自检重画）。 */
+    retries: number;
+};
+export type AgentRunTaskSelfCheck = {
+    status: "passed" | "failed" | "skipped";
+    /** 给用户看的问题（中文短句，≤3 条）。 */
+    issues: string[];
+    /** 重画时追加到提示词的修正要求。 */
+    correction?: string;
+    /** 第几轮自检（重画后会再检一次）。 */
+    round: number;
+    /** 没有执行时的原因（模型不能看图 / 取不到画面…）。 */
+    reason?: string;
+};
+/** 每个会话的风险策略：costly（计价生成）是否在阈值内自动执行，不弹报价确认。 */
+export type AgentRunRiskPolicy = { autoExecuteCostly: boolean; maxAutoPoints: number };
 export type AgentRun = {
     id: string;
     userId: string;
@@ -129,14 +156,19 @@ export type AgentRun = {
     requestedModelIds?: string[];
     requestedImageSize?: string;
     generationPreferences?: CreativeGenerationPreferences;
+    /** 会话级「自动执行」：计价任务合计不超过阈值时跳过报价确认（删除 / 覆盖等破坏性操作始终要确认）。 */
+    riskPolicy?: AgentRunRiskPolicy;
     videoQuoteDigest?: string;
     /**
      * Canvas plan ops held back while the run waits for video quote confirmation. They are emitted as the
      * `canvas.ops` event when the quote is confirmed, so the canvas gets its output placeholders before results land.
      */
     pendingCanvasPlan?: { ops: Array<Record<string, unknown>>; reply?: string };
-    /** 规划里含删除节点：服务端强制二次确认，确认前所有画布操作暂存在 pendingCanvasPlan。 */
-    deleteConfirmation?: { digest: string; nodes: Array<{ id: string; ref?: string; title: string; type: string }>; message: string };
+    /**
+     * 规划里含破坏性操作（删除节点 / 覆盖用户自己节点的内容）：服务端强制二次确认，确认前所有画布操作暂存在 pendingCanvasPlan。
+     * nodes[].action 缺省为 delete（旧数据）。
+     */
+    deleteConfirmation?: { digest: string; nodes: Array<{ id: string; ref?: string; title: string; type: string; action?: "delete" | "overwrite" }>; message: string };
     assetIds: string[];
     status: AgentRunStatus;
     executionId?: string;
@@ -236,6 +268,7 @@ export async function createAgentRun(userId: string, input: CreativeRunRequest) 
         selectedSkillIds: input.skillIds,
         ...(input.modelIds.length ? { requestedModelIds: input.modelIds } : {}),
         ...(input.preferences ? { generationPreferences: input.preferences } : {}),
+        ...(input.riskPolicy ? { riskPolicy: input.riskPolicy } : {}),
         assetIds: [],
         status: "planning",
         tasks: [],
@@ -378,6 +411,7 @@ export async function updateAgentRunById(
             | "timings"
             | "pendingCanvasPlan"
             | "deleteConfirmation"
+            | "videoWorkflow"
         >
     >,
     event?: { type: string; data?: unknown },
@@ -481,6 +515,8 @@ export async function updateAgentRunTaskById(id: string, taskId: string, patch: 
                         failedCount: failedChildren,
                         totalCount: totalChildren,
                         message: eventType === "task.completed" ? agentTaskCompletionMessage(task, current.surface) : undefined,
+                        ...(task.lane ? { lane: task.lane } : {}),
+                        ...(task.selfCheck ? { selfCheck: { status: task.selfCheck.status, issues: task.selfCheck.issues, round: task.selfCheck.round, ...(task.selfCheck.reason ? { reason: task.selfCheck.reason } : {}) } } : {}),
                     },
                 },
             };

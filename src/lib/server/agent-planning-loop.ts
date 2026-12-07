@@ -19,8 +19,9 @@ import { GenerationSubmissionUncertainError } from "@/lib/server/generation-subm
 import { isPlanningStepUnsupportedError, type PlanningStepMessage, type PlanningToolCall, type TextPlanningTool } from "@/lib/server/text-planning-runtime";
 import type { AgentFunctionCallResult } from "./agent-function-call";
 import { createIncrementalPlanParser, type AgentPlanDraftItem } from "./agent-plan-stream-parser";
-import { agentPlannerReadTools, isAgentPlannerReadTool, plannerToolCallSummary, type PlannerToolResult } from "./agent-planner-tools";
+import { agentPlannerTools, isAgentPlannerReadTool, plannerToolCallSummary, type PlannerToolResult } from "./agent-planner-tools";
 import type { PlanningEventSink } from "./agent-planning-events";
+import { AGENT_NO_VISION_NOTE } from "./agent-vision";
 import { agentAskUserTool, ASK_USER_TOOL_NAME, MAX_STEER_REPLANS, steerMessage, type AskUserOutcome } from "./agent-run-interaction";
 
 export const AGENT_PLANNER_MAX_OBSERVATION_ROUNDS = boundedInt(process.env.AGENT_PLANNER_MAX_OBSERVATION_ROUNDS, 4, 0, 8);
@@ -58,6 +59,11 @@ export type PlanningLoopInput = {
     /** 单轮 JSON 规划请求（single 模式与 react 降级）。 */
     requestPlan: (messages: PlanningStepMessage[], context: PlanningLoopRoundContext & { onArgumentsDelta: (delta: string) => void }) => Promise<AgentFunctionCallResult>;
     executeTool: (call: PlanningToolCall, options: { imagesSupported: boolean }) => Promise<PlannerToolResult>;
+    /**
+     * 规划模型能否看图（见 agent-vision.ts）。false：不提供 view_images / view_media、不随消息附图、提示词说明看不到画面；
+     * 不传按 true（原有行为：附图被上游拒绝时退回纯文本）。
+     */
+    visionSupported?: boolean;
     /** 合并 B5：计划读了又要改、但还没观察过的节点原文；返回 undefined 表示计划可以交给执行器。 */
     planObservation: (argumentsText: string, observedNodeIds: ReadonlySet<string>) => Promise<{ text: string; nodeIds: string[] } | undefined>;
     refund: (call: AgentFunctionCallResult) => Promise<unknown>;
@@ -92,26 +98,32 @@ export const AGENT_NARRATION_REMINDER = "再次提醒：本轮回复先输出一
 
 const FORCE_FINAL_NOTE = "只读观察次数已用完。请立即调用 create_agent_plan 给出完整的最终计划，不要再调用其他工具。";
 
-function withReactInstruction(messages: PlanningStepMessage[], remainingRounds: number, canAsk = false) {
-    const instruction = reactPlanningInstruction(Math.max(0, remainingRounds), canAsk);
+function withReactInstruction(messages: PlanningStepMessage[], remainingRounds: number, canAsk = false, visionSupported = true) {
+    const instruction = reactPlanningInstruction(Math.max(0, remainingRounds), canAsk, visionSupported);
     // 「先说再做」的要求同时放在系统消息末尾：规划提示词很长，只放开头时模型常常直接调用工具、一句话也不说。
     if (messages[0]?.role === "system") return [{ ...messages[0], content: `${instruction}\n\n${messages[0].content}\n\n${AGENT_NARRATION_REMINDER}` }, ...messages.slice(1)];
     return [{ role: "system", content: `${instruction}\n\n${AGENT_NARRATION_REMINDER}` }, ...messages];
 }
 
-export function reactPlanningInstruction(maxObservationRounds: number, canAsk = false) {
+export { AGENT_NO_VISION_NOTE };
+
+export function reactPlanningInstruction(maxObservationRounds: number, canAsk = false, visionSupported = true) {
     const ask = canAsk ? "需求存在会明显改变结果、又无法从画布推断的关键分歧时，可以调用 ask_user 向用户提问并等待回答（尽量给出候选选项；能合理假设就不要问）。" : "";
-    return `你可以分多轮工作：先调用只读工具 read_canvas（分页浏览画布概览）、read_nodes（读取节点全文）、view_images（查看图片节点）观察画布，信息足够后调用 create_agent_plan 提交唯一的最终计划。只读工具不会修改画布；最多还能观察 ${maxObservationRounds} 轮，用完后必须直接给出计划。信息已经足够时不要为了观察而观察，直接调用 create_agent_plan。${ask}${AGENT_NARRATION_INSTRUCTION}`;
+    const view = visionSupported ? "、view_media（查看图片节点或视频关键帧）" : "";
+    return `${visionSupported ? "" : AGENT_NO_VISION_NOTE}你可以分多轮工作：先调用只读工具 read_canvas（分页浏览画布概览）、read_nodes（读取节点全文）${view}观察画布，信息足够后调用 create_agent_plan 提交唯一的最终计划。只读工具不会修改画布；最多还能观察 ${maxObservationRounds} 轮，用完后必须直接给出计划。信息已经足够时不要为了观察而观察，直接调用 create_agent_plan。${ask}${AGENT_NARRATION_INSTRUCTION}`;
 }
 
 export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<PlanningLoopResult> {
     const maxObservationRounds = Math.max(0, input.maxObservationRounds ?? AGENT_PLANNER_MAX_OBSERVATION_ROUNDS);
-    const hasImages = input.messages.some((message) => message.images?.length);
+    const visionSupported = input.visionSupported !== false;
     const textOnlyMessages = (messages: PlanningStepMessage[]) => messages.map(({ images: _images, ...message }) => message);
+    // 模型看不到图：一开始就不附图（不靠上游报错再退回纯文本）。
+    const initialMessages: PlanningStepMessage[] = visionSupported ? input.messages : textOnlyMessages(input.messages);
+    const hasImages = initialMessages.some((message) => message.images?.length);
     const charged: AgentFunctionCallResult[] = [];
     const observed = new Set<string>();
     const audit: PlanningLoopAudit = { mode: input.mode, rounds: 0, observationRounds: 0, toolCalls: 0, ...(input.degradedReason ? { degradedReason: input.degradedReason } : {}) };
-    let messages = [...input.messages];
+    let messages: PlanningStepMessage[] = [...initialMessages];
     let textOnly = false;
     let draftItems: AgentPlanDraftItem[] = [];
     let mode = input.mode;
@@ -193,10 +205,10 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
                     messages.push({ role: "user", content: FORCE_FINAL_NOTE });
                 }
                 // 工具声明始终完整（历史消息里引用过的只读工具必须仍有声明，部分协议会校验）；强制出计划靠 forceTool 限定。
-                const tools = [...agentPlannerReadTools, ...(canAsk ? [agentAskUserTool] : []), input.finalTool];
+                const tools = [...agentPlannerTools(visionSupported), ...(canAsk ? [agentAskUserTool] : []), input.finalTool];
                 const request = (useTextOnly: boolean, scope: string) => {
                     audit.rounds += 1;
-                    const outgoing = withReactInstruction(useTextOnly ? textOnlyMessages(messages) : messages, maxObservationRounds - audit.observationRounds, canAsk);
+                    const outgoing = withReactInstruction(useTextOnly ? textOnlyMessages(messages) : messages, maxObservationRounds - audit.observationRounds, canAsk, visionSupported);
                     const narrate = createNarrationGate((delta) => input.sink?.text(`t${round}`, delta));
                     return input.requestStep(outgoing, { round, keyScope: scope, forceTool, textOnly: useTextOnly, tools, onToolArgumentsDelta: (key, name, delta) => name === input.finalTool.name && feed(key, delta), onContentDelta: narrate });
                 };
@@ -345,7 +357,7 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             await input.sink?.toolCall({ id: call.id, name, summary: plannerToolCallSummary(call.name, call.arguments) });
             let result: PlannerToolResult;
             try {
-                result = await input.executeTool(call, { imagesSupported: !textOnly });
+                result = await input.executeTool(call, { imagesSupported: visionSupported && !textOnly });
             } catch (error) {
                 if (input.signal?.aborted) throw error;
                 result = { ok: false, content: JSON.stringify({ error: "读取失败，请换个方式或直接给出计划" }), summary: "读取失败" };
@@ -355,7 +367,7 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             await input.sink?.toolResult({ id: call.id, name, summary: result.summary, ok: result.ok });
             messages.push({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content.slice(0, 30_000) });
         }
-        if (images.length) messages.push({ role: "user", content: `以下是 view_images 请求的 ${images.length} 张图片，顺序与工具结果 attached 一致。`, images: images.slice(0, 4) });
+        if (images.length && visionSupported) messages.push({ role: "user", content: `以下是看图工具请求的 ${Math.min(images.length, 8)} 张画面，顺序与工具结果 attached 一致。`, images: images.slice(0, 8) });
         return undefined;
     }
 }

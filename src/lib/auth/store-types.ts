@@ -35,6 +35,8 @@ export type SystemChannelModelConfig = {
     streaming?: SystemChannelStreamingConfig;
     /** 规划思考展示开关（文本模型）：模型级优先，未配置时用渠道级。 */
     thinking?: SystemChannelThinkingConfig;
+    /** 文本模型能否接收图片输入（Agent 看图 / 复盘 / 自检）：模型级优先；不配置时按模型名推断。 */
+    supportsImageInput?: boolean;
 };
 
 /**
@@ -91,6 +93,8 @@ export type SystemChannelAdvancedConfig = {
     operationConfigs?: Partial<Record<LogicalModelCapability, SystemChannelModelConfig>>;
     streaming?: SystemChannelStreamingConfig;
     thinking?: SystemChannelThinkingConfig;
+    /** 渠道级默认：文本模型能否接收图片输入（模型级 modelConfigs[].supportsImageInput 优先）。 */
+    supportsImageInput?: boolean;
     contextWindowTokens?: number;
 };
 

@@ -49,6 +49,7 @@ export function normalizeSystemChannelAdvancedConfig(config: Partial<SystemChann
         supportsReferenceAudio: Boolean(config.supportsReferenceAudio),
         ...(normalizeStreamingConfig(config.streaming) ? { streaming: normalizeStreamingConfig(config.streaming) } : {}),
         ...(normalizeThinkingConfig(config.thinking) ? { thinking: normalizeThinkingConfig(config.thinking) } : {}),
+        ...(typeof config.supportsImageInput === "boolean" ? { supportsImageInput: config.supportsImageInput } : {}),
         ...(normalizePositiveInteger(config.contextWindowTokens) ? { contextWindowTokens: normalizePositiveInteger(config.contextWindowTokens) } : {}),
         ...(modelCatalogPaths.length ? { modelCatalogPaths } : {}),
         ...(Object.keys(modelCapabilities).length ? { modelCapabilities } : {}),
@@ -111,6 +112,7 @@ function normalizeChannelModelConfigs(value: unknown) {
                         ...(typeof config.supportsReferenceAudio === "boolean" ? { supportsReferenceAudio: config.supportsReferenceAudio } : {}),
                         ...(normalizeStreamingConfig(config.streaming) ? { streaming: normalizeStreamingConfig(config.streaming) } : {}),
                         ...(normalizeThinkingConfig(config.thinking) ? { thinking: normalizeThinkingConfig(config.thinking) } : {}),
+                        ...(typeof config.supportsImageInput === "boolean" ? { supportsImageInput: config.supportsImageInput } : {}),
                     },
                 ] as const,
             ];
