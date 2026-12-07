@@ -84,7 +84,7 @@ export function CreateBannerCarousel() {
                                 style={{ left: "50%", transform: `translateX(calc(-50% + (${offset}) * var(--banner-shift))) rotateY(${rotate}deg)`, zIndex: offset === 0 ? 2 : 1 }}
                                 aria-hidden={offset !== 0}
                             >
-                                <Link href={slide.href || "#"} className="relative block size-full">
+                                <Link href={slide.href || "#"} tabIndex={offset === 0 ? 0 : -1} className="relative block size-full" onClick={(event) => offset !== 0 && (event.preventDefault(), go(index))}>
                                     <img src={slide.image} alt={slide.title} draggable={false} className="size-full object-cover" loading={index < 3 ? "eager" : "lazy"} decoding="async" />
                                     <span className={cn("pointer-events-none absolute inset-0 bg-black/40 transition-opacity duration-500", offset === 0 ? "opacity-0" : "opacity-100")} />
                                 </Link>
