@@ -67,7 +67,7 @@ const REFLECTION_SYSTEM_PROMPT = [
 ].join("\n");
 
 /** 模型看不到图片时追加在系统提示末尾。 */
-export const REFLECTION_NO_VISION_PROMPT = `重要：${AGENT_NO_VISION_NOTE}评价只针对需求理解、提示词与文本结果。`;
+export const REFLECTION_NO_VISION_PROMPT = `重要：${AGENT_NO_VISION_NOTE}评价只针对需求理解、提示词与文本结果。提到风格、颜色、构图时只能说成「我在提示词里要求了…」，不要写「画面是…」「区分很清楚」「效果不错」这类对成图的断言；最后一句提醒用户自己看一下成图是否符合预期。`;
 
 type Settings = Awaited<ReturnType<typeof getAuthSettings>>;
 

@@ -142,6 +142,8 @@ describe("执行后复盘发言", () => {
         const call = (request.mock.calls[0] as unknown as [StructuredTextRequest])[0];
         expect(call.messages.some((message) => message.images?.length)).toBe(false);
         expect(call.messages[0]!.content).toContain("你当前看不到任何图片或视频画面");
+        // 看不到图时只能说「提示词里要求了…」，不能对成图下断言
+        expect(call.messages[0]!.content).toContain("我在提示词里要求了");
         expect(call.messages[1]!.content).toContain("（未附图）生成提示：霓虹灯下的猫");
     });
 
