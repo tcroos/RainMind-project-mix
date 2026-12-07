@@ -257,3 +257,22 @@ describe("阶段分隔线去重", () => {
         expect(dropRepeatedStageDividers(messages).map((item) => item.id)).toEqual(["1", "2", "4", "5", "6"]);
     });
 });
+
+describe("失败只显示一次", () => {
+    it("失败说明已在时间线（任务卡原因 / 回复句）里时不再另起红字；时间线没有时照常显示", () => {
+        const process = {
+            thinking: "",
+            planItems: [],
+            steps: [],
+            timeline: [
+                { kind: "text" as const, key: "t1", text: "好的，开始做海报。", source: "reply" as const },
+                { kind: "task" as const, key: "k1", taskId: "a", title: "海报", status: "failed" as const, nodeIds: [], error: "上游模型超时，请稍后重试" },
+            ],
+        };
+        const shown = renderToStaticMarkup(<AgentChatMessage item={{ id: "e1", role: "error", title: "Agent 执行失败", text: "上游模型超时，请稍后重试。", process } as never} theme={canvasThemes.light} user={null} />);
+        expect(shown.match(/上游模型超时/gu)?.length).toBe(1);
+        expect(shown).not.toContain('data-agent-extra="error"');
+        const fresh = renderToStaticMarkup(<AgentChatMessage item={{ id: "e2", role: "error", title: "Agent 执行失败", text: "计划格式不对，已停止", process } as never} theme={canvasThemes.light} user={null} />);
+        expect(fresh).toContain('data-agent-extra="error"');
+    });
+});

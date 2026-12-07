@@ -83,6 +83,20 @@ export function canvasAgentWorkflowContinueStage(text: string) {
  * 同一阶段的分隔线只显示一次：重画某张图、阶段内先反问再继续时，续跑消息会再发一次「进入「X」」，
  * 和上一条分隔线是同一阶段，再画一条只会让人以为又换了阶段。
  */
+/** 失败说明是否已在时间线里出现过（回复/复盘句、失败任务卡的原因、失败工具卡的结果，互相包含即算）：出现过就不再另起一段红字，失败只显示一次。 */
+export function canvasAgentFailureShownInTimeline(message: string, process: Pick<CanvasAgentProcess, "timeline" | "steps">) {
+    const compact = (value: string) => value.replace(/[\s。.！!]+/gu, "");
+    const target = compact(message);
+    if (!target) return false;
+    const shown = [
+        ...(process.timeline || []).flatMap((entry) => (entry.kind === "text" ? [entry.text] : entry.kind === "task" && entry.status === "failed" && entry.error ? [entry.error] : [])),
+        ...(process.steps || []).flatMap((step) => (step.status === "failed" ? [step.result || "", step.summary || ""] : [])),
+    ]
+        .map(compact)
+        .filter((value) => value.length >= 6);
+    return shown.some((value) => value.includes(target) || target.includes(value));
+}
+
 export function dropRepeatedStageDividers<T extends { role: string; text: string }>(messages: T[]) {
     let lastStage = "";
     return messages.filter((message) => {
@@ -179,8 +193,9 @@ export function AgentChatMessage({
         const hasTasks = item.process.timeline.some((entry) => entry.kind === "task");
         const extra = item.text.trim();
         const isError = item.role === "error";
+
         /* 运行中正文会被逐条进度句覆盖（任务卡已表达），只在结束后或出错时补显示 */
-        const showExtra = Boolean(extra) && (isError || !item.processLive) && !timelineTexts.some((entry) => compact(entry) === compact(extra)) && !(hasTasks && canvasAgentCompletionCount(extra) !== undefined) && compact(extra) !== compact(item.reply || "");
+        const showExtra = Boolean(extra) && (isError || !item.processLive) && !timelineTexts.some((entry) => compact(entry) === compact(extra)) && !(hasTasks && canvasAgentCompletionCount(extra) !== undefined) && compact(extra) !== compact(item.reply || "") && !(isError && canvasAgentFailureShownInTimeline(extra, item.process));
         const retryRunId = messageRetryRunId(item.detail);
         return (
             <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
