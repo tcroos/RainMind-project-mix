@@ -241,7 +241,7 @@ export function publicPlanningEventData(type: string, value: unknown) {
     }
     if (type === "run.planning.plan_item") return publicPlanDraftItem(data) ? { ...publicPlanDraftItem(data)!, ...round } : undefined;
     if (type === "run.planning.plan_draft_reset") {
-        const reason = ["observation", "repair", "failover", "final"].includes(textValue(data.reason)) ? textValue(data.reason) : "observation";
+        const reason = ["observation", "repair", "failover", "final", "steer"].includes(textValue(data.reason)) ? textValue(data.reason) : "observation";
         const items = Array.isArray(data.items) ? data.items.map(recordValue).map(publicPlanDraftItem).filter(Boolean).slice(0, 30) : undefined;
         return { reason, ...(items ? { items } : {}), ...round };
     }

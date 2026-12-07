@@ -154,3 +154,137 @@ function clip(value: string) {
     const chars = Array.from(value);
     return chars.length > TITLE_LIMIT ? `${chars.slice(0, TITLE_LIMIT - 1).join("")}…` : value;
 }
+
+/**
+ * 从流式到达的计划 JSON 里逐字取出顶层某个字符串字段（默认 reply），边到边交给 onDelta：
+ * 用户在计划 JSON 还没写完时就能看到回复（不必等整个计划校验完再在前端打字）。
+ *
+ * - 只认根对象的直接字段（嵌套对象里同名的 reply 不算）；字段值不是字符串时什么都不输出。
+ * - 转义按 JSON 规则解码，半个转义序列 / 半个 \uXXXX / 代理对跨增量都能正确拼接。
+ * - 字段值结束（遇到未转义的引号）后不再输出；push 返回本次输出的文本，便于测试。
+ */
+export function createJsonStringFieldStreamer(field: string, onDelta: (delta: string) => void) {
+    let started = false;
+    let done = false;
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    let unicode = "";
+    let highSurrogate = "";
+    let expectKey = false;
+    let capturingKey = false;
+    let key = "";
+    let lastKey = "";
+    let streaming = false;
+    let full = "";
+
+    const push = (chunk: string) => {
+        if (done || !chunk) return "";
+        let out = "";
+        const emit = (text: string) => {
+            if (!text) return;
+            if (highSurrogate) {
+                text = highSurrogate + text;
+                highSurrogate = "";
+            }
+            const last = text.charCodeAt(text.length - 1);
+            if (last >= 0xd800 && last <= 0xdbff) {
+                highSurrogate = text.slice(-1);
+                text = text.slice(0, -1);
+            }
+            out += text;
+        };
+        for (const char of chunk) {
+            if (done) break;
+            if (!started) {
+                if (char === "{") {
+                    started = true;
+                    depth = 1;
+                    expectKey = true;
+                }
+                continue;
+            }
+            if (inString) {
+                if (unicode) {
+                    unicode += char;
+                    if (unicode.length === 5) {
+                        const code = Number.parseInt(unicode.slice(1), 16);
+                        const decoded = Number.isFinite(code) ? String.fromCharCode(code) : "";
+                        if (streaming) emit(decoded);
+                        else if (capturingKey) key += decoded;
+                        unicode = "";
+                    }
+                    continue;
+                }
+                if (escape) {
+                    escape = false;
+                    if (char === "u") {
+                        unicode = "u";
+                        continue;
+                    }
+                    const decoded = char === "n" ? "\n" : char === "t" ? "\t" : char === "r" ? "\r" : char === "b" ? "\b" : char === "f" ? "\f" : char;
+                    if (streaming) emit(decoded);
+                    else if (capturingKey) key += decoded;
+                    continue;
+                }
+                if (char === "\\") {
+                    escape = true;
+                    continue;
+                }
+                if (char === '"') {
+                    inString = false;
+                    if (streaming) {
+                        streaming = false;
+                        done = true;
+                        break;
+                    }
+                    if (capturingKey) {
+                        capturingKey = false;
+                        lastKey = key;
+                    }
+                    continue;
+                }
+                if (streaming) emit(char);
+                else if (capturingKey) key += char;
+                continue;
+            }
+            if (char === '"') {
+                inString = true;
+                if (depth === 1 && expectKey) {
+                    capturingKey = true;
+                    key = "";
+                } else if (depth === 1 && !expectKey && lastKey === field) {
+                    streaming = true;
+                }
+                continue;
+            }
+            if (char === "{" || char === "[") {
+                depth += 1;
+                continue;
+            }
+            if (char === "}" || char === "]") {
+                depth -= 1;
+                if (depth <= 0) done = true;
+                continue;
+            }
+            if (depth !== 1) continue;
+            if (char === ":") expectKey = false;
+            else if (char === ",") {
+                expectKey = true;
+                lastKey = "";
+            }
+        }
+        if (out) {
+            full += out;
+            onDelta(out);
+        }
+        return out;
+    };
+    return {
+        push,
+        /** 到目前为止输出的全部文本。 */
+        text: () => full,
+        /** 字段值已经完整结束。 */
+        finished: () => done && !streaming,
+    };
+}

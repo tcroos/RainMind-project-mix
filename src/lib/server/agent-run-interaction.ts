@@ -49,7 +49,7 @@ const shotSchema = {
 export const agentAskUserTool: TextPlanningTool = {
     name: ASK_USER_TOOL_NAME,
     description:
-        "向用户提问并等待回答。只在需求存在会明显改变结果、且无法从画布或上下文推断的关键分歧时使用（例如：要几张、选哪种风格方向、改哪个节点），或在引导式创作流程里逐阶段请用户做选择 / 确认产物。一次最多 3 个问题。每个问题的 options 要根据用户已经说过的话现场生成 2–4 个具体候选（label 简短，description 一句话说明，最推荐的一个 recommended=true），不要套用固定清单；界面会始终提供自由输入框和「你来定」，不要把这些写进 options。开放问题 options 填 null。不要为了确认显而易见的事情提问；能合理假设时直接给出计划。",
+        "向用户提问并等待回答。只在需求存在会明显改变结果、且无法从画布或上下文推断的关键分歧时使用（例如：要几张、选哪种风格方向、改哪个节点），或在引导式创作流程里逐阶段请用户做选择 / 确认产物。一次最多 3 个问题。每个问题的 options 要根据用户已经说过的话现场生成 2–4 个具体候选（label 简短，description 一句话说明，最推荐的一个 recommended=true），不要套用固定清单；每个候选必须是能直接选的完整答案（label 至少 2 个字、含义自明），不要用纯数字、秒数或镜号序列（如「1 秒 / 2 秒 / 3 秒」）当候选，也不要写重复的候选；界面会始终提供自由输入框和「你来定」，不要把这些写进 options。开放问题 options 填 null。不要为了确认显而易见的事情提问；能合理假设时直接给出计划。",
     strict: true,
     parameters: {
         type: "object",
@@ -88,6 +88,21 @@ export const agentAskUserTool: TextPlanningTool = {
         additionalProperties: false,
     },
 };
+
+/**
+ * 按场景裁剪 ask_user 的工具定义：不走视频引导时去掉 stage / shots（分镜编辑只在视频工作流里用到），
+ * normalizeAskUserArguments 对缺失字段按 null 处理。
+ */
+export function agentAskUserToolFor(scope: { videoGuided: boolean }): TextPlanningTool {
+    if (scope.videoGuided) return agentAskUserTool;
+    const parameters = structuredClone(agentAskUserTool.parameters) as { properties: { questions: { items: { properties: Record<string, unknown>; required: string[] } } } };
+    const item = parameters.properties.questions.items;
+    for (const key of ["stage", "shots"]) {
+        delete item.properties[key];
+        item.required = item.required.filter((name) => name !== key);
+    }
+    return { ...agentAskUserTool, parameters: parameters as unknown as Record<string, unknown> };
+}
 
 export function isAgentRunInteractive(run: Pick<AgentRun, "status" | "tasks" | "surface">) {
     return run.surface === "canvas" && AGENT_INTERACTIVE_STATUSES.includes(run.status) && !run.tasks.length;
@@ -149,6 +164,49 @@ export function normalizeQuestionChoices(value: unknown): AgentRunQuestionChoice
     return choices.slice(0, QUESTION_LIMITS.options);
 }
 
+const NUMERIC_OPTION = /^\s*(?:第\s*)?(\d+(?:\.\d+)?)\s*(?:秒钟?|s|sec|secs|seconds?|分钟|min|mins|镜|个|张|帧|条|次|号|号镜头)?\s*$/iu;
+
+function optionKey(label: string) {
+    return label.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+}
+
+/**
+ * ask_user 候选的退化检查：纯数字 / 秒数序列（如「1 秒 / 2 秒 / 3 秒」，分镜表问题里任何纯数字候选）、
+ * 重复候选（忽略空白与标点）、过短（不足 2 个字）又没有说明的候选。返回去掉这些候选后的问题与问题说明；
+ * 一个问题剩下不足 2 个候选时去掉 options，只留自由输入。
+ */
+export function validateQuestionOptions(items: AgentRunQuestionItem[]): { questions: AgentRunQuestionItem[]; issues: string[] } {
+    const issues: string[] = [];
+    const questions = items.map((item) => {
+        if (!item.options?.length) return item;
+        const choices: AgentRunQuestionChoice[] = item.choices?.length ? item.choices : item.options.map((label) => ({ label }));
+        const storyboard = item.stage === "storyboard" || Boolean(item.shots?.length) || /分镜/u.test(item.question);
+        const numeric = choices.map((choice) => NUMERIC_OPTION.exec(choice.label)?.[1]).map((value) => (value === undefined ? undefined : Number(value)));
+        const numericValues = numeric.filter((value): value is number => value !== undefined).sort((a, b) => a - b);
+        const sequence = numericValues.length >= 3 && numericValues.every((value, index) => index === 0 || value - numericValues[index - 1]! === 1);
+        const bad = new Map<number, string>();
+        choices.forEach((choice, index) => {
+            if (numeric[index] !== undefined && storyboard) bad.set(index, "分镜问题不能用纯数字 / 时长当选项");
+            else if (numeric[index] !== undefined && sequence) bad.set(index, "纯数字 / 时长序列没有区分度");
+        });
+        const seen = new Set<string>();
+        choices.forEach((choice, index) => {
+            const key = optionKey(choice.label);
+            if (!bad.has(index) && [...key].length < 2 && !choice.description) bad.set(index, "太短且没有说明");
+            else if (!bad.has(index) && seen.has(key)) bad.set(index, "与其他候选重复");
+            seen.add(key);
+        });
+        if (!bad.size) return item;
+        const reasons = Array.from(new Set(bad.values())).join("、");
+        issues.push(`问题「${item.question.slice(0, 40)}」的候选 ${Array.from(bad.keys()).map((index) => `「${choices[index]!.label}」`).join("")} 不合格：${reasons}`);
+        const kept = choices.filter((_choice, index) => !bad.has(index));
+        const { options: _options, choices: _choices, multiSelect: _multi, ...rest } = item;
+        if (kept.length < 2) return rest;
+        return { ...rest, options: kept.map((choice) => choice.label), ...(item.choices?.length ? { choices: kept } : {}), ...(item.multiSelect ? { multiSelect: true } : {}) };
+    });
+    return { questions, issues };
+}
+
 /** 界面固定提供的「你来定」类选项：模型即使写进 options 也去掉，避免出现两个。 */
 const DELEGATE_LABELS = new Set(["你来定", "你决定", "让 Agent 决定", "剩下的你定", "其他", "自定义"]);
 
@@ -171,6 +229,57 @@ export function normalizeQuestionAnswers(question: Pick<AgentRunQuestion, "quest
     return Array.from(answers.values());
 }
 
+type SteerListener = () => void;
+const steerRuntime = globalThis as typeof globalThis & { __vozebProAgentSteerListeners?: Map<string, Set<SteerListener>> };
+const steerListeners = (steerRuntime.__vozebProAgentSteerListeners ??= new Map<string, Set<SteerListener>>());
+
+/** 同进程内的插话通知：执行器据此立即打断正在进行的规划调用（跨进程时由 watchAgentRunSteers 的轮询兜底）。 */
+export function onAgentRunSteer(runId: string, listener: SteerListener) {
+    const set = steerListeners.get(runId) || new Set<SteerListener>();
+    set.add(listener);
+    steerListeners.set(runId, set);
+    return () => {
+        set.delete(listener);
+        if (!set.size) steerListeners.delete(runId);
+    };
+}
+
+function notifyAgentRunSteer(runId: string) {
+    for (const listener of Array.from(steerListeners.get(runId) || [])) {
+        try {
+            listener();
+        } catch (error) {
+            console.warn("Agent steer listener failed", error instanceof Error ? error.message : error);
+        }
+    }
+}
+
+/**
+ * 监听「有未读插话」：同进程立即通知 + 每 pollMs 查一次存储（多实例部署时插话可能落在别的进程）。
+ * 开始监听时已经有未读插话也会触发。返回取消函数。
+ */
+export function watchAgentRunSteers(runId: string, onSteer: () => void, options: { pollMs?: number; load?: (id: string) => Promise<Pick<AgentRun, "steers"> | null | undefined> } = {}) {
+    let stopped = false;
+    const load = options.load || getAgentRun;
+    const fire = () => {
+        if (!stopped) onSteer();
+    };
+    const unsubscribe = onAgentRunSteer(runId, fire);
+    const check = () =>
+        load(runId)
+            .then((run) => {
+                if ((run?.steers || []).some((steer) => !steer.appliedAt)) fire();
+            })
+            .catch(() => undefined);
+    void check();
+    const timer = setInterval(() => void check(), Math.max(200, options.pollMs ?? 1_500));
+    return () => {
+        stopped = true;
+        clearInterval(timer);
+        unsubscribe();
+    };
+}
+
 /** 用户插话：落到 run.steers 并发事件。返回更新后的 run，状态不允许时返回 null。 */
 export async function addAgentRunSteer(runId: string, text: string) {
     const id = `steer-${nanoid(8)}`;
@@ -189,6 +298,7 @@ export async function addAgentRunSteer(runId: string, text: string) {
         },
         AGENT_INTERACTIVE_STATUSES,
     );
+    if (updated) notifyAgentRunSteer(runId);
     return { run: updated, id, rejected };
 }
 
@@ -274,17 +384,41 @@ export async function askAgentRunUser(
         videoGuided?: boolean;
         /** 本轮待确认的阶段（上一阶段产物还没被确认时）。 */
         confirmStage?: VideoWorkflowStage;
+        /** 发起提问的工具调用 id：同一个调用已经提过问（服务重启前）时接着等那个问题，不重复提问。 */
+        toolCallId?: string;
+        /**
+         * 候选校验的修复机会（每个 run 一次，调用方持有同一个对象）：候选不合格（纯数字 / 秒数序列、重复、过短又没有说明）
+         * 时第一次退回给模型重写；修复机会用完后直接去掉不合格的候选（剩下不足 2 个就只留自由输入）。
+         */
+        optionRepair?: { used: boolean };
     } = {},
 ): Promise<AskUserOutcome> {
     const now = options.now || Date.now;
     const sleep = options.sleep || abortableSleep;
     const timeoutMs = options.timeoutMs ?? AGENT_ASK_USER_TIMEOUT_MS;
     const maxPerRun = options.maxPerRun ?? AGENT_ASK_USER_MAX_PER_RUN;
+    if (options.toolCallId) {
+        const resumed = (await getAgentRun(runId))?.questions?.find((item) => item.toolCallId === options.toolCallId);
+        if (resumed) return waitForAgentRunAnswer(runId, executionId, resumed, { ...options, now, sleep, deferredNote: {} });
+    }
     const normalized = normalizeAskUserArguments(argumentsText);
     if (typeof normalized === "string") return { status: "invalid", content: JSON.stringify({ error: `${normalized}；请修正参数，或按最合理的假设直接给出计划` }), summary: "提问参数无效" };
     // 确认问题与下一阶段的问题合在一张卡上时，用户选「重画」会让另一半回答失去意义：只发确认问题，其余退回给模型。
     const split = options.videoGuided ? splitStageConfirmationQuestions(normalized, options.confirmStage) : { questions: normalized, deferred: [] };
-    const questions = split.questions;
+    const checked = validateQuestionOptions(split.questions);
+    if (checked.issues.length && options.optionRepair && !options.optionRepair.used) {
+        options.optionRepair.used = true;
+        return {
+            status: "invalid",
+            content: JSON.stringify({
+                error: "候选选项不合格，问题没有发给用户。请修正后重新调用 ask_user（问题本身可以保留）。",
+                issues: checked.issues,
+                rule: "options 必须是能直接选的完整答案：每个 label 至少 2 个字、含义自明，最好带一句 description；不要用纯数字、秒数或镜号序列（如「1 秒 / 2 秒 / 3 秒」）当选项；分镜表问题的 options 只放对整张分镜表的操作（如「确认分镜」「整体再紧凑一些」）；不确定给什么候选时 options 填 null，让用户自由回答。",
+            }),
+            summary: "候选选项不合格，已请 Agent 重写",
+        };
+    }
+    const questions = checked.questions;
     const deferredNote = split.deferred.length
         ? { deferredQuestions: split.deferred.map((item) => item.question), deferredNote: "确认上一阶段产物的问题必须单独提问：以上问题这次没有发给用户。用户确认满意后，再用一次 ask_user 提这些问题；用户要重画则先只规划重画。" }
         : {};
@@ -299,7 +433,7 @@ export async function askAgentRunUser(
                 limited = true;
                 return null;
             }
-            const question: AgentRunQuestion = { id, questions, askedAt, expiresAt: askedAt + timeoutMs };
+            const question: AgentRunQuestion = { id, questions, askedAt, expiresAt: askedAt + timeoutMs, ...(options.toolCallId ? { toolCallId: options.toolCallId } : {}) };
             return { patch: { questions: [...existing, question] }, event: { type: "run.planning.question", data: { id, questions, status: "pending", expiresAt: question.expiresAt } } };
         },
         ["running"],
@@ -307,19 +441,45 @@ export async function askAgentRunUser(
     );
     if (limited) return { status: "limit", content: JSON.stringify({ error: "本次任务的提问次数已用完。请按最合理的假设直接给出计划，并在 reply 里说明你的假设。" }), summary: "提问次数已用完" };
     if (!asked) throw new Error("Agent 状态已变化，无法提问");
-    const steerBaseline = new Set((asked.steers || []).map((steer) => steer.id));
+    const created = asked.questions?.find((item) => item.id === id);
+    if (!created) throw new Error("Agent 状态已变化，无法提问");
+    return waitForAgentRunAnswer(runId, executionId, created, { ...options, now, sleep, deferredNote, steerBaseline: new Set((asked.steers || []).map((steer) => steer.id)) });
+}
+
+/** 原地等待某个问题的回答 / 等待期间的插话 / 超时 / 中止（新提问与服务重启后接着等都走这里）。 */
+async function waitForAgentRunAnswer(
+    runId: string,
+    executionId: string,
+    pending: AgentRunQuestion,
+    options: {
+        signal?: AbortSignal;
+        pollMs?: number;
+        now: () => number;
+        sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+        confirmStage?: VideoWorkflowStage;
+        deferredNote: Record<string, unknown>;
+        /** 提问那一刻已有的插话（之后的才算自由回答）；不给时按插话时间早于提问时间判断。 */
+        steerBaseline?: ReadonlySet<string>;
+    },
+): Promise<AskUserOutcome> {
+    const { now, sleep, deferredNote } = options;
+    const id = pending.id;
+    const askedAt = pending.askedAt;
+    const timeoutMs = Math.max(0, pending.expiresAt - pending.askedAt);
+    const isBaseline = (steer: { id: string; createdAt: number }) => (options.steerBaseline ? options.steerBaseline.has(steer.id) : steer.createdAt < askedAt);
 
     while (true) {
         if (options.signal?.aborted) throw abortError();
         const latest = await getAgentRun(runId);
         if (!latest || latest.executionId !== executionId) throw abortError();
         const question = latest.questions?.find((item) => item.id === id);
+        if (question?.timedOut) return { status: "timeout", content: JSON.stringify({ status: "timeout", note: "用户没有回答。请按最合理的假设继续，并在 reply 里说明你的假设。" }), summary: "等待超时，Agent 将自行判断" };
         if (question?.answeredAt) {
             if (question.skipped) return { status: "skipped", content: JSON.stringify({ status: "skipped", note: "用户选择跳过这些问题，请按最合理的假设继续，并在 reply 里说明你的假设。", ...deferredNote }), summary: "你选择让 Agent 自行判断" };
             return { status: "answered", content: JSON.stringify({ status: "answered", answers: describeAnswers(question), ...answerNotes(question, options.confirmStage), ...deferredNote }), summary: `已回答：${answerSummary(question)}` };
         }
         // 等待期间的插话视为自由回答：标记问题已回答，插话照常由 drain 标为已读并回灌。
-        const freeSteers = (latest.steers || []).filter((steer) => !steer.appliedAt && !steerBaseline.has(steer.id));
+        const freeSteers = (latest.steers || []).filter((steer) => !steer.appliedAt && !isBaseline(steer));
         if (freeSteers.length) {
             const freeText = freeSteers
                 .map((steer) => steer.text)

@@ -152,7 +152,7 @@ export function createPlanningEventSink(options: {
             flushAll();
             return enqueue({ type: "run.planning.plan_item", data: { ...item, round } });
         },
-        planDraftReset(reason: "observation" | "repair" | "failover" | "final", items?: AgentPlanDraftItem[]) {
+        planDraftReset(reason: "observation" | "repair" | "failover" | "final" | "steer", items?: AgentPlanDraftItem[]) {
             flushAll();
             return enqueue({ type: "run.planning.plan_draft_reset", data: { reason, round, ...(items ? { items } : {}) } });
         },

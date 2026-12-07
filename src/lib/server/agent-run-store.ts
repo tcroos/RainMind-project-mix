@@ -13,6 +13,7 @@ import { canvasFullReadSnapshot, normalizeAgentRunCanvasSnapshot, selectedCanvas
 import { getDramaProject } from "./drama-project-store";
 import type { VideoGenerationQuote } from "@/lib/video-generation-quote";
 import type { VideoWorkflowShot, VideoWorkflowStage, VideoWorkflowState } from "./agent-video-workflow";
+import type { PlanningLoopCheckpoint } from "./agent-planning-loop";
 
 export type AgentRunStatus = "planning" | "running" | "awaiting_confirmation" | "paused" | "completed" | "failed" | "cancelled";
 export type AgentRunReviewStatus = "review_pending" | "reviewing" | "review_completed" | "review_unavailable";
@@ -44,7 +45,15 @@ export type AgentRunQuestion = {
     /** 用户选择跳过：交给模型自行判断。 */
     skipped?: boolean;
     timedOut?: boolean;
+    /** 发起提问的 ask_user 工具调用 id：服务重启后续跑时据此接着等同一个问题，不重复提问。 */
+    toolCallId?: string;
 };
+
+/**
+ * 规划检查点（见 agent-planning-loop.ts 的 PlanningLoopCheckpoint）：只在同一规划输入（digest）、同一渠道与模型下续用；
+ * 计划落库后不再使用（有任务的 run 恢复时直接继续执行任务）。
+ */
+export type AgentRunPlanningCheckpoint = { digest: string; channelId: string; upstreamModel: string; savedAt: number; /** 开始规划时补进输入的交互上下文（之前的插话与回答），续跑时原样复用。 */ interaction?: string; loop: PlanningLoopCheckpoint };
 export type AgentRunCandidateFailure = { channelId: string; upstreamModel: string; error: string; /** 上游原文摘录（≤500 字，仅服务端 / 管理排查用，不进公开层） */ rawExcerpt?: string };
 export type AgentRunReference = {
     assetId?: string;
@@ -166,6 +175,8 @@ export type AgentRun = {
     questions?: AgentRunQuestion[];
     /** 视频引导创作工作流状态（链式 run：每个 run 推进一个阶段，见 agent-video-workflow.ts）。 */
     videoWorkflow?: VideoWorkflowState;
+    /** 规划检查点：服务重启后从这里续跑规划（不重复观察、不重复提问）。 */
+    planningCheckpoint?: AgentRunPlanningCheckpoint;
     plannerContext?: AgentRunPlannerContextSummary;
     promptSchemaVersion?: typeof AGENT_REQUEST_SCHEMA;
     promptTransport?: "json" | "legacy";
@@ -378,6 +389,7 @@ export async function updateAgentRunById(
             | "timings"
             | "pendingCanvasPlan"
             | "deleteConfirmation"
+            | "planningCheckpoint"
         >
     >,
     event?: { type: string; data?: unknown },
