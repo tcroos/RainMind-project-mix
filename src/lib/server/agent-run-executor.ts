@@ -1,3 +1,4 @@
+import { callTokenUsage, checkAgentRunBudget, createAgentRunUsageMeter, estimateAgentRunTaskPoints, type AgentRunBudgetCheck } from "./agent-run-usage";
 import { getAuthSettings } from "@/lib/auth/store";
 import { nanoid } from "nanoid";
 import { resolveLogicalModelCandidates } from "@/lib/server/logical-model-router";
@@ -50,6 +51,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
     let acceptedPlan: { userId: string; model: string; channelId: string; upstreamModel: string; call: AgentFunctionCallResult; observationCharges?: AgentFunctionCallResult[] } | undefined;
     let planningEvents: PlanningEventSink | undefined;
     let planningPersisted = false;
+    let usageMeter: ReturnType<typeof createAgentRunUsageMeter> | undefined;
     let failureStage: NonNullable<AgentRun["failureStage"]> = run.tasks.length ? "task_execution" : "planning";
     const candidateFailures: NonNullable<AgentRun["candidateFailures"]> = [];
     const refundAcceptedPlan = async () => {
@@ -116,10 +118,31 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             await updateAgentRunById(run.id, {}, { type: "skills.selected", data: { skills: skills.map((skill) => ({ id: skill.id, name: skill.name })) } }, ["running"], executionId);
             const decisions = agentRunDecisions(plan.decisions);
             const event = claimed.surface === "canvas" ? { type: "canvas.ops", data: { ops: planToOps(plan, quotePlan.tasks, run.id, claimed.snapshot), reply: plan.reply, ...(decisions ? { decisions } : {}) } } : { type: "run.planned", data: { reply: plan.reply, tasks: quotePlan.tasks.map(taskPlanSummary) } };
+            // 本次预算：直选模型没有规划费用，预计花费 = 任务积分；超出且没有视频报价确认时先停下请用户确认。
+            const directUsage = createAgentRunUsageMeter(claimed.usage);
+            directUsage.setEstimatedTaskPoints(estimateAgentRunTaskPoints(quotePlan.tasks, settings));
+            const directBudget = budgetGate(claimed, directUsage.snapshot().textPoints, directUsage.snapshot().estimatedTaskPoints || 0, quotePlan.videoQuoteDigest);
+            const directAwaiting = Boolean(quotePlan.videoQuoteDigest || directBudget.exceeded);
             const planned = await updateAgentRunById(
                 run.id,
-                { status: quotePlan.videoQuoteDigest ? "awaiting_confirmation" : "running", tasks: quotePlan.tasks, videoQuoteDigest: quotePlan.videoQuoteDigest, pendingCanvasPlan: pendingCanvasPlan(quotePlan.videoQuoteDigest, event), foundation: plan.foundation, decisions, reviewed: false, plannerAudit: buildAgentRunPlannerAudit({ mode: "direct", skills }), timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() } },
-                quotePlan.videoQuoteDigest ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest, ...(plan.reply?.trim() ? { reply: plan.reply.trim() } : {}) } } : event,
+                {
+                    status: directAwaiting ? "awaiting_confirmation" : "running",
+                    tasks: quotePlan.tasks,
+                    videoQuoteDigest: quotePlan.videoQuoteDigest,
+                    pendingCanvasPlan: pendingCanvasPlan(quotePlan.videoQuoteDigest || (directBudget.exceeded ? directBudget.digest : undefined), event),
+                    ...(directBudget.exceeded ? { budgetConfirmation: budgetConfirmationOf(directBudget) } : {}),
+                    usage: directUsage.snapshot(),
+                    foundation: plan.foundation,
+                    decisions,
+                    reviewed: false,
+                    plannerAudit: buildAgentRunPlannerAudit({ mode: "direct", skills }),
+                    timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() },
+                },
+                quotePlan.videoQuoteDigest
+                    ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest, ...(plan.reply?.trim() ? { reply: plan.reply.trim() } : {}), ...budgetWarning(claimed, directUsage.snapshot()) } }
+                    : directBudget.exceeded
+                      ? budgetConfirmationEvent(directBudget, plan.reply?.trim())
+                      : event,
                 ["running"],
                 executionId,
             );
@@ -127,7 +150,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 await refundAcceptedPlan();
                 return;
             }
-            if (quotePlan.videoQuoteDigest) {
+            if (directAwaiting) {
                 planningPersisted = true;
                 const awaiting = await updateAgentRunById(run.id, { executionId: undefined }, undefined, ["awaiting_confirmation"], executionId);
                 if (!awaiting) return;
@@ -216,6 +239,9 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         };
         let plan: Awaited<ReturnType<typeof parseAgentPlanCall>> | undefined;
         let canvasPlan: AgentCanvasActionPlan = { ops: [], readSummaries: [], imageTools: [] };
+        // 用量：每次文本调用的 token（上游没给就估算），计划采纳后再记规划积分。
+        usageMeter = createAgentRunUsageMeter(claimed.usage);
+        const meter = usageMeter;
         let planningLoop: PlanningLoopAudit | undefined;
         let latestPlanningError: unknown;
         for (const candidate of rankTextPlanningCandidates(candidates.map((candidate) => ({ ...candidate, channelId: candidate.channel.id })))) {
@@ -231,6 +257,9 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     requestFunctionCall(origin, cookie, candidate, input, agentPlanTool, "create_agent_plan", controller.signal, run.userId, model, false, billingKey(keyScope), true, onModelConnected, {
                         onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined,
                         onArgumentsDelta,
+                    }).then((call) => {
+                        meter.addTokens(callTokenUsage(call.usage, input, call.arguments));
+                        return call;
                     });
                 let planCall: AgentFunctionCallResult;
                 let repairTranscript: Array<{ role: string; content: string }> = textOnlyPlanningInput;
@@ -246,7 +275,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         drainSteers: () => drainAgentRunSteers(run.id, executionId),
                         askUser: unsupported ? undefined : (call) => askAgentRunUser(run.id, executionId, call.arguments, { signal: controller.signal, ...(videoGuided ? { maxPerRun: VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoGuided: true, ...(activeWorkflow && videoWorkflowAwaitingConfirmation(activeWorkflow) ? { confirmStage: activeWorkflow.stage } : {}) } : {}) }),
                         requestStep: (messages, context) =>
-                            requestPlanningStepCall({
+                            meteredStep(meter, messages, requestPlanningStepCall({
                                 origin,
                                 cookie,
                                 candidate,
@@ -263,7 +292,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                                 onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined,
                                 onToolArgumentsDelta: context.onToolArgumentsDelta,
                                 onContentDelta: context.onContentDelta,
-                            }),
+                            })),
                         requestPlan: (messages, context) => requestPlan(messages, context.keyScope, context.onArgumentsDelta),
                         executeTool: (call, options) =>
                             executePlannerReadTool(call.name, call.arguments, {
@@ -341,6 +370,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         undefined,
                         { onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined, onArgumentsDelta: repairParser ? (delta) => repairParser.push(delta) : undefined },
                     );
+                    meter.addTokens(callTokenUsage(repairCall.usage, [...repairTranscript, ...agentPlanRepairMessages(planCall.arguments, checked.issues)], repairCall.arguments));
                     if (videoGuided) repairCall = { ...repairCall, arguments: normalizeVideoWorkflowStagePlan(repairCall.arguments) };
                     lastRaw = { text: repairCall.arguments, protocol: repairCall.protocol, elapsedMs: repairCall.elapsedMs };
                     await events?.flush();
@@ -361,6 +391,8 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 plan = checked.plan;
                 canvasPlan = checked.canvasPlan;
                 acceptedPlan = { userId: claimed.userId, model, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, call: acceptedCall, observationCharges: pendingObservationCharges };
+                meter.addPoints(acceptedCall.pointsCost);
+                for (const charge of pendingObservationCharges) meter.addPoints(charge.pointsCost);
                 pendingObservationCharges = [];
                 break;
             } catch (error) {
@@ -414,10 +446,11 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     tasks: [],
                     reviewed: true,
                     plannerAudit,
+                    usage: meter.snapshot(),
                     executionId: undefined,
                     timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now(), allResultsReadyAt: Date.now(), runCompletedAt: Date.now() },
                 },
-                { type: "run.completed", data: { completed: 0, reply: plan.reply?.trim() || conversationFallbackReply(claimed.surface), ...videoWorkflowCompletionData({ videoWorkflow }) } },
+                { type: "run.completed", data: { completed: 0, reply: plan.reply?.trim() || conversationFallbackReply(claimed.surface), ...videoWorkflowCompletionData({ videoWorkflow }), usage: usageEventData(meter.snapshot(), claimed) } },
                 ["running"],
                 executionId,
             );
@@ -443,7 +476,10 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 : { type: "run.planned", data: { reply, tasks: quotePlan.tasks.map(taskPlanSummary), projectHandoff } };
         // 删除节点必须二次确认：确认前所有画布操作（含生成占位）都暂存，run 停在 awaiting_confirmation。
         const deleteConfirmation = canvasPlan.deleteConfirmation ? { ...canvasPlan.deleteConfirmation, message: deleteConfirmationText(canvasPlan.deleteConfirmation) } : undefined;
-        const awaitingConfirmation = Boolean(quotePlan.videoQuoteDigest || deleteConfirmation);
+        // 本次预算：已花规划积分 + 预计任务积分超出预算、且没有视频报价确认（报价卡自带超预算提示）时，先停下请用户确认。
+        meter.setEstimatedTaskPoints(estimateAgentRunTaskPoints(quotePlan.tasks, settings));
+        const budget = budgetGate(claimed, meter.snapshot().textPoints, meter.snapshot().estimatedTaskPoints || 0, quotePlan.videoQuoteDigest);
+        const awaitingConfirmation = Boolean(quotePlan.videoQuoteDigest || deleteConfirmation || budget.exceeded);
         const planned = await updateAgentRunById(
             run.id,
             {
@@ -451,7 +487,9 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 tasks: quotePlan.tasks,
                 videoQuoteDigest: quotePlan.videoQuoteDigest,
                 deleteConfirmation,
-                pendingCanvasPlan: pendingCanvasPlan(awaitingConfirmation ? quotePlan.videoQuoteDigest || deleteConfirmation?.digest : undefined, event),
+                pendingCanvasPlan: pendingCanvasPlan(awaitingConfirmation ? quotePlan.videoQuoteDigest || deleteConfirmation?.digest || (budget.exceeded ? budget.digest : undefined) : undefined, event),
+                ...(budget.exceeded ? { budgetConfirmation: budgetConfirmationOf(budget) } : {}),
+                usage: meter.snapshot(),
                 ...(videoWorkflow ? { videoWorkflow: plannedWorkflow ? withVideoWorkflowArtifacts(plannedWorkflow, videoWorkflowPlanNodeIds(canvasEventOps(event), quotePlan.tasks)) : videoWorkflow } : {}),
                 foundation: plan.foundation,
                 decisions,
@@ -460,10 +498,12 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 plannerAudit,
                 timings: { ...(claimed.timings || { requestAcceptedAt: claimed.createdAt }), planningCompletedAt: Date.now() },
             },
-            deleteConfirmation
+            budget.exceeded
+                ? budgetConfirmationEvent(budget, reply, Boolean(deleteConfirmation))
+                : deleteConfirmation
                 ? { type: "run.delete_confirmation_required", data: { deleteDigest: deleteConfirmation.digest, nodes: deleteConfirmation.nodes.map(({ title, type, ref }) => ({ title, type, ref })), message: deleteConfirmation.message, quoteDigest: quotePlan.videoQuoteDigest, reply } }
                 : quotePlan.videoQuoteDigest
-                  ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest, ...(reply ? { reply } : {}) } }
+                  ? { type: "run.quote_confirmation_required", data: { quoteDigest: quotePlan.videoQuoteDigest, ...(reply ? { reply } : {}), ...budgetWarning(claimed, meter.snapshot()) } }
                   : event,
             ["running"],
             executionId,
@@ -501,9 +541,11 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     failure: failureMessage,
                     failureStage,
                     candidateFailures: candidateFailures.length ? candidateFailures : undefined,
+                    // 规划费用已退回：失败时只保留 token 用量。
+                    ...(usageMeter ? { usage: { ...usageMeter.snapshot(), textPoints: planningPersisted ? usageMeter.snapshot().textPoints : 0 } } : {}),
                     timings: { ...(latest.timings || { requestAcceptedAt: latest.createdAt }), runCompletedAt: Date.now() },
                 },
-                { type: "run.failed", data: { message: failureMessage } },
+                { type: "run.failed", data: { message: failureMessage, ...(usageMeter ? { usage: usageEventData({ ...usageMeter.snapshot(), textPoints: planningPersisted ? usageMeter.snapshot().textPoints : 0 }, latest) } : {}) } },
                 ["planning", "running"],
                 executionId,
             );
@@ -603,4 +645,46 @@ async function plannerVisualInputs(run: AgentRun, referencedAssets: CreativeAsse
     ].slice(0, MAX_PLANNING_IMAGES);
     const images = await Promise.all(candidates.map(async (candidate) => ({ ...candidate, url: await Promise.resolve().then(() => normalizeReviewImage(candidate.url, origin, cookie)).catch(() => "") })));
     return images.filter((image) => image.url);
+}
+
+/** 多轮规划的一步也计 token：上游给了 usage 用它，没给按本步消息与输出估算。 */
+async function meteredStep<T extends { calls: Array<{ arguments: string }>; billing: AgentFunctionCallResult; content?: string }>(meter: ReturnType<typeof createAgentRunUsageMeter>, messages: ReadonlyArray<{ content?: unknown }>, step: Promise<T>) {
+    const result = await step;
+    meter.addTokens(callTokenUsage(result.billing.usage, messages, `${result.content || ""}${result.calls.map((call) => call.arguments).join("")}`));
+    return result;
+}
+
+/** 本次预算判定：有视频报价确认时不另设关卡（报价卡带超预算提示），只在画布入口生效。 */
+function budgetGate(run: AgentRun, spentPoints: number, estimatedTaskPoints: number, videoQuoteDigest?: string): AgentRunBudgetCheck {
+    if (run.surface !== "canvas" || videoQuoteDigest) return { exceeded: false };
+    return checkAgentRunBudget(run, spentPoints, estimatedTaskPoints);
+}
+
+function budgetConfirmationOf(check: Extract<AgentRunBudgetCheck, { exceeded: true }>) {
+    return { digest: check.digest, estimatedPoints: check.estimatedPoints, limitPoints: check.limitPoints, spentPoints: check.spentPoints };
+}
+
+function budgetConfirmationEvent(check: Extract<AgentRunBudgetCheck, { exceeded: true }>, reply?: string, deletePending = false) {
+    return { type: "run.budget_confirmation_required", data: { budgetDigest: check.digest, estimatedPoints: check.estimatedPoints, limitPoints: check.limitPoints, spentPoints: check.spentPoints, ...(reply ? { reply } : {}), ...(deletePending ? { deletePending: true } : {}) } };
+}
+
+/** 视频报价确认事件附带的超预算提示（报价卡显示「超出本次预算」）。 */
+function budgetWarning(run: AgentRun, usage: NonNullable<AgentRun["usage"]>) {
+    const limit = run.budget?.limitPoints;
+    const estimated = Number((usage.textPoints + (usage.estimatedTaskPoints || 0)).toFixed(2));
+    return limit && estimated > limit ? { overBudget: { estimatedPoints: estimated, limitPoints: limit } } : {};
+}
+
+function usageEventData(usage: NonNullable<AgentRun["usage"]>, run: Pick<AgentRun, "budget">) {
+    return {
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        ...(usage.estimatedTokens ? { estimatedTokens: true } : {}),
+        textPoints: usage.textPoints,
+        taskPoints: 0,
+        pendingTaskPoints: 0,
+        spentPoints: usage.textPoints,
+        ...(usage.estimatedTaskPoints !== undefined ? { estimatedPoints: Number((usage.textPoints + usage.estimatedTaskPoints).toFixed(2)) } : {}),
+        ...(run.budget?.limitPoints ? { budgetPoints: run.budget.limitPoints } : {}),
+    };
 }

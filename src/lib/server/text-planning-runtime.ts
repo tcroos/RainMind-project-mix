@@ -1,3 +1,4 @@
+import { createTokenUsageScanner, readTokenUsage, readTokenUsageFromRaw, type TokenUsage } from "./agent-token-usage";
 import type { SystemModelChannel } from "@/lib/auth/store";
 import type { SystemChannelThinkingConfig } from "@/lib/auth/store-types";
 import { recordChannelRuntimeFailure, recordChannelRuntimeSuccess } from "@/lib/server/channel-runtime-health";
@@ -20,7 +21,7 @@ export type TextPlanningCandidate = {
 /** images：随该条消息一起发给规划模型的图片（data: / https: 地址），用于「规划看图」；custom 协议不支持时丢弃。 */
 export type PlanningMessage = { role: string; content: string; images?: string[] };
 export type TextPlanningTool = { name: string; description: string; parameters: Record<string, unknown>; strict?: boolean };
-export type TextPlanningCall = { arguments: string; headers: Headers; protocol: TextPlanningProtocol; elapsedMs: number; transport?: "stream" | "complete"; fallbackReason?: string };
+export type TextPlanningCall = { arguments: string; headers: Headers; protocol: TextPlanningProtocol; elapsedMs: number; transport?: "stream" | "complete"; fallbackReason?: string; /** 上游返回的 token 用量（没有返回时缺省） */ usage?: TokenUsage };
 type TextPlanningRequestErrorReason = "http" | "transport" | "invalid-structure";
 export type StructuredTextFailureCode = "invalid-response-json" | "missing-structured-result" | "invalid-structured-result";
 
@@ -335,7 +336,7 @@ async function readStructuredResponse(input: StructuredTextRequest, request: Pro
     } catch {
         if (request.stream) {
             const streamedArguments = (typeof body === "string" ? undefined : body.arguments) || extractStreamedArguments(raw, request.protocol, input.tool.name, request.resultField, input.allowNaturalLanguage);
-            if (streamedArguments) return finalizeStructuredArguments(input, request, response, startedAt, streamedArguments);
+            if (streamedArguments) return { ...(await finalizeStructuredArguments(input, request, response, startedAt, streamedArguments)), ...withUsage(readTokenUsageFromRaw(raw)) };
         }
         await input.onInvalidResponse?.(response.headers);
         console.error("[text-planning] structured response is not JSON", JSON.stringify({ protocol: request.protocol, status: response.status, responseBytes: Buffer.byteLength(raw, "utf8") }));
@@ -357,7 +358,11 @@ async function readStructuredResponse(input: StructuredTextRequest, request: Pro
         if (reasoning) input.onReasoningDelta?.(reasoning);
         if (argumentsText) input.onArgumentsDelta?.(argumentsText);
     }
-    return finalizeStructuredArguments(input, request, response, startedAt, argumentsText, payload);
+    return { ...(await finalizeStructuredArguments(input, request, response, startedAt, argumentsText, payload)), ...withUsage(readTokenUsage(payload)) };
+}
+
+function withUsage(usage: TokenUsage | undefined) {
+    return usage ? { usage } : {};
 }
 
 async function finalizeStructuredArguments(input: StructuredTextRequest, request: ProtocolRequest, response: Response, startedAt: number, argumentsText: string, payload: Record<string, unknown> = {}) {
@@ -783,7 +788,7 @@ export type PlanningStepRequest = Pick<StructuredTextRequest, "origin" | "cookie
     /** 模型这一步在工具调用之外输出的正文增量（「我先看看画布」这类对用户说的话）；不含推理。 */
     onContentDelta?: (delta: string) => void;
 };
-export type PlanningStepResult = { calls: PlanningToolCall[]; content: string; headers: Headers; protocol: TextPlanningProtocol; elapsedMs: number; transport: "stream" | "complete"; fallbackReason?: string };
+export type PlanningStepResult = { calls: PlanningToolCall[]; content: string; headers: Headers; protocol: TextPlanningProtocol; elapsedMs: number; transport: "stream" | "complete"; fallbackReason?: string; usage?: TokenUsage };
 
 /** 该候选能否做多轮工具消息；custom 协议不能（返回原因），其余返回 undefined。 */
 export function planningStepUnsupportedReason(candidate: TextPlanningCandidate) {
@@ -829,6 +834,7 @@ async function performPlanningStep(input: PlanningStepRequest, request: Protocol
     }
     if (request.stream) await input.onStreamStart?.();
     const accumulator = createStepAccumulator(request.protocol, input);
+    const usageScanner = createTokenUsageScanner();
     if (request.stream && response.body) {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -836,7 +842,10 @@ async function performPlanningStep(input: PlanningStepRequest, request: Protocol
         const consume = (flush: boolean) => {
             const lines = pending.split(/\r?\n/);
             pending = flush ? "" : lines.pop() || "";
-            lines.forEach((line) => accumulator.line(line));
+            lines.forEach((line) => {
+                accumulator.line(line);
+                usageScanner.line(line);
+            });
         };
         while (true) {
             const next = await reader.read();
@@ -855,9 +864,15 @@ async function performPlanningStep(input: PlanningStepRequest, request: Protocol
             payload = record(JSON.parse(raw));
         } catch {
             // 流式被网关改成整段 SSE 文本返回：按行解析。
-            raw.split(/\r?\n/).forEach((line) => accumulator.line(line));
+            raw.split(/\r?\n/).forEach((line) => {
+                accumulator.line(line);
+                usageScanner.line(line);
+            });
         }
-        if (payload) accumulator.payload(payload);
+        if (payload) {
+            accumulator.payload(payload);
+            usageScanner.payload(payload);
+        }
     }
     const { calls, content } = accumulator.result();
     if (!calls.length) {
@@ -874,7 +889,8 @@ async function performPlanningStep(input: PlanningStepRequest, request: Protocol
     }
     const elapsedMs = Date.now() - startedAt;
     recordTextSuccess(input.candidate, request.protocol, elapsedMs);
-    return { calls, content, headers: response.headers, protocol: request.protocol, elapsedMs, transport: request.stream ? "stream" : "complete" };
+    const usage = usageScanner.result();
+    return { calls, content, headers: response.headers, protocol: request.protocol, elapsedMs, transport: request.stream ? "stream" : "complete", ...(usage ? { usage } : {}) };
 }
 
 function planningStepProtocolRequest(input: PlanningStepRequest, requestedStream: boolean): ProtocolRequest {

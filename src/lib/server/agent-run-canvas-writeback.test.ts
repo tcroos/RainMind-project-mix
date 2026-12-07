@@ -91,7 +91,11 @@ describe("画布结果服务端写回", () => {
         expect(written!.nodeIds!.sort()).toEqual(["out-1", "out-2"]);
         expect(getProject).toHaveBeenCalledTimes(2);
         expect(patchProject.mock.calls[1]![2]).toMatchObject({ mutationId: `agent-writeback-${RUN}-1`, baseUpdatedAt: "2026-12-05T00:00:00.000Z" });
-        expect(updateRun).toHaveBeenLastCalledWith(RUN, { canvasWriteback: written }, { type: "run.canvas.written", data: { nodeIds: written!.nodeIds } }, ["completed", "failed", "cancelled"]);
+        // 写回同时记进本 run 的改动日志（撤销本次用）：补写的两个节点都是本 run 新建的（before=null）。
+        expect(updateRun).toHaveBeenLastCalledWith(RUN, { canvasWriteback: written, canvasJournal: expect.objectContaining({ runId: RUN }) }, { type: "run.canvas.written", data: { nodeIds: written!.nodeIds } }, ["completed", "failed", "cancelled"]);
+
+        const journal = (updateRun.mock.calls.at(-1) as unknown as [string, { canvasJournal: { nodes: Array<{ id: string; before: unknown }> } }])[1].canvasJournal;
+        expect(journal.nodes.map((entry) => [entry.id, entry.before]).sort()).toEqual([["out-1", null], ["out-2", null]]);
 
         const untouched = await writeBackAgentRunCanvas(RUN, { getRun: async () => ({ ...base, status: "running" }) as never, updateRun: updateRun as never });
         expect(untouched).toBeUndefined();
