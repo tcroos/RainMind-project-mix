@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 
 import { agentRunCanvasSnapshot, type AgentRunCanvasSnapshotNode } from "./agent-run-canvas-snapshot";
-import { AGENT_ARRANGE_LAYOUTS, arrangeCanvasNodes, type AgentArrangeLayout } from "./agent-canvas-arrange";
+import { AGENT_ARRANGE_LAYOUTS, arrangeCanvasNodes, arrangeNodeSize, type AgentArrangeLayout } from "./agent-canvas-arrange";
 import type { AgentCanvasActionName, AgentImageToolName, AgentPlanSchemaIssue } from "./agent-plan-schema";
 import { cleanCanvasNodePrompt } from "./agent-run-task-input";
 import { destructiveConfirmationText, updateNodeRisk } from "./agent-tool-risk";
@@ -120,6 +120,8 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
     const selected = new Set(agentRunCanvasSnapshot(snapshot).selectedNodeIds);
     const createdIds = new Map<number, string>();
     const deleteNodes: AgentCanvasDeleteConfirmation["nodes"] = [];
+    // 已有节点占的位置：模型给的 create_node 坐标压在已有节点上时（实测分镜表落在 (0,300) 压住创意简报）往下挪到空处。
+    const occupied = Array.from(refs.nodes.values()).flatMap((node) => (Number.isFinite(node.x) && Number.isFinite(node.y) ? [{ x: node.x!, y: node.y!, ...arrangeNodeSize(node) }] : []));
     const issue = (index: number, field: string, code: AgentPlanSchemaIssue["code"], message: string) => issues.push({ path: `$.canvasActions[${index}]${field ? `.${field}` : ""}`, code, message });
     const resolveList = (index: number, field: "nodeIds", values: string[] | undefined, min: number, max = Infinity) => {
         const list = values || [];
@@ -163,7 +165,7 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
                     id,
                     nodeType: action.nodeType || "text",
                     title: action.title?.trim() || undefined,
-                    ...(action.position ? { position: { x: Math.round(action.position.x), y: Math.round(action.position.y) } } : {}),
+                    ...(action.position ? { position: freeCreatePosition(action.position, action.nodeType || "text", occupied) } : {}),
                     metadata: { agentRunId: runId, agentCreated: true, ...(action.content ? { content: action.content, prompt: action.content } : {}) },
                 });
                 break;
@@ -291,3 +293,18 @@ export const IMAGE_TOOL_LABELS: Record<AgentImageToolName, string> = {
     split_layers: "智能分层",
     reverse_prompt: "反推提示词",
 };
+
+const CREATE_NODE_GAP = 48;
+
+/** create_node 的落点：与已有节点（及本批先建的节点）重叠时沿纵向往下挪到第一个空处；不重叠原样返回。会把结果记进 occupied。 */
+export function freeCreatePosition(position: { x: number; y: number }, nodeType: string, occupied: Array<{ x: number; y: number; width: number; height: number }>) {
+    const size = arrangeNodeSize({ id: "", type: nodeType });
+    const rect = { x: Math.round(position.x), y: Math.round(position.y), ...size };
+    for (let guard = 0; guard < 200; guard += 1) {
+        const hit = occupied.find((item) => rect.x < item.x + item.width && rect.x + rect.width > item.x && rect.y < item.y + item.height && rect.y + rect.height > item.y);
+        if (!hit) break;
+        rect.y = Math.round(hit.y + hit.height + CREATE_NODE_GAP);
+    }
+    occupied.push(rect);
+    return { x: rect.x, y: rect.y };
+}
