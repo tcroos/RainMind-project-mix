@@ -64,7 +64,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             const next = await updateAgentRunById(
                 run.id,
                 { budgetConfirmation: undefined },
-                { type: "run.delete_confirmation_required", data: { deleteDigest: run.deleteConfirmation.digest, nodes: run.deleteConfirmation.nodes.map(({ title, type, ref }) => ({ title, type, ref })), message: run.deleteConfirmation.message, reply: run.pendingCanvasPlan?.reply } },
+                { type: "run.delete_confirmation_required", data: { deleteDigest: run.deleteConfirmation.digest, nodes: run.deleteConfirmation.nodes.map(({ title, type, ref, action }) => ({ title, type, ref, action: action || "delete" })), message: run.deleteConfirmation.message, reply: run.pendingCanvasPlan?.reply } },
                 ["awaiting_confirmation"],
             );
             if (!next) return NextResponse.json({ code: 409, data: null, msg: "Agent 状态已变化，请刷新后重试" }, { status: 409 });
