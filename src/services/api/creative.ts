@@ -48,7 +48,8 @@ export type CreativeAgentRun = {
     generationPreferences?: CreativeGenerationPreferences;
     videoQuoteDigest?: string;
     /** 规划里含删除节点：服务端要求二次确认（写明节点名），确认前不会动画布。 */
-    deleteConfirmation?: { digest: string; message: string; nodes: Array<{ title: string; type: string; ref?: string }> };
+    /** 破坏性操作确认：删除节点，或覆盖用户自己的节点内容（action=overwrite；缺省为删除）。 */
+    deleteConfirmation?: { digest: string; message: string; nodes: Array<{ title: string; type: string; ref?: string; action?: "overwrite" }> };
     videoQuoteTotalPoints?: number;
     videoQuotes?: Array<{ targetId: string; taskId: string; copyIndex: number; title: string; model: string; outputSeconds: number; referenceSeconds: number; totalSeconds: number; points: number }>;
     createdAt?: number;
