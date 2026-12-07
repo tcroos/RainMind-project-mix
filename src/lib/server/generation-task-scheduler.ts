@@ -226,6 +226,51 @@ export async function renewGenerationTaskLeases(workerId: string, taskIds: strin
     return count;
 }
 
+/**
+ * 进程重启后的租约回收：执行器（Next 服务进程）被杀掉后，它持有的租约要等 lease_until（最长 90 秒）才会过期，
+ * 这期间 run 看起来还在「运行中」却没有任何进程在推进。这里把「上一个进程留下的」租约提前释放、排到现在，
+ * 让 worker 立即重新认领（Agent 规划从检查点续跑、子任务继续轮询上游，见 agent-run-boot-recovery.ts）。
+ *
+ * 判定「上一个进程留下的」：最后一次心跳早于本进程启动时间（本进程认领或续期的租约心跳一定不早于启动时间）。
+ * Postgres 可能多实例共享：还要求心跳已超过 staleMs（默认 35 秒，续期间隔是 25 秒），活着的其他实例不会被抢。
+ * 管理员核对租约（admin-review:）不动。返回被释放的任务。
+ */
+export async function releaseOrphanedGenerationLeases(input: { processStartedAt: number; now?: number; staleMs?: number; types?: GenerationTaskType[] }) {
+    const now = finiteTime(input.now) || Date.now();
+    const staleMs = Math.max(30_000, Math.floor(Number(input.staleMs) || 35_000));
+    const types = (input.types?.length ? input.types : [...SCHEDULABLE_TYPES]).filter((type) => SCHEDULABLE_TYPES.has(type));
+    const startedAt = finiteTime(input.processStartedAt);
+    if (!startedAt || !types.length) return [] as Array<{ id: string; type: GenerationTaskType; workerId?: string }>;
+    if (getDatabaseProvider() === "postgres") {
+        await ensurePostgresSchema();
+        const result = await postgresQuery<Record<string, unknown>>(
+            `UPDATE generation_tasks
+             SET worker_id = NULL, lease_until = NULL, next_poll_at = LEAST(COALESCE(next_poll_at, now()), now())
+             WHERE task_type = ANY($1::text[])
+               AND lease_until > now()
+               AND COALESCE(worker_id, '') NOT LIKE 'admin-review:%'
+               AND COALESCE(last_heartbeat_at, to_timestamp(0)) < LEAST($2::timestamptz, now() - $3::bigint * interval '1 millisecond')
+               AND ((status IN ('pending', 'running') AND execution_phase IN ('created', 'submitting', 'submitted', 'polling', 'result_ready', 'persisting'))
+                 OR (task_type = 'agent' AND status = 'success' AND execution_phase IN ('review_pending', 'reviewing'))
+                 OR (status = 'cancelled' AND execution_phase IN ('cancel_requested', 'cancel_polling')))
+             RETURNING id, task_type`,
+            [types, new Date(startedAt), staleMs],
+        );
+        return result.rows.map((row) => ({ id: String(row.id), type: row.task_type as GenerationTaskType }));
+    }
+    const released: Array<{ id: string; type: GenerationTaskType; workerId?: string }> = [];
+    await withGenerationTaskFileMutation(async (tasks) => ({
+        tasks: tasks.map((task) => {
+            if (!types.includes(task.type) || Number(task.leaseUntil || 0) <= now || task.workerId?.startsWith("admin-review:")) return task;
+            if (Number(task.lastHeartbeatAt || 0) >= startedAt || !isSchedulable({ ...task, nextPollAt: task.nextPollAt || now }, now)) return task;
+            released.push({ id: task.id, type: task.type, workerId: task.workerId });
+            return { ...task, workerId: undefined, leaseUntil: undefined, nextPollAt: Math.min(Number(task.nextPollAt) || now, now) };
+        }),
+        result: undefined,
+    }));
+    return released;
+}
+
 export async function releaseGenerationTaskLease(type: GenerationTaskType, id: string, workerId: string, patch: GenerationTaskSchedulePatch, options: GenerationTaskScheduleOptions = {}) {
     const normalized = normalizePatch(patch);
     const owner = clean(workerId, 160);

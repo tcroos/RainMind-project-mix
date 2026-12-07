@@ -12,7 +12,8 @@ import { agentPlanDraftItem, createIncrementalPlanParser, type AgentPlanDraftIte
 import { executePlannerReadTool, loadPlannerCanvasView, type PlannerCanvasView } from "./agent-planner-tools";
 import { createPlanningEventSink, type PlanningEventSink } from "./agent-planning-events";
 import { AGENT_PLANNER_REACT_ENABLED, runAgentPlanningLoop, type PlanningLoopAudit } from "./agent-planning-loop";
-import { agentRunInteractionContext, askAgentRunUser, drainAgentRunSteers } from "./agent-run-interaction";
+import { agentAskUserToolFor, agentRunInteractionContext, askAgentRunUser, drainAgentRunSteers, watchAgentRunSteers } from "./agent-run-interaction";
+import { agentPlanMentionsAudio, agentPlanToolFor } from "./agent-plan-schema";
 import { getCanvasProject } from "@/lib/server/canvas-project-store";
 import { agentPlanJsonIssue, agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
 import { AgentPlanValidationError } from "./agent-plan-schema";
@@ -21,7 +22,7 @@ import { canvasNodeRefs, deleteConfirmationDigest, deleteConfirmationText, resol
 import type { AgentPlan } from "./agent-run-validation";
 import { agentModelSupportsVision, extractVideoKeyframes, loadVisionImage } from "./agent-vision";
 import type { CreativeAsset } from "@/lib/creative-runtime-contract";
-import { agentModelOptions, agentPlanFallbackExample, agentPlanTool, canContinue, directAgentPlan, directGenerationPreferences, executeTasks, normalizeTasks, planToOps, refundFunctionCall, requestFunctionCall, requestPlanningStepCall } from "./agent-run-execution";
+import { agentModelOptions, agentPlanFallbackExample, agentPlanTool, canContinue, directAgentPlan, directGenerationPreferences, executeTasks, normalizeTasks, planToOps, readFunctionCallResult, refundFunctionCall, requestFunctionCall, requestPlanningStepCall } from "./agent-run-execution";
 import { isExplicitProjectHandoffRequest, normalizeAgentProjectHandoff } from "./agent-run-project-handoff";
 import { cleanCanvasNodePrompt, normalizeCanvasPlanForSelection, selectedCanvasReferenceNodes } from "./agent-run-task-input";
 import { GenerationSubmissionUncertainError } from "@/lib/server/generation-submission-error";
@@ -41,6 +42,9 @@ import { isVideoWorkflowActive, latestVideoWorkflow, videoWorkflowAwaitingConfir
 
 const globalAgentExecutors = globalThis as typeof globalThis & { __vozebProAgentRunControllers?: Map<string, AbortController> };
 const controllers = (globalAgentExecutors.__vozebProAgentRunControllers ??= new Map<string, AbortController>());
+
+/** 规划检查点的体积上限（字符）：超过就不存，续跑退回更早的检查点或从头规划。 */
+const AGENT_PLANNING_CHECKPOINT_MAX_CHARS = 400_000;
 
 export function abortAgentRun(id: string) {
     controllers.get(id)?.abort();
@@ -65,6 +69,9 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         for (const charge of observationCharges) await refundFunctionCall(userId, model, charge);
     };
     controllers.set(run.id, controller);
+    // 规划中途被打断（服务重启 / 暂停后恢复）：run 仍是 running 且还没有任务。这时不发 run.planning（前端会清空过程区），
+    // 而是发 run.planning.resumed，从规划检查点续跑。
+    const resumingPlanning = run.status === "running" && !run.tasks.length;
     try {
         const claimed = await updateAgentRunById(
             run.id,
@@ -78,7 +85,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     ...(run.tasks.length ? {} : { planningStartedAt: Date.now() }),
                 },
             },
-            { type: run.tasks.length ? "run.resumed" : "run.planning" },
+            { type: run.tasks.length ? "run.resumed" : resumingPlanning ? "run.planning.resumed" : "run.planning" },
             ["planning", "running"],
         );
         if (!claimed) return;
@@ -183,10 +190,34 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         const videoGuided = claimed.surface === "canvas" && shouldOfferVideoWorkflow(claimed.prompt, previousWorkflow);
         const activeWorkflow = videoGuided && isVideoWorkflowActive(previousWorkflow) ? previousWorkflow : undefined;
         const workflowContext = activeWorkflow ? videoWorkflowContextMessage(activeWorkflow, claimed.snapshot) : undefined;
+        // 提示词按本轮请求裁剪（画布入口）：只带与请求相关的规则、工具字段和当前视频阶段的说明；其他入口保持完整提示词。
+        const canvasScoped = claimed.surface === "canvas";
+        const audioRelevant = agentPlanMentionsAudio(claimed.prompt, claimed.generationPreferences?.mode);
+        const planTool = canvasScoped ? agentPlanToolFor({ videoGuided, audio: audioRelevant, projectHandoff: false }) : agentPlanTool;
+        const askTool = agentAskUserToolFor({ videoGuided });
+        const videoPreferences = claimed.generationPreferences?.video;
+        const workflowInstructions = videoGuided ? `\n\n${videoWorkflowInstructions(canvasScoped ? { nextStage: activeWorkflow?.nextStage ?? null, awaitingConfirmation: Boolean(activeWorkflow && videoWorkflowAwaitingConfirmation(activeWorkflow)) } : undefined)}` : "";
+        const systemPrompt = (nativeTools: boolean) =>
+            `${agentPlannerSystemPrompt(
+                claimed.surface,
+                fallbackExample,
+                settings.site.title,
+                skills,
+                canvasScoped
+                    ? {
+                          nativeTools,
+                          visualInputs: planningImages.length > 0,
+                          referencedAssets: referencedAssets.length > 0,
+                          audio: audioRelevant,
+                          generationPreferences: Boolean(claimed.generationPreferences),
+                          videoReferenceMode: Boolean(videoPreferences?.referenceMode || videoPreferences?.firstFrameAssetId || videoPreferences?.lastFrameAssetId),
+                      }
+                    : undefined,
+            )}${workflowInstructions}`;
         const planningInput: Array<{ role: string; content: string; images?: string[] }> = [
             {
                 role: "system",
-                content: `${agentPlannerSystemPrompt(claimed.surface, fallbackExample, settings.site.title, skills)}${videoGuided ? `\n\n${videoWorkflowInstructions()}` : ""}`,
+                content: systemPrompt(false),
             },
             {
                 role: "user",
@@ -196,6 +227,9 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             ...(workflowContext ? [{ role: "user", content: workflowContext }] : []),
         ];
         if (activeWorkflow) await updateAgentRunById(run.id, {}, { type: "run.video_workflow", data: publicVideoWorkflow(activeWorkflow, activeWorkflow.nextStage ?? null) }, ["running"], executionId);
+        const contextDigest = agentRequestDigest(plannerRequest);
+        /** ask_user 候选不合格时的一次修复机会（整个 run 共用）。 */
+        const optionRepair = { used: false };
         const textOnlyPlanningInput = planningInput.map(({ images: _images, ...message }: { role: string; content: string; images?: string[] }) => message);
         if (
             !(await updateAgentRunById(
@@ -203,7 +237,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 {
                     promptSchemaVersion: plannerRequest.schema,
                     promptTransport: "json",
-                    contextDigest: agentRequestDigest(plannerRequest),
+                    contextDigest,
                     plannerStreamMode: undefined,
                     plannerStreamFallbackReason: undefined,
                 },
@@ -257,11 +291,29 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             const visionSupported = agentModelSupportsVision(candidate);
             try {
                 const billingKey = (keyScope: string) => systemAiIdempotencyKey(keyScope, run.userId, run.id, candidate.channel.id, candidate.upstreamModel);
-                const requestPlan = (input: PlanningMessage[], keyScope: string, onArgumentsDelta?: (delta: string) => void) =>
-                    requestFunctionCall(origin, cookie, candidate, input, agentPlanTool, "create_agent_plan", controller.signal, run.userId, model, false, billingKey(keyScope), true, onModelConnected, {
-                        onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined,
-                        onArgumentsDelta,
-                    }).then((call) => {
+                const requestPlan = (input: PlanningMessage[], keyScope: string, onArgumentsDelta?: (delta: string) => void, signal?: AbortSignal, onCharged?: (billing: AgentFunctionCallResult) => void) =>
+                    requestFunctionCall(
+                        origin,
+                        cookie,
+                        candidate,
+                        input,
+                        planTool,
+                        "create_agent_plan",
+                        signal || controller.signal,
+                        run.userId,
+                        model,
+                        false,
+                        billingKey(keyScope),
+                        true,
+                        (headers) => {
+                            if (headers) onCharged?.(readFunctionCallResult("", headers));
+                            return onModelConnected();
+                        },
+                        {
+                            onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined,
+                            onArgumentsDelta,
+                        },
+                    ).then((call) => {
                         meter.addTokens(callTokenUsage(call.usage, input, call.arguments));
                         return call;
                     });
@@ -269,16 +321,39 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 let repairTranscript: Array<{ role: string; content: string }> = textOnlyPlanningInput;
                 if (canvasPlanning) {
                     const unsupported = AGENT_PLANNER_REACT_ENABLED ? planningStepUnsupportedReason(candidate) : "多轮规划已关闭（AGENT_PLANNER_REACT=0）";
+                    // 断点续跑：同一规划输入、同一渠道与模型的检查点才续用；否则从头规划（插话与回答由交互上下文补齐）。
+                    const stored = resumingPlanning && !unsupported ? claimed.planningCheckpoint : undefined;
+                    const checkpoint = stored && stored.digest === contextDigest && stored.channelId === candidate.channel.id && stored.upstreamModel === candidate.upstreamModel ? stored : undefined;
                     // 插话 / 已回答的反问：每个候选渠道开始前重新汇总（排队期间的插话、换渠道前已读的插话、恢复前的问答都不丢）。
-                    const interaction = await agentRunInteractionContext(run.id, executionId).catch(() => undefined);
+                    const interaction = checkpoint ? checkpoint.interaction : await agentRunInteractionContext(run.id, executionId).catch(() => undefined);
+                    if (checkpoint) await events?.event({ type: "run.planning.checkpoint_restored", data: { round: checkpoint.loop.round, observationRounds: checkpoint.loop.observationRounds } });
+                    // 原生多轮工具调用时系统提示词不附 JSON 兜底示例（只在单轮 JSON 规划时需要）。
+                    const candidateInput = unsupported ? planningInput : [{ ...planningInput[0]!, content: systemPrompt(true) }, ...planningInput.slice(1)];
                     const loop = await runAgentPlanningLoop({
                         mode: unsupported ? "single" : "react",
                         degradedReason: unsupported,
-                        finalTool: agentPlanTool,
+                        finalTool: planTool,
                         visionSupported,
-                        messages: interaction ? [...planningInput, { role: "user", content: interaction }] : planningInput,
+                        askTool,
+                        messages: interaction ? [...candidateInput, { role: "user", content: interaction }] : candidateInput,
+                        ...(checkpoint ? { resume: checkpoint.loop } : {}),
+                        onCheckpoint: (loopCheckpoint) => {
+                            const value = { digest: contextDigest, channelId: candidate.channel.id, upstreamModel: candidate.upstreamModel, savedAt: Date.now(), ...(interaction ? { interaction } : {}), loop: loopCheckpoint };
+                            // 检查点过大（多轮读图 / 长文本）时不存：续跑退回更早的检查点或从头规划。
+                            if (JSON.stringify(value).length > AGENT_PLANNING_CHECKPOINT_MAX_CHARS) return undefined;
+                            return updateAgentRunById(run.id, { planningCheckpoint: value }, undefined, ["running"], executionId);
+                        },
                         drainSteers: () => drainAgentRunSteers(run.id, executionId),
-                        askUser: unsupported ? undefined : (call) => askAgentRunUser(run.id, executionId, call.arguments, { signal: controller.signal, ...(videoGuided ? { maxPerRun: VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoGuided: true, ...(activeWorkflow && videoWorkflowAwaitingConfirmation(activeWorkflow) ? { confirmStage: activeWorkflow.stage } : {}) } : {}) }),
+                        watchSteers: (onSteer) => watchAgentRunSteers(run.id, onSteer),
+                        askUser: unsupported
+                            ? undefined
+                            : (call) =>
+                                  askAgentRunUser(run.id, executionId, call.arguments, {
+                                      signal: controller.signal,
+                                      toolCallId: call.id,
+                                      optionRepair,
+                                      ...(videoGuided ? { maxPerRun: VIDEO_WORKFLOW_ASK_USER_MAX_PER_RUN, videoGuided: true, ...(activeWorkflow && videoWorkflowAwaitingConfirmation(activeWorkflow) ? { confirmStage: activeWorkflow.stage } : {}) } : {}),
+                                  }),
                         requestStep: (messages, context) =>
                             meteredStep(meter, messages, requestPlanningStepCall({
                                 origin,
@@ -286,19 +361,20 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                                 candidate,
                                 messages,
                                 tools: context.tools,
-                                finalTool: agentPlanTool.name,
+                                finalTool: planTool.name,
                                 forceTool: context.forceTool,
-                                signal: controller.signal,
+                                signal: context.signal || controller.signal,
                                 userId: run.userId,
                                 billingModel: model,
                                 pointsIdempotencyKey: billingKey(context.keyScope),
                                 stream: true,
                                 onStreamStart: onModelConnected,
+                                onCharged: context.onCharged,
                                 onReasoningDelta: events ? (delta) => events.thinking(delta) : undefined,
                                 onToolArgumentsDelta: context.onToolArgumentsDelta,
                                 onContentDelta: context.onContentDelta,
                             })),
-                        requestPlan: (messages, context) => requestPlan(messages, context.keyScope, context.onArgumentsDelta),
+                        requestPlan: (messages, context) => requestPlan(messages, context.keyScope, context.onArgumentsDelta, context.signal, context.onCharged),
                         executeTool: (call, options) =>
                             executePlannerReadTool(call.name, call.arguments, {
                                 loadView: plannerView,
@@ -366,7 +442,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         cookie,
                         candidate,
                         [...repairTranscript, ...agentPlanRepairMessages(planCall.arguments, checked.issues)],
-                        agentPlanTool,
+                        planTool,
                         "create_agent_plan",
                         controller.signal,
                         run.userId,
@@ -450,6 +526,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 {
                     status: "completed",
                     ...(videoWorkflow ? { videoWorkflow } : {}),
+                    planningCheckpoint: undefined,
                     tasks: [],
                     reviewed: true,
                     plannerAudit,
@@ -496,6 +573,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             run.id,
             {
                 status: awaitingConfirmation ? "awaiting_confirmation" : "running",
+                planningCheckpoint: undefined,
                 tasks: quotePlan.tasks,
                 videoQuoteDigest: quotePlan.videoQuoteDigest,
                 deleteConfirmation,

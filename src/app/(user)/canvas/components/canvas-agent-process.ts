@@ -42,7 +42,7 @@ export type CanvasAgentTaskLane = { index: number; total: number; concurrency: n
 export type CanvasAgentTaskSelfCheck = { status: "passed" | "failed" | "skipped"; issues: string[]; round: number; reason?: string };
 export type CanvasAgentTimelineItem =
     | { kind: "thinking"; key: string; text: string; startedAt?: number; endedAt?: number }
-    | { kind: "text"; key: string; text: string; source: "model" | "reply" | "reflection" | "final"; suggestions?: string[]; done?: boolean }
+    | { kind: "text"; key: string; text: string; source: "model" | "reply" | "reflection" | "final"; suggestions?: string[]; done?: boolean; /** 流式回复已被正式回复替换（保留原 key，界面不重新打字） */ settled?: boolean }
     | { kind: "step"; key: string }
     | { kind: "plan"; key: string }
     | { kind: "task"; key: string; taskId: string; title: string; type?: string; status: CanvasAgentTaskStatus; nodeIds: string[]; error?: string; completedCount?: number; totalCount?: number; /** 计划里的序号（镜头顺序） */ order?: number; lane?: CanvasAgentTaskLane; selfCheck?: CanvasAgentTaskSelfCheck }
@@ -91,6 +91,7 @@ export const CANVAS_AGENT_TIMELINE_TEXT_LIMIT = 6000;
 
 export const CANVAS_AGENT_PROCESS_EVENT_TYPES = [
     "run.planning",
+    "run.planning.resumed",
     "run.planning.model_connected",
     "run.planning.thinking",
     "run.planning.tool_call",
@@ -164,6 +165,9 @@ function reduceProcessCore(state: CanvasAgentProcess, event: CanvasAgentProcessE
             return { ...emptyCanvasAgentProcess(), ...(Number.isFinite(id) && id > 0 ? { lastEventId: id } : {}) };
         case "run.planning.model_connected":
             return next({ active: true, startedAt: state.startedAt ?? at });
+        case "run.planning.resumed":
+            // 服务重启后从规划检查点续跑：保留已有的过程（思考 / 步骤 / 还在等的提问），不像 run.planning 那样清空。
+            return next({ active: true });
         case "run.planning.thinking": {
             const text = typeof data.text === "string" ? data.text : "";
             if (!text) return next({});
@@ -371,7 +375,7 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
             const delta = typeof data.text === "string" ? data.text : "";
             const messageId = text(data.id) || "message";
             if (!delta) return previous;
-            const source = messageId === "reflection" ? "reflection" : "model";
+            const source = messageId === "reflection" ? "reflection" : isStreamedReplyId(messageId) ? "reply" : "model";
             const base = `text:${messageId}`;
             if (last?.kind === "text" && (last.key === base || last.key.startsWith(`${base}#`)) && !last.done) return [...previous.slice(0, -1), { ...last, text: clipTail(last.text + delta) }];
             const key = has(base) ? `${base}#${previous.length}` : base;
@@ -388,17 +392,22 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
             return ensurePlan(previous);
         case "run.video_workflow":
             return state.videoWorkflow && !previous.some((item) => item.kind === "plan") ? [...closeThinking(previous, at), { kind: "plan" as const, key: "plan" }].slice(-CANVAS_AGENT_TIMELINE_LIMIT) : previous;
-        case "run.planning.plan_draft_reset":
-            // 草稿被作废（观察后重规划 / 换渠道）：撤掉计划卡，等新草稿出现时再追加到当时的位置（有阶段进度时保留）。
-            if (!state.planItems.length && !state.videoWorkflow) return previous.filter((item) => item.kind !== "plan");
-            return ensurePlan(previous);
+        case "run.planning.plan_draft_reset": {
+            // 草稿被作废（观察后重规划 / 插话 / 修复 / 换渠道）：撤掉计划卡和这版计划已经流出来的回复，
+            // 等新草稿出现时再追加到当时的位置（有阶段进度时保留计划卡）。定稿（final）时流式回复保留，由 canvas.ops 的正式回复替换。
+            const kept = text(data.reason) === "final" ? previous : previous.filter((item) => !isStreamedReply(item));
+            if (!state.planItems.length && !state.videoWorkflow) return kept.filter((item) => item.kind !== "plan");
+            return ensurePlan(kept);
+        }
+        case "run.planning.resumed":
+            return push({ kind: "note", key: `note:resumed:${Number.isFinite(Number(event.id)) && Number(event.id) > 0 ? Number(event.id) : previous.length}`, text: CANVAS_AGENT_RESUMED_NOTE });
         case "canvas.ops":
         case "run.quote_confirmation_required":
         case "run.delete_confirmation_required":
         case "run.budget_confirmation_required": {
             let next = ensurePlan(previous);
             const reply = text(data.reply);
-            if (reply && !next.some((item) => item.key === "text:reply")) next = [...closeThinking(next, at), { kind: "text" as const, key: "text:reply", text: reply, source: "reply" as const, done: true }];
+            if (reply && !next.some(isSettledReply)) next = settleReply(closeThinking(next, at), reply);
             const auto = autoApprovedNote(data.autoApproved);
             if (event.type === "canvas.ops" && auto && !next.some((item) => item.key === "note:quote-confirmed")) next = [...next, { kind: "note" as const, key: "note:quote-confirmed", text: auto }];
             else if (event.type === "canvas.ops" && data.quoteConfirmed === true && !next.some((item) => item.key === "note:quote-confirmed")) next = [...next, { kind: "note" as const, key: "note:quote-confirmed", text: "已确认视频参数与报价，开始生成" }];
@@ -457,9 +466,11 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
         case "run.reflection.failed":
             return previous.filter((item) => !(item.kind === "text" && item.source === "reflection"));
         case "run.completed": {
-            const done = closeTexts(closeThinking(previous, at));
-            if (done.some((item) => item.kind === "text" && item.source === "reflection")) return done;
+            let done = closeTexts(closeThinking(previous, at));
             const reply = text(data.reply);
+            // 没有任务的计划（纯回答）不发 canvas.ops：流式回复在这里换成正式回复，而不是再追加一条。
+            if (reply && done.some(isStreamedReply)) done = settleReply(done, reply);
+            if (done.some((item) => item.kind === "text" && item.source === "reflection")) return done;
             const hasTasks = done.some((item) => item.kind === "task");
             if (!reply || (hasTasks && COMPLETION_TEMPLATE.test(reply)) || done.some((item) => item.kind === "text" && item.text.trim() === reply)) return done;
             return [...done, { kind: "text" as const, key: "text:final", text: reply, source: "final" as const, done: true }];
@@ -504,6 +515,36 @@ function autoApprovedNote(value: unknown) {
     const max = Number(data.maxAutoPoints);
     if (!Number.isFinite(points) || !Number.isFinite(max)) return "";
     return `已按「自动执行」直接开始生成（报价 ${Number(points.toFixed(2))} 点，不超过 ${Number(max.toFixed(2))} 点阈值）`;
+}
+
+/** 服务重启后从中断处续跑规划时，时间线里的备注。 */
+export const CANVAS_AGENT_RESUMED_NOTE = "服务重启，已从中断处继续";
+
+/** 计划 JSON 里 reply 字段的流式输出：run.agent.text 的 id 为 reply-<轮次>。 */
+function isStreamedReplyId(id: string) {
+    return /^reply-\d+$/u.test(id);
+}
+
+function isStreamedReply(item: CanvasAgentTimelineItem) {
+    return item.kind === "text" && item.source === "reply" && item.key.startsWith("text:reply-") && !item.settled;
+}
+
+/** 正式回复（canvas.ops 等直接带来的，或替换过流式回复的）。 */
+function isSettledReply(item: CanvasAgentTimelineItem) {
+    return item.kind === "text" && (item.key === "text:reply" || item.settled === true);
+}
+
+/**
+ * 正式回复到达（canvas.ops / 确认事件 / run.completed）：把最后一段流式回复原地换成正式回复（沿用它的 key，界面不重新打字）；
+ * 没有流式回复时照常追加到末尾。其余作废的流式回复一并撤掉，不会出现两条一样的回复。
+ */
+function settleReply(items: CanvasAgentTimelineItem[], reply: string): CanvasAgentTimelineItem[] {
+    let lastIndex = -1;
+    items.forEach((item, index) => {
+        if (isStreamedReply(item)) lastIndex = index;
+    });
+    if (lastIndex < 0) return [...items, { kind: "text" as const, key: "text:reply", text: reply, source: "reply" as const, done: true }];
+    return items.flatMap((item, index) => (index === lastIndex ? [{ kind: "text" as const, key: item.key, text: reply, source: "reply" as const, done: true, settled: true }] : isStreamedReply(item) ? [] : [item]));
 }
 
 /** 任务在计划里的序号：新事件带 taskIndex；旧事件从 taskNodeId（task-<runId>-<index>）末尾取。 */

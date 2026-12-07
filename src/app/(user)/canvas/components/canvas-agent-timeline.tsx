@@ -63,13 +63,17 @@ export function AgentTimeline({
                         return <TimelinePlanCard key={item.key} process={process} theme={theme} />;
                     case "task":
                         return <TimelineTaskCard key={item.key} item={item} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} />;
-                    case "note":
+                    case "note": {
+                        /* 服务重启后续跑的备注用「重新开始」图标，其余备注用对勾 */
+                        const resumed = item.key.startsWith("note:resumed");
+                        const NoteIcon = resumed ? RotateCcw : Check;
                         return (
-                            <div key={item.key} data-agent-timeline-note className="flex items-center gap-1.5 text-[12px]" style={{ color: theme.node.muted }}>
-                                <Check className="size-3.5 shrink-0" aria-hidden="true" />
+                            <div key={item.key} data-agent-timeline-note={resumed ? "resumed" : ""} className="flex items-center gap-1.5 text-[12px]" style={{ color: theme.node.muted }}>
+                                <NoteIcon className="size-3.5 shrink-0" aria-hidden="true" />
                                 <span className="min-w-0">{item.text}</span>
                             </div>
                         );
+                    }
                     default:
                         return null;
                 }

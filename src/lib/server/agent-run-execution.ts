@@ -710,7 +710,7 @@ export async function requestFunctionCall(
     allowNaturalLanguage = false,
     pointsIdempotencyKey?: string,
     stream = false,
-    onStreamStart?: () => Promise<void> | void,
+    onStreamStart?: (headers?: Headers) => Promise<void> | void,
     hooks: { onReasoningDelta?: (delta: string) => void; onArgumentsDelta?: (delta: string) => void } = {},
 ) {
     const requestHeaders = runtimeRequestHeaders(cookie, {
@@ -753,6 +753,8 @@ export async function requestPlanningStepCall(input: {
     pointsIdempotencyKey: string;
     stream?: boolean;
     onStreamStart?: () => Promise<void> | void;
+    /** 上游开始返回时交回这一步的计费信息（中途被插话打断时据此退费）。 */
+    onCharged?: (billing: AgentFunctionCallResult) => void;
     onReasoningDelta?: (delta: string) => void;
     onToolArgumentsDelta?: (callKey: string, name: string, delta: string) => void;
     onContentDelta?: (delta: string) => void;
@@ -774,7 +776,10 @@ export async function requestPlanningStepCall(input: {
         headers,
         signal: input.signal,
         stream: input.stream,
-        onStreamStart: input.onStreamStart,
+        onStreamStart: (responseHeaders) => {
+            if (responseHeaders) input.onCharged?.(readFunctionCallResult("", responseHeaders));
+            return input.onStreamStart?.();
+        },
         onReasoningDelta: input.onReasoningDelta,
         onToolArgumentsDelta: input.onToolArgumentsDelta,
         onContentDelta: input.onContentDelta,

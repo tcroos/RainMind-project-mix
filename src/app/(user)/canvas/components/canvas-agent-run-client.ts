@@ -186,6 +186,11 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         };
 
         listen("run.planning", () => reportStage({ key: "planning", text: "正在理解你的想法，也在看看画布里的内容…" }));
+        listen("run.planning.resumed", () => {
+            /* 服务重启后从规划检查点续跑（不清空过程区，见 canvas-agent-process.ts） */
+            setPaused(false);
+            reportStage({ key: "planning", text: "服务重启，已从中断处继续规划…" });
+        });
         listen("run.planning.context_ready", () => reportStage({ key: "planning", text: "画布内容已经准备好，正在为你整理创作思路…" }));
         listen("run.planning.model_connected", () => reportStage({ key: "planning", text: "正在生成方案…" }));
         listen("run.planning.repairing", () => reportStage({ key: "plan", text: "方案有不合规处，正在自动修正…" }));

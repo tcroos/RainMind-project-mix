@@ -52,7 +52,8 @@ export type StructuredTextRequest = {
     onInvalidResponse?: (headers: Headers) => Promise<unknown>;
     stream?: boolean;
     streamFallback?: boolean;
-    onStreamStart?: () => Promise<void> | void;
+    /** 流式响应开始（上游已接受请求、已扣费）；headers 是响应头（含计费信息），调用方可据此在中途中止时退费。 */
+    onStreamStart?: (headers?: Headers) => Promise<void> | void;
     /** 模型推理（思考）增量：chat 的 reasoning_content / reasoning、responses 的 reasoning summary 事件、gemini 的 thought parts。没有推理内容时不会调用。 */
     onReasoningDelta?: (delta: string) => void;
     /** 结构化参数的原始增量（工具参数优先，没有工具参数时为正文 JSON），用于计划草稿的增量解析。 */
@@ -133,7 +134,7 @@ export async function requestStructuredText(rawInput: StructuredTextRequest): Pr
         for (const [index, request] of requests.entries()) {
             try {
                 const response = await requestTextProtocol(input, request);
-                if (request.stream) await input.onStreamStart?.();
+                if (request.stream) await input.onStreamStart?.(response.headers);
                 return await readStructuredResponse(input, request, response, startedAt);
             } catch (error) {
                 if (input.stream && input.streamFallback !== false && index === 0 && shouldFallbackFromStream(error)) {
@@ -145,7 +146,8 @@ export async function requestStructuredText(rawInput: StructuredTextRequest): Pr
         }
         throw new TextPlanningRequestError("模型没有返回所需的结构化结果", 502, false);
     } catch (error) {
-        recordTextFailure(input.candidate, error);
+        // 主动中止（暂停 / 取消 / 插话打断）不是渠道故障，不计入渠道失败与冷却。
+        if (!input.signal?.aborted) recordTextFailure(input.candidate, error);
         throw error;
     }
 }
@@ -821,7 +823,7 @@ export async function requestPlanningStep(rawInput: PlanningStepRequest): Promis
             return { ...fallback, fallbackReason: error instanceof Error ? error.message : "上游不支持流式规划" };
         }
     } catch (error) {
-        recordTextFailure(input.candidate, error);
+        if (!input.signal?.aborted) recordTextFailure(input.candidate, error);
         throw error;
     }
 }
@@ -832,7 +834,7 @@ async function performPlanningStep(input: PlanningStepRequest, request: Protocol
         const raw = await response.text();
         throw new TextPlanningRequestError(safeUpstreamError(raw, response.status), response.status, retryableStatus(response.status));
     }
-    if (request.stream) await input.onStreamStart?.();
+    if (request.stream) await input.onStreamStart?.(response.headers);
     const accumulator = createStepAccumulator(request.protocol, input);
     const usageScanner = createTokenUsageScanner();
     if (request.stream && response.body) {
