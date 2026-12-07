@@ -394,6 +394,8 @@ function reduceTimeline(previous: CanvasAgentTimelineItem[], state: CanvasAgentP
             if (reply && !next.some((item) => item.key === "text:reply")) next = [...closeThinking(next, at), { kind: "text" as const, key: "text:reply", text: reply, source: "reply" as const, done: true }];
             if (event.type === "canvas.ops" && data.quoteConfirmed === true && !next.some((item) => item.key === "note:quote-confirmed")) next = [...next, { kind: "note" as const, key: "note:quote-confirmed", text: "已确认视频参数与报价，开始生成" }];
             if (event.type === "canvas.ops" && data.budgetConfirmed === true && !next.some((item) => item.key === "note:budget-confirmed")) next = [...next, { kind: "note" as const, key: "note:budget-confirmed", text: "已确认超出本次预算，继续执行" }];
+            // 停下等确认：规划已经结束，模型正文不会再追加，收起流式光标。
+            if (event.type !== "canvas.ops") next = closeTexts(next);
             return closeThinking(next, at).slice(-CANVAS_AGENT_TIMELINE_LIMIT);
         }
         case "run.quote.confirmed":

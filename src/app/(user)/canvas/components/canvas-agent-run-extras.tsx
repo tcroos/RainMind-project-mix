@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Popover } from "antd";
-import { Coins, LoaderCircle, Undo2, Wallet } from "lucide-react";
+import { LoaderCircle, Undo2, Wallet, Zap } from "lucide-react";
 
 import type { canvasThemes } from "@/lib/canvas-theme";
 import type { CreativeAgentBudgetConfirmation } from "@/services/api/creative";
@@ -102,7 +102,7 @@ export function CanvasAgentRunFooter({
             <div className="flex min-w-0 items-center gap-2">
                 {usageText ? (
                     <span data-agent-run-usage className="inline-flex min-w-0 flex-1 items-center gap-1 truncate tabular-nums" title={usage?.estimatedTokens ? "上游没有返回用量的部分按字数估算" : undefined}>
-                        <Coins className="size-3 shrink-0" aria-hidden="true" />
+                        <Zap className="size-3 shrink-0" aria-hidden="true" />
                         <span className="truncate">{usageText}</span>
                     </span>
                 ) : (
@@ -159,7 +159,7 @@ export function CanvasAgentBudgetControl({
     };
     const custom = normalizeCanvasAgentBudget(draft);
     const chip = (label: string, active: boolean, onClick: () => void, key: string) => (
-        <button key={key} type="button" className="h-7 rounded-md border px-2 text-[12px] tabular-nums transition hover:opacity-80" style={{ borderColor: active ? BRAND : theme.node.stroke, color: active ? BRAND : theme.node.text }} onClick={onClick}>
+        <button key={key} type="button" className="h-7 min-w-0 rounded-md border px-0 text-[12px] tabular-nums transition hover:opacity-80" style={{ borderColor: active ? BRAND : theme.node.stroke, color: active ? BRAND : theme.node.text }} onClick={onClick}>
             {label}
         </button>
     );
@@ -169,7 +169,7 @@ export function CanvasAgentBudgetControl({
             <p className="mt-0.5 text-[11.5px] leading-[18px]" style={{ color: theme.node.muted }}>
                 每轮规划后预计花费超出预算时，会先停下来请你确认。
             </p>
-            <div className="mt-2 flex flex-wrap gap-1.5">
+            <div className="mt-2 grid grid-cols-6 gap-1">
                 {chip("不限", effective === undefined, () => apply(null), "none")}
                 {CANVAS_AGENT_BUDGET_PRESETS.map((value) => chip(String(value), effective === value, () => apply(value), String(value)))}
             </div>
