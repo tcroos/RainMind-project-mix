@@ -23,6 +23,7 @@ export function StudioFrame({ origin, visible }: { origin: string; visible: bool
         let pending: AbortController | undefined;
         let loading = true;
         const send = (type: string, payload = {}) => target.postMessage({ v: 1, type, ...payload }, origin);
+        let creditsRefreshing = false;
         const timer = setTimeout(() => { if (loading) setError(true); }, 12000);
         const logout = () => { pending?.abort(); pending = undefined; send("AUTH_LOGOUT"); };
         const unsubscribe = useUserStore.subscribe((state, previous) => {
@@ -64,6 +65,18 @@ export function StudioFrame({ origin, visible }: { origin: string; visible: bool
                 if (current.current.visible && current.current.pathname !== route.host) {
                     window.history.replaceState(null, "", route.host);
                 }
+            }
+            if (msg.type === "CREDITS_CHANGED") {
+                if (creditsRefreshing) return;
+                creditsRefreshing = true;
+                try {
+                    const response = await fetch("/api/auth/session", { cache: "no-store" });
+                    if (!response.ok) return;
+                    const data = await response.json();
+                    if (data?.user && data.user.id === useUserStore.getState().user?.id) useUserStore.getState().setUser(data.user);
+                } catch { /* 刷新失败下次结算会再发 CREDITS_CHANGED，无需提示 */ }
+                finally { creditsRefreshing = false; }
+                return;
             }
             if (msg.type === "OPEN_BILLING" && current.current.visible) current.current.router.push("/billing");
         };
