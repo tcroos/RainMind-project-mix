@@ -144,7 +144,7 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
         return list.flatMap((value, itemIndex) => {
             const id = resolveCanvasNodeRef(value, refs) || createdRef(value, createdIds);
             if (!id) {
-                issues.push({ path: `$.canvasActions[${index}].${field}[${itemIndex}]`, code: "invalid", message: `节点 ${JSON.stringify(value)} 不在画布上，请使用 canvasSnapshot.nodes[].ref 中的短 ID` });
+                issues.push({ path: `$.canvasActions[${index}].${field}[${itemIndex}]`, code: "invalid", message: `节点 ${JSON.stringify(value)} 不在画布上：已有节点用 canvasSnapshot.nodes[].ref 里的短 ID；引用本轮 create_node 新建的节点请写 new-<该 create_node 在 canvasActions 中的下标>` });
                 return [];
             }
             return [id];
@@ -156,7 +156,7 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
             return undefined;
         }
         const id = resolveCanvasNodeRef(value, refs) || createdRef(value, createdIds);
-        if (!id) issue(index, field, "invalid", `节点 ${JSON.stringify(value)} 不在画布上`);
+        if (!id) issue(index, field, "invalid", `节点 ${JSON.stringify(value)} 不在画布上：已有节点用 canvasSnapshot.nodes[].ref 里的短 ID；引用本轮 create_node 新建的节点请写 new-<该 create_node 在 canvasActions 中的下标>`);
         return id;
     };
 

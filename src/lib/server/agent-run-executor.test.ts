@@ -1496,7 +1496,8 @@ describe("executeAgentRun backend settings", () => {
         expect(mocks.run?.failure).toContain("没能整理出可执行的创作计划");
         expect(mocks.run?.failure).toContain("本次规划费用已退回");
         expect(mocks.run?.failure).not.toContain("租约");
-        expect(mocks.run?.candidateFailures?.[0]?.error).toContain("模型返回的任务参数无效");
+        // 预检现在给出字段级问题（type / prompt / model），比原来的笼统「任务参数无效」更具体。
+        expect(mocks.run?.candidateFailures?.[0]?.error).toContain("type 只能是 text / image / video / audio");
     });
 
     it("keeps the invalid-plan reason when the planning refund itself fails", async () => {

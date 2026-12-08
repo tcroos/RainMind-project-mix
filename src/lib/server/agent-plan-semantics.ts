@@ -36,7 +36,7 @@ export function checkAgentPlanV2(plan: AgentPlan, rawArguments: string, context:
                 if (!value) return item;
                 const id = resolveCanvasNodeRef(value, refs);
                 if (!id) {
-                    issues.push({ path: `$.deliverables[${index}].targetNodeId`, code: "invalid", message: `targetNodeId ${JSON.stringify(value)} 不在画布上，请使用 canvasSnapshot.nodes[].ref 中的短 ID，新建产物填 null` });
+                    issues.push({ path: `$.deliverables[${index}].targetNodeId`, code: "invalid", message: `targetNodeId ${JSON.stringify(value)} 不在画布上：已有节点用 canvasSnapshot.nodes[].ref 里的短 ID；本轮新建的节点用 new-<该 create_node 在 canvasActions 中的下标>；新建产物填 null` });
                     return { ...item, targetNodeId: undefined };
                 }
                 return { ...item, targetNodeId: id };
@@ -59,6 +59,46 @@ function schemaIssues(rawArguments: string) {
     } catch {
         return [];
     }
+}
+
+/**
+ * 解析前预检：模型漏填 / 填错的字段先查一遍，返回带路径的问题交给修复轮。
+ *
+ * 以前这些情况会让 parseAgentPlanCall 直接抛错、整轮作废（实测 deepseek flash 把 objective、reply、prompt 留空、
+ * model 填成 ">>"），修复轮根本不会触发。现在改成和语义校验同一条通道：先修复一次，再决定是否失败。
+ */
+export function agentPlanRawIssues(argumentsText: string): AgentPlanSchemaIssue[] {
+    let raw: unknown;
+    try {
+        raw = JSON.parse(argumentsText);
+    } catch {
+        const issue = agentPlanJsonIssue(argumentsText);
+        return [issue || { path: "$", code: "invalid", message: "参数不是有效的 JSON 对象，请重新返回完整的 create_agent_plan 参数" }];
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [{ path: "$", code: "type", message: "参数必须是 JSON 对象" }];
+    const plan = stripNullFields(raw as Record<string, unknown>) as Record<string, unknown>;
+    const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const issues: AgentPlanSchemaIssue[] = [];
+    if (text(plan.intent) !== "conversation") {
+        const foundation = plan.foundation && typeof plan.foundation === "object" ? (plan.foundation as { brief?: { objective?: unknown } }) : undefined;
+        if (!text(plan.objective) && !text(foundation?.brief?.objective) && !text(plan.reply)) issues.push({ path: "$.objective", code: "required", message: "objective 不能为空：用一句话概括本轮目标" });
+    }
+    const deliverables = Array.isArray(plan.deliverables) ? plan.deliverables : [];
+    deliverables.forEach((item, index) => {
+        const path = `$.deliverables[${index}]`;
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+            issues.push({ path, code: "type", message: "任务必须是对象" });
+            return;
+        }
+        const record = item as Record<string, unknown>;
+        if (!text(record.title)) issues.push({ path: `${path}.title`, code: "required", message: "title 不能为空：简短中文任务名" });
+        if (!["text", "image", "video", "audio"].includes(text(record.type))) issues.push({ path: `${path}.type`, code: "enum", message: "type 只能是 text / image / video / audio" });
+        if (text(record.promptStrategy) !== "keep" && !text(record.prompt)) issues.push({ path: `${path}.prompt`, code: "required", message: "promptStrategy 不是 keep 时 prompt 不能为空：只写本任务的生成提示词（主体、动作、构图、风格、光线）" });
+        // 只拒绝空 model：非空但不在 availableModels 里的 id 仍按既有兜底（resolvePlannedModel 回退默认模型）处理，
+        // 不在这里改变既有行为。
+        if (!text(record.model)) issues.push({ path: `${path}.model`, code: "required", message: "model 不能为空：填 availableModels 里能力匹配的逻辑模型 id" });
+    });
+    return issues.slice(0, 20);
 }
 
 /** 修复轮追加给规划模型的消息：上一轮参数 + 逐条具体错误。 */
