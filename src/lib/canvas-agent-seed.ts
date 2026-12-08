@@ -6,7 +6,7 @@ import { appStorageKey } from "@/lib/storage-keys";
  */
 export type CanvasAgentSeedImage = { url: string; title?: string; width?: number; height?: number; storageKey?: string; mimeType?: string };
 /** images：首页上传/选中的参考图。画布打开后先落成图片节点并选中，Agent 这一轮就以它们为参考（以前直接丢了）。 */
-export type CanvasAgentSeed = { prompt: string; skillId?: string; images?: CanvasAgentSeedImage[] };
+export type CanvasAgentSeed = { prompt: string; skillId?: string; images?: CanvasAgentSeedImage[]; /** 首页选的规划（对话）模型：画布这一轮沿用；不填用后台默认文本模型。 */ plannerModelId?: string };
 
 const MAX_SEED_IMAGES = 8;
 
@@ -40,7 +40,10 @@ export function canvasAgentSeedKey(projectId: string) {
 export function writeCanvasAgentSeed(projectId: string, seed: CanvasAgentSeed) {
     try {
         const images = seedImages(seed.images);
-        window.sessionStorage.setItem(canvasAgentSeedKey(projectId), JSON.stringify({ prompt: seed.prompt, ...(seed.skillId ? { skillId: seed.skillId } : {}), ...(images.length ? { images } : {}) }));
+        window.sessionStorage.setItem(
+            canvasAgentSeedKey(projectId),
+            JSON.stringify({ prompt: seed.prompt, ...(seed.skillId ? { skillId: seed.skillId } : {}), ...(seed.plannerModelId?.trim() ? { plannerModelId: seed.plannerModelId.trim() } : {}), ...(images.length ? { images } : {}) }),
+        );
     } catch {
         /* 无痕模式写不进 sessionStorage：画布照常打开，只是不自动发送 */
     }
@@ -54,7 +57,9 @@ export function takeCanvasAgentSeed(projectId: string): CanvasAgentSeed | null {
         window.sessionStorage.removeItem(key);
         const parsed = raw.startsWith("{") ? (JSON.parse(raw) as CanvasAgentSeed) : { prompt: raw };
         const images = seedImages(parsed.images);
-        return parsed.prompt?.trim() ? { prompt: parsed.prompt.trim(), skillId: parsed.skillId || undefined, ...(images.length ? { images } : {}) } : null;
+        return parsed.prompt?.trim()
+            ? { prompt: parsed.prompt.trim(), skillId: parsed.skillId || undefined, ...(typeof parsed.plannerModelId === "string" && parsed.plannerModelId.trim() ? { plannerModelId: parsed.plannerModelId.trim() } : {}), ...(images.length ? { images } : {}) }
+            : null;
     } catch {
         return null;
     }

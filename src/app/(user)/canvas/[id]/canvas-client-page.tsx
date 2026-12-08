@@ -389,7 +389,7 @@ function VozebProCanvasPage() {
         return () => document.removeEventListener("wheel", preventPageZoom, true);
     }, []);
     /* 从首页「Agent 画布」进来：画布加载完就展开 Agent 面板，并把首页写的需求自动发出去（只发一次） */
-    const [agentSeed, setAgentSeed] = useState<{ prompt: string; skillId?: string } | null>(null);
+    const [agentSeed, setAgentSeed] = useState<{ prompt: string; skillId?: string; plannerModelId?: string } | null>(null);
     useEffect(() => {
         if (!projectLoaded) return;
         const seed = takeCanvasAgentSeed(projectId);
@@ -410,7 +410,9 @@ function VozebProCanvasPage() {
             ]);
         }
         setAgentSeed(seed);
-        /* 不再自动展开 Agent：seed 只预填到空画布引导的输入框，用户主动点击才打开面板 */
+        /* 从首页「Agent 画布」带着需求进来：自动展开面板，让用户立刻看到自己的需求已在输入框里并开始规划。
+         * 面板挂载判断对 hasInitialPrompt 返回 keepOpen，不会因为上次手动收起而闪一下。 */
+        openAgent();
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在画布加载完成时读取一次
     }, [projectId, projectLoaded]);
     /* B1：关页期间结束的 Agent run，其结果 ops 只会在浏览器应用、没人补齐。画布加载后对仍在转圈的 Agent 节点做一次终态重放：
@@ -1309,6 +1311,7 @@ function VozebProCanvasPage() {
                 <CanvasAssistantPanel
                     initialPrompt={agentSeed?.prompt}
                     initialSkillId={agentSeed?.skillId}
+                    initialPlannerModelId={agentSeed?.plannerModelId}
                     onInitialPromptSent={() => setAgentSeed(null)}
                     nodes={nodes}
                     selectedNodeIds={selectedNodeIds}

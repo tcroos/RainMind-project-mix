@@ -34,12 +34,20 @@ export function CreativeGenerationControls({
     generationPreferences,
     capabilityProfileOverride,
     placement,
+    plannerModels,
+    selectedPlannerModelId,
+    onSelectPlannerModel,
     onSelectModel,
     onCapabilityChange,
     onChangeGenerationPreference,
 }: {
     models: CreativeModelOption[];
     selectedModels: CreativeModelOption[];
+    /** Agent 模式的规划（对话）模型候选；仅 Agent 模式使用。文本能力不在 CreativeModelOption 里，所以只约束 id / name。 */
+    plannerModels?: ReadonlyArray<{ id: string; name: string }>;
+    /** 当前选中的规划模型 id；undefined = 后台默认文本模型。 */
+    selectedPlannerModelId?: string;
+    onSelectPlannerModel?: (modelId: string | undefined) => void;
     creationMode: "agent" | CreativeGenerationMode;
     generationPreferences: CreativeGenerationPreferences;
     capabilityProfileOverride?: CreativeModelCapabilityOption["capabilityProfile"];
@@ -49,6 +57,7 @@ export function CreativeGenerationControls({
     onChangeGenerationPreference: (capability: MediaCapability, patch: Record<string, string | number | boolean>) => void;
 }) {
     const [modelPickerOpen, setModelPickerOpen] = useState(false);
+    const [plannerPickerOpen, setPlannerPickerOpen] = useState(false);
     const [countPickerOpen, setCountPickerOpen] = useState(false);
     const [referencePickerOpen, setReferencePickerOpen] = useState(false);
     const [durationPickerOpen, setDurationPickerOpen] = useState(false);
@@ -91,7 +100,8 @@ export function CreativeGenerationControls({
     const durationRange = generationDurationRange(capabilityProfile);
     const currentDuration = durationRange.normalize(generationPreferences.video?.seconds || 5);
     const durationIndex = durationRange.values?.length ? Math.max(0, durationRange.values.indexOf(currentDuration)) : currentDuration;
-    const modelSummary = selectedModels[0]?.name || "选择模型";
+    const modelSummary = selectedModels[0]?.name || (creationMode === "agent" ? "自动选择" : "选择模型");
+    const plannerSummary = plannerModels?.find((model) => model.id === selectedPlannerModelId)?.name || "智能默认";
     const availableImageTiers = useMemo(() => imageTiers.filter((tier) => tier.enabled), [imageTiers]);
     const tierOptions = useMemo(() => availableImageTiers.map((tier) => ({ id: tier.id, label: tier.label })), [availableImageTiers]);
     const activeImageTierId = tierOptions.some((tier) => tier.id === selectedImageTier) ? selectedImageTier : tierOptions[0]?.id;
@@ -116,7 +126,8 @@ export function CreativeGenerationControls({
                     <div className="hide-scrollbar max-h-[calc(100vh-96px)] w-[calc(100vw-40px)] max-w-[360px] overflow-y-auto py-1">
                         <div className="flex items-center justify-between gap-3 px-1 pb-3">
                             <div className="min-w-0">
-                                <p className="text-[15px] font-semibold text-[var(--ink-1)]">选择模型</p>
+                                <p className="text-[15px] font-semibold text-[var(--ink-1)]">{creationMode === "agent" ? "生成模型" : "选择模型"}</p>
+                                {creationMode === "agent" ? <p className="mt-0.5 text-[11px] leading-4 text-[#8b949f] dark:text-[#7f8996]">Agent 仍会先规划再生成；这里选的模型只决定用什么生成。</p> : null}
                             </div>
                         </div>
                         {modelCapabilities.length > 1 ? (
@@ -219,6 +230,76 @@ export function CreativeGenerationControls({
                     <span className="max-w-[126px] truncate text-[13px] font-medium sm:max-w-[172px]">{modelSummary}</span>
                 </Button>
             </Popover>
+            {creationMode === "agent" && onSelectPlannerModel ? (
+                <Popover
+                    rootClassName="creative-popover"
+                    trigger="click"
+                    placement={placement}
+                    autoAdjustOverflow={creativeComposerPopoverOverflow(placement)}
+                    arrow={false}
+                    open={plannerPickerOpen}
+                    onOpenChange={setPlannerPickerOpen}
+                    content={
+                        <div className="hide-scrollbar max-h-[calc(100vh-96px)] w-[calc(100vw-40px)] max-w-[320px] overflow-y-auto py-1">
+                            <div className="px-1 pb-3">
+                                <p className="text-[15px] font-semibold text-[var(--ink-1)]">规划模型</p>
+                                <p className="mt-0.5 text-[11px] leading-4 text-[#8b949f] dark:text-[#7f8996]">负责理解需求、拆解任务和写提示词的对话模型，与生成模型无关。</p>
+                            </div>
+                            <div className="hide-scrollbar max-h-64 space-y-1 overflow-y-auto overscroll-contain" role="radiogroup" aria-label="选择规划模型">
+                                <button
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={!selectedPlannerModelId}
+                                    className={cn(
+                                        "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition",
+                                        !selectedPlannerModelId ? "bg-[#eef1f4] text-[#20242a] dark:bg-[#292f37] dark:text-white" : "text-[#4d5662] hover:bg-[#f4f6f8] dark:text-[#c2c9d1] dark:hover:bg-[#242930]",
+                                    )}
+                                    onClick={() => {
+                                        onSelectPlannerModel(undefined);
+                                        setPlannerPickerOpen(false);
+                                    }}
+                                >
+                                    <span className="min-w-0">
+                                        <span className="block truncate text-xs font-medium">智能默认</span>
+                                        <span className="mt-0.5 block text-[11px] leading-4 text-[#8b949f] dark:text-[#7f8996]">使用后台配置的默认文本模型</span>
+                                    </span>
+                                    {!selectedPlannerModelId ? <CircleDot className="size-4 shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : <Circle className="size-4 shrink-0 text-[#aeb7c0] dark:text-[#66717d]" />}
+                                </button>
+                                {!plannerModels?.length ? <p className="px-2 py-4 text-center text-xs text-[#8b949f] dark:text-[#7f8996]">当前未配置可用的文本模型</p> : null}
+                                {plannerModels?.map((model) => {
+                                    const selected = selectedPlannerModelId === model.id;
+                                    return (
+                                        <button
+                                            key={model.id}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={selected}
+                                            className={cn(
+                                                "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition",
+                                                selected ? "bg-[#eef1f4] text-[#20242a] dark:bg-[#292f37] dark:text-white" : "text-[#4d5662] hover:bg-[#f4f6f8] dark:text-[#c2c9d1] dark:hover:bg-[#242930]",
+                                            )}
+                                            onClick={() => {
+                                                onSelectPlannerModel(model.id);
+                                                setPlannerPickerOpen(false);
+                                            }}
+                                        >
+                                            <span className="min-w-0">
+                                                <span className="block truncate text-xs font-medium">{model.name}</span>
+                                                <span className="mt-0.5 block text-[11px] leading-4 text-[#8b949f] dark:text-[#7f8996]">对话模型</span>
+                                            </span>
+                                            {selected ? <CircleDot className="size-4 shrink-0 text-[#405c6a] dark:text-[#a8c8dc]" /> : <Circle className="size-4 shrink-0 text-[#aeb7c0] dark:text-[#66717d]" />}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    }
+                >
+                    <Button type="text" className={creativeComposerToolButtonClass(plannerPickerOpen)} icon={<Orbit className="size-4" />} aria-label={`规划模型：${plannerSummary}`} aria-haspopup="menu" aria-expanded={plannerPickerOpen}>
+                        <span className="max-w-[126px] truncate text-[13px] font-medium sm:max-w-[172px]">{plannerSummary}</span>
+                    </Button>
+                </Popover>
+            ) : null}
             {isVideoMode ? (
                 <Popover
                     rootClassName="creative-popover"
@@ -259,17 +340,19 @@ export function CreativeGenerationControls({
                     </Button>
                 </Popover>
             ) : null}
+            {/* Agent 模式不显示生成参数：画幅 / 画质 / 数量 / 时长由规划模型按需求决定，用户自选会覆盖它的判断。 */}
+            {creationMode === "agent" ? null : (
             <GenerationPreferencesControl
                 capability={activeCapability}
                 capabilities={preferenceCapabilities}
                 preferences={generationPreferences}
                 capabilityProfile={capabilityProfile}
-                triggerLabel={creationMode === "agent" ? "生成参数" : activeTriggerLabel}
-                triggerIcon={creationMode === "agent" ? undefined : <RatioPreviewGlyph value={activeSizeValue} />}
-                showCount={creationMode === "agent"}
+                triggerLabel={activeTriggerLabel}
+                triggerIcon={<RatioPreviewGlyph value={activeSizeValue} />}
+                showCount={false}
                 hideVideoReference={isVideoMode}
                 hideVideoDuration={isVideoMode}
-                panelClassName={creationMode === "agent" ? undefined : "!w-[440px]"}
+                panelClassName="!w-[440px]"
                 placement={placement}
                 onCapabilityChange={(capability) => {
                     setPreferredCapability(capability);
@@ -277,6 +360,7 @@ export function CreativeGenerationControls({
                 }}
                 onChange={(patch) => onChangeGenerationPreference(activeCapability, patch as Record<string, string | number | boolean>)}
             />
+            )}
             {creationMode !== "agent" ? (
                 <Popover
                     rootClassName="creative-popover"

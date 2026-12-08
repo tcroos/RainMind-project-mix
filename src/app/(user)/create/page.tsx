@@ -17,7 +17,7 @@ import type { CreativeAsset, CreativeGenerationMode, CreativeGenerationPreferenc
 import { reconcileCreativeGenerationPreferences } from "@/lib/creative-model-capabilities";
 import { cn } from "@/lib/utils";
 import type { VideoGenerationReference, VideoReferenceRole } from "@/lib/video-reference-contract";
-import { useCreativeAgentModels } from "@/hooks/use-creative-agent-options";
+import { useCreativeAgentModels, useCreativePlannerModels } from "@/hooks/use-creative-agent-options";
 import { listAgentSkills, type AgentSkillSummary } from "@/services/api/agent-skills";
 import type { CreativeAgentRun } from "@/services/api/creative";
 import { optimizePrompt } from "@/services/api/prompt-optimization";
@@ -85,6 +85,8 @@ export default function CreatePage() {
     const [skillsLoading, setSkillsLoading] = useState(true);
     const [selectedSkillId, setSelectedSkillId] = useState<string>();
     const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
+    /* Agent 模式的规划（对话）模型：不选 = 用后台默认文本模型。 */
+    const [selectedPlannerModelId, setSelectedPlannerModelId] = useState<string>();
     const [creationMode, setCreationMode] = useState<"agent" | CreativeGenerationMode>("image");
     /* 首页参照即梦：「生成」只做图片 / 视频；「Agent 画布」把需求带进一块新画布，由画布里的 Agent 编排 */
     const [homeTab, setHomeTab] = useState<"generate" | "canvas">("generate");
@@ -123,6 +125,7 @@ export default function CreatePage() {
     homeDockedRef.current = homeDocked;
     const selectedSkill = skills.find((skill) => skill.id === selectedSkillId);
     const modelOptions = useCreativeAgentModels();
+    const plannerModelOptions = useCreativePlannerModels();
     const selectedModels = modelOptions.filter((model) => selectedModelIds.includes(model.id));
     const selectedVideoModels = selectedModels.filter((model) => model.capability === "video");
     const defaultVideoModelId = config.videoModel || publicSettings?.defaultModels?.videoModel || "";
@@ -398,7 +401,8 @@ export default function CreatePage() {
                     upload: uploadCreativeAsset,
                 });
                 if (failed) message.warning(`${failed} 张参考图上传失败，没有带进画布`);
-                writeCanvasAgentSeed(project.id, { prompt: text, skillId: selectedSkillId, images });
+                /* 首页选的规划模型跟着需求一起带进画布：画布这一轮沿用同一个「出谋划策」的模型。 */
+                writeCanvasAgentSeed(project.id, { prompt: text, skillId: selectedSkillId, images, ...(selectedPlannerModelId ? { plannerModelId: selectedPlannerModelId } : {}) });
                 setSelectedSkillId(undefined);
                 window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT));
                 updatePrompt("");
@@ -433,12 +437,17 @@ export default function CreatePage() {
                 message.warning(videoQuote.error || "请等待参考视频计费核验完成");
                 return;
             }
-            const preferences = { ...generationPreferences, ...(videoQuote?.quote ? { video: { ...generationPreferences.video, confirmedQuote: videoQuote.quote } } : {}), ...(creationMode !== "agent" ? { mode: creationMode } : {}) };
+            /* Agent 模式不提交生成参数：画幅 / 画质 / 数量 / 时长由规划模型按需求决定；
+             * 用户在「生成」模式下的参数只作用于直选路径。 */
+            const preferences = creationMode === "agent" ? {} : { ...generationPreferences, ...(videoQuote?.quote ? { video: { ...generationPreferences.video, confirmedQuote: videoQuote.quote } } : {}), mode: creationMode };
             if (
                 await agent.submit(prompt, {
                     publicPrompt: publicCreativeAssetPrompt(prompt),
                     skillIds: selectedSkillId ? [selectedSkillId] : [],
                     ...(selectedModelIds.length ? { modelIds: selectedModelIds } : {}),
+                    ...(creationMode === "agent" && selectedPlannerModelId ? { plannerModelId: selectedPlannerModelId } : {}),
+                    /* 只有「生成」模式的直选才绕过规划；Agent 模式选了生成模型仍然由 Agent 规划。 */
+                    ...(creationMode !== "agent" && selectedModelIds.length ? { bypassPlanning: true } : {}),
                     ...(Object.keys(preferences).length ? { preferences } : {}),
                 })
             ) {
@@ -874,6 +883,9 @@ export default function CreatePage() {
             selectedSkill={selectedSkill}
             models={modelOptions}
             selectedModels={selectedModels}
+            plannerModels={plannerModelOptions}
+            selectedPlannerModelId={selectedPlannerModelId}
+            onSelectPlannerModel={setSelectedPlannerModelId}
             creationMode={creationMode}
             allowSkills={showConversation || homeTab === "canvas"}
             modeOptions={homeTab === "canvas" ? ["agent"] : ["image", "video", "audio"]}

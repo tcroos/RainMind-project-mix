@@ -23,6 +23,16 @@ describe("首页 Agent 画布种子", () => {
         expect(takeCanvasAgentSeed("p1")).toBeNull();
     });
 
+    it("带上首页选的规划模型，画布首轮沿用同一个对话模型", () => {
+        writeCanvasAgentSeed("p3", { prompt: "帮我出出主意", plannerModelId: " planner-two " });
+        expect(takeCanvasAgentSeed("p3")).toEqual({ prompt: "帮我出出主意", skillId: undefined, plannerModelId: "planner-two" });
+    });
+
+    it("没选规划模型时不带该字段（画布用后台默认文本模型）", () => {
+        writeCanvasAgentSeed("p4", { prompt: "帮我出出主意" });
+        expect(takeCanvasAgentSeed("p4")).toEqual({ prompt: "帮我出出主意", skillId: undefined });
+    });
+
     it("兼容旧格式（纯文本 / 无图片）", () => {
         window.sessionStorage.setItem("x", "y");
         writeCanvasAgentSeed("p2", { prompt: "画一只猫" });

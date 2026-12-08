@@ -15,7 +15,7 @@ import { AGENT_PLANNER_REACT_ENABLED, runAgentPlanningLoop, type PlanningLoopAud
 import { agentAskUserToolFor, agentRunInteractionContext, askAgentRunUser, drainAgentRunSteers, watchAgentRunSteers } from "./agent-run-interaction";
 import { agentPlanMentionsAudio, agentPlanToolFor } from "./agent-plan-schema";
 import { getCanvasProject } from "@/lib/server/canvas-project-store";
-import { agentPlanJsonIssue, agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
+import { agentPlanRawIssues, agentPlanRepairMessages, checkAgentPlanV2 } from "./agent-plan-semantics";
 import { AgentPlanValidationError } from "./agent-plan-schema";
 import { buildAgentPromptSources } from "./agent-prompt-sources";
 import { canvasNodeRefs, deleteConfirmationDigest, deleteConfirmationText, resolveCanvasNodeRef, type AgentCanvasActionPlan, type AgentCanvasDeleteConfirmation } from "./agent-canvas-tools";
@@ -95,7 +95,8 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
             await executeTasks(run.id, origin, cookie, executionId, settings);
             return;
         }
-        const directModelSelection = Boolean(claimed.requestedModelIds?.length);
+        // 只有用户明确要求「绕过规划直接生成」才跳过规划模型；仅选了生成模型仍然走规划（生成模型只作为规划时的优先选择）。
+        const directModelSelection = Boolean(claimed.bypassPlanning && claimed.requestedModelIds?.length);
         const usesMemoryCandidates = !directModelSelection && claimed.surface === "chat" && claimed.referencedAssetIds.length === 0;
         const [settings, loadedExplicitAssets, conversationContext, memoryAssets, previousRuns] = await Promise.all([
             getAuthSettings(),
@@ -111,10 +112,11 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         const skillOptions = plannerAgentSkills(settings, claimed);
         const skills = selectAgentSkills(settings, claimed.surface, claimed.selectedSkillIds);
         if (!(await canContinue(run.id, executionId))) return;
-        if (claimed.requestedModelIds?.length) {
+        if (directModelSelection) {
+            const requestedModelIds = claimed.requestedModelIds || [];
             const directModelOptions = claimed.generationPreferences?.mode ? availableModels : allModels;
-            const selectedModels = claimed.requestedModelIds.map((id) => directModelOptions.find((item) => item.id === id && item.capability !== "text")).filter((item): item is ReturnType<typeof agentModelOptions>[number] => Boolean(item));
-            if (selectedModels.length !== claimed.requestedModelIds.length) throw new Error("部分所选模型当前不可用，请重新选择");
+            const selectedModels = requestedModelIds.map((id) => directModelOptions.find((item) => item.id === id && item.capability !== "text")).filter((item): item is ReturnType<typeof agentModelOptions>[number] => Boolean(item));
+            if (selectedModels.length !== requestedModelIds.length) throw new Error("部分所选模型当前不可用，请重新选择");
             const plan = directAgentPlan(selectedModels, claimed.prompt, claimed.referencedAssetIds, claimed.generationPreferences);
             // 直选模型 = 用户绕过规划、指定模型直接生成：生成模型只收到用户原话（+ 明确引用素材），
             // 不再把会话摘要 / 画布快照 / 短剧快照的内部 JSON 拼进提示词（会污染画面、挤占视频模型提示词长度、与原话 keep 语义冲突）。
@@ -171,9 +173,12 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
         }
         const referencedAssets = usesMemoryCandidates ? memoryAssets : explicitAssets;
         const referenceSource = claimed.referencedAssetIds.length ? "current-turn-explicit" : usesMemoryCandidates && referencedAssets.length ? "conversation-memory-candidates" : "none";
-        const model = settings.defaultModels.textModel;
+        // 规划模型：用户本轮显式指定的文本模型优先，否则用后台默认文本模型。服务端再次校验必须是可用的文本逻辑模型。
+        const requestedPlannerModel = claimed.plannerModelId?.trim();
+        const model = requestedPlannerModel || settings.defaultModels.textModel;
         const candidates = resolveLogicalModelCandidates(settings, "text", model);
-        if (!model || !candidates.length) throw new ModelUnavailableError("text", "后台尚未配置可用的默认文本模型（defaultModels.textModel 为空或没有可用渠道）");
+        if (!model || !candidates.length)
+            throw new ModelUnavailableError("text", requestedPlannerModel ? `所选规划模型「${requestedPlannerModel}」不可用，请重新选择` : "后台尚未配置可用的默认文本模型（defaultModels.textModel 为空或没有可用渠道）");
         const fallbackExample = agentPlanFallbackExample(availableModels);
         const plannerContext = buildAgentPlannerInput(claimed, conversationContext, referencedAssets, referenceSource, skillOptions, availableModels, settings, previousReviewForPlanner(previousRuns, claimed.id));
         // 规划看图：本轮选中的画布图片 / 明确附件图片按顺序随消息发给规划模型（最多 4 张），visualInputs 写清顺序对应关系。
@@ -206,6 +211,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                 canvasScoped
                     ? {
                           nativeTools,
+                          requestedModels: Boolean(claimed.requestedModelIds?.length),
                           visualInputs: planningImages.length > 0,
                           referencedAssets: referencedAssets.length > 0,
                           audio: audioRelevant,
@@ -425,15 +431,23 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     executionId,
                 );
                 let acceptedCall = planCall;
-                // 计划 JSON 不完整（流式被截断、多写了字符）时不直接判失败：当作一处可修复的问题，走同一轮修复。
-                const truncated = agentPlanJsonIssue(planCall.arguments);
-                let parsed = truncated ? undefined : await parseAgentPlanCall(planCall, () => refundFunctionCall(claimed.userId, model, planCall), undefined, parseOptions);
-                let checked: ReturnType<typeof checkAgentPlanV2> = parsed ? checkAgentPlanV2(parsed, planCall.arguments, semanticContext) : { issues: [truncated!], plan: undefined as never, canvasPlan: undefined as never };
+                // 解析前预检：模型漏填 / 填错字段（objective、prompt 为空、model 填了非法值）先转成可修复的问题，
+                // 和语义校验走同一条修复通道，而不是让 parseAgentPlanCall 抛错后整轮作废。
+                const rawIssues = agentPlanRawIssues(planCall.arguments);
+                let parsed = rawIssues.length ? undefined : await parseAgentPlanCall(planCall, () => refundFunctionCall(claimed.userId, model, planCall), undefined, parseOptions);
+                let checked: ReturnType<typeof checkAgentPlanV2> = parsed ? checkAgentPlanV2(parsed, planCall.arguments, semanticContext) : { issues: rawIssues, plan: undefined as never, canvasPlan: undefined as never };
                 if (checked.issues.length) {
                     upstreamLog("plan_invalid", lastRaw, checked.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; "));
                     // 修复一轮：把具体错误（路径 + 原因）回给模型。第一次调用的规划费用先退回；修复调用另取计费幂等键。
                     // 多轮规划时修复轮带上完整观察记录（纯文本），模型不必重新观察。
-                    await refundFunctionCall(claimed.userId, model, planCall).catch((refundError: unknown) => console.error("Agent plan repair refund failed", refundError instanceof Error ? refundError.message : refundError));
+                    // 首次退款失败要记下来：否则最后只按修复轮的退款结果报「已退回」，会漏报这笔没退成功的钱。
+                    let firstRefundFailed = false;
+                    try {
+                        await refundFunctionCall(claimed.userId, model, planCall);
+                    } catch (refundError: unknown) {
+                        firstRefundFailed = true;
+                        console.error("Agent plan repair refund failed", refundError instanceof Error ? refundError.message : refundError);
+                    }
                     await updateAgentRunById(run.id, {}, { type: "run.planning.repairing", data: { issues: checked.issues } }, ["running"], executionId);
                     await events?.planDraftReset("repair");
                     const repairParser = events ? createIncrementalPlanParser((item) => void events.planItem(item)) : undefined;
@@ -457,8 +471,10 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                     if (videoGuided) repairCall = { ...repairCall, arguments: normalizeVideoWorkflowStagePlan(repairCall.arguments) };
                     lastRaw = { text: repairCall.arguments, protocol: repairCall.protocol, elapsedMs: repairCall.elapsedMs };
                     await events?.flush();
-                    parsed = await parseAgentPlanCall(repairCall, () => refundFunctionCall(claimed.userId, model, repairCall), undefined, parseOptions);
-                    checked = checkAgentPlanV2(parsed, repairCall.arguments, semanticContext);
+                    // 修复轮同样先预检：预检不通过就不调 parseAgentPlanCall（否则它抛错会绕过下面的退款记账）。
+                    const repairRawIssues = agentPlanRawIssues(repairCall.arguments);
+                    parsed = repairRawIssues.length ? undefined : await parseAgentPlanCall(repairCall, () => refundFunctionCall(claimed.userId, model, repairCall), undefined, parseOptions);
+                    checked = parsed ? checkAgentPlanV2(parsed, repairCall.arguments, semanticContext) : { issues: repairRawIssues, plan: undefined as never, canvasPlan: undefined as never };
                     if (checked.issues.length) {
                         upstreamLog("plan_repair_invalid", lastRaw, checked.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; "));
                         let refunded = true;
@@ -467,7 +483,7 @@ export async function executeAgentRun(run: AgentRun, origin: string, cookie: str
                         } catch {
                             refunded = false;
                         }
-                        throw new AgentPlanInvalidError(new AgentPlanValidationError(checked.issues), refunded);
+                        throw new AgentPlanInvalidError(new AgentPlanValidationError(checked.issues), refunded && !firstRefundFailed);
                     }
                     acceptedCall = repairCall;
                 }

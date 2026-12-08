@@ -53,6 +53,9 @@ export function CreativeComposer({
     selectedSkill,
     models,
     selectedModels,
+    plannerModels,
+    selectedPlannerModelId,
+    onSelectPlannerModel,
     creationMode,
     modeOptions,
     allowSkills = true,
@@ -96,6 +99,11 @@ export function CreativeComposer({
     selectedSkill?: SkillOption;
     models: CreativeModelOption[];
     selectedModels: CreativeModelOption[];
+    /** Agent 模式的规划（对话）模型候选。文本能力不在 CreativeModelOption 里，所以只约束 id / name。 */
+    plannerModels?: ReadonlyArray<{ id: string; name: string }>;
+    /** 当前选中的规划模型 id；undefined = 后台默认文本模型。 */
+    selectedPlannerModelId?: string;
+    onSelectPlannerModel?: (modelId: string | undefined) => void;
     creationMode: "agent" | CreativeGenerationMode;
     /** 首页「生成 / Agent 画布」切换：限定可选的创作类型；只剩一项时不显示类型选择 */
     modeOptions?: ReadonlyArray<"agent" | CreativeGenerationMode>;
@@ -672,6 +680,9 @@ export function CreativeComposer({
                         <CreativeGenerationControls
                             models={models}
                             selectedModels={selectedModels}
+                            plannerModels={plannerModels}
+                            selectedPlannerModelId={selectedPlannerModelId}
+                            onSelectPlannerModel={onSelectPlannerModel}
                             creationMode={creationMode}
                             generationPreferences={generationPreferences}
                             capabilityProfileOverride={creationMode === "video" ? referenceProfile : undefined}

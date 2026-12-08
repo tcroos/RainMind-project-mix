@@ -522,6 +522,8 @@ function DramaAgentContent({
                 assetIds: submission.assetIds,
                 skillIds: submission.skillIds,
                 modelIds: submission.modelIds,
+                // 短剧面板同样有「智能规划」开关：关掉并选模型即显式直选。
+                ...(submission.modelIds.length ? { bypassPlanning: true } : {}),
                 snapshot: submission.snapshot,
             });
         } catch (error) {
