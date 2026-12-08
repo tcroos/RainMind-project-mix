@@ -738,7 +738,7 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
 
         // 历史与对话改为同一面板内切换视图（无 tab）：回到对话视图时头部重新出现「历史对话」按钮
         await expect(panel.getByRole("button", { name: "历史对话", exact: true })).toBeVisible();
-        const agentComposer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
+        const agentComposer = page.getByRole("textbox", { name: "给 Agent 的消息" });
         await expect(agentComposer).toBeVisible();
         await expect(page.getByText("你好，我是你的画布助手", { exact: true })).toBeVisible();
         await expect.poll(() => page.locator("[data-canvas-agent-scroll]").evaluate((element) => element.scrollTop)).toBe(0);
@@ -805,7 +805,7 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
             await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
             await openCanvasAgent(page);
             const panel = page.getByLabel("Canvas Agent 对话面板");
-            const textarea = panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" });
+            const textarea = panel.getByRole("textbox", { name: "给 Agent 的消息" });
             const trigger = panel.getByRole("button", { name: /生成参数：/ });
             await expect(panel).toBeVisible({ timeout: 20_000 });
             await expect.poll(async () => Math.round((await textarea.boundingBox())?.height || 0)).toBeGreaterThanOrEqual(80);
@@ -1043,7 +1043,7 @@ test("canvas Agent keeps simultaneous runs bound to separate chats", async ({ pa
     try {
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
         await openCanvasAgent(page);
-        const composer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
+        const composer = page.getByRole("textbox", { name: "给 Agent 的消息" });
         await expect(composer).toBeVisible({ timeout: 20_000 });
         await composer.fill("第一条后台任务");
         await page.getByRole("button", { name: "发送" }).click();
@@ -1311,7 +1311,7 @@ test("canvas Agent attachment remove badge stays compact and theme readable", as
         await removeButton.hover();
         await expect(badge).toHaveCSS("background-color", "rgb(255, 241, 242)");
         await expect(badge).toHaveCSS("color", "rgb(220, 38, 38)");
-        await panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" }).click();
+        await panel.getByRole("textbox", { name: "给 Agent 的消息" }).click();
         await page.getByRole("button", { name: "切换到深色主题" }).click();
         await expect(page.locator("html")).toHaveClass(/dark/);
         await expect(badge).toHaveCSS("background-color", "rgba(15, 23, 42, 0.88)");

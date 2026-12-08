@@ -113,7 +113,8 @@ test("canvas smart layering refines each element with an independent task", asyn
         ).toBe(false);
         await expect(generated.first()).toBeVisible();
         await generated.first().click();
-        await expect(generated.first().locator(":scope > div").first()).toHaveCSS("border-color", "rgb(47, 128, 255)");
+        /* 现行玻璃节点：选中态是 data-selected + ::before 光边，不再是实色蓝边框 */
+        await expect(generated.first().locator(":scope > div").first()).toHaveAttribute("data-selected", "true");
     } finally {
         releaseDecomposition?.();
         try {
@@ -193,7 +194,7 @@ test("canvas Agent can reference images beyond the first fifty without stalling"
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
         await openCanvasAgent(page);
         const panel = page.getByLabel("Canvas Agent 对话面板");
-        const composer = panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" });
+        const composer = panel.getByRole("textbox", { name: "给 Agent 的消息" });
         await expect(composer).toBeVisible({ timeout: 20_000 });
 
         for (const nodeId of ["image-52", "image-59", "image-64"]) {
@@ -386,7 +387,10 @@ test("canvas box selection downloads selected images and videos as a browser ZIP
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
         const surface = page.locator("[data-canvas-surface]");
         await expect(surface).toBeVisible({ timeout: 20_000 });
-        await page.getByRole("button", { name: "切换到框选模式" }).click();
+        /* 默认已是框选模式（工具栏只显示「切换到小手模式」）；处于小手模式时才需要切回 */
+        const desktopSelectMode = page.getByRole("button", { name: "切换到框选模式" });
+        if (await desktopSelectMode.isVisible()) await desktopSelectMode.click();
+        await expect(page.getByRole("button", { name: "切换到小手模式" })).toBeVisible();
         const boxes = await Promise.all([page.locator('[data-node-id="selected-image"]').boundingBox(), page.locator('[data-node-id="selected-video"]').boundingBox()]);
         expect(boxes.every(Boolean)).toBe(true);
         const left = Math.min(...boxes.map((box) => box!.x)) - 12;
@@ -415,6 +419,9 @@ test("canvas box selection downloads selected images and videos as a browser ZIP
         await expect(surface).toBeVisible({ timeout: 20_000 });
         const selectMode = page.getByRole("button", { name: "切换到框选模式" });
         if (await selectMode.isVisible()) await selectMode.click();
+        /* 390 宽下保存的视口放不下两个节点（视频节点在屏外），先「缩放到全部内容」再框选 */
+        await page.getByRole("button", { name: "缩放到全部内容" }).click();
+        await expect.poll(async () => (await page.locator('[data-node-id="selected-video"]').boundingBox())?.x ?? Number.POSITIVE_INFINITY).toBeLessThan(390 - 40);
         const mobileBoxes = await Promise.all([page.locator('[data-node-id="selected-image"]').boundingBox(), page.locator('[data-node-id="selected-video"]').boundingBox()]);
         expect(mobileBoxes.every(Boolean)).toBe(true);
         const mobileLeft = Math.min(...mobileBoxes.map((box) => box!.x)) - 12;
@@ -426,25 +433,20 @@ test("canvas box selection downloads selected images and videos as a browser ZIP
         await page.mouse.move(mobileRight, mobileBottom, { steps: 8 });
         await page.mouse.up();
 
-        const mobileBatchDownload = page.getByRole("button", { name: "批量下载 2 个图片或视频" });
-        await expect(mobileBatchDownload).toBeVisible();
-        await mobileBatchDownload.scrollIntoViewIfNeeded();
+        /* 窄屏 Dock 收起后「下载所选」进「更多工具」菜单（常驻位让给新建图片/视频/文字） */
+        const dock = page.locator("[data-canvas-toolbar]");
+        await expect(dock).toHaveAttribute("data-dock-collapsed", "true");
+        await dock.getByRole("button", { name: "更多工具" }).click();
+        const mobileBatchDownload = page.getByRole("menu", { name: "更多工具" }).getByRole("menuitem", { name: "批量下载 2 个图片或视频" });
+        await expect(mobileBatchDownload).toBeEnabled();
         const mobileLayout = await page.evaluate(() => {
-            const toolbar = document.querySelector<HTMLElement>("[data-canvas-toolbar] .canvas-toolbar-dock");
-            const button = document.querySelector<HTMLElement>("[data-canvas-batch-download]");
-            if (!toolbar || !button) throw new Error("Canvas 批量下载控件未渲染");
-            const toolbarBox = toolbar.getBoundingClientRect();
-            const buttonBox = button.getBoundingClientRect();
-            return {
-                buttonWidth: buttonBox.width,
-                buttonRight: buttonBox.right,
-                toolbarRight: toolbarBox.right,
-                documentScrollWidth: document.documentElement.scrollWidth,
-                viewportWidth: window.innerWidth,
-            };
+            const menu = document.querySelector<HTMLElement>(".canvas-dock-more-panel");
+            if (!menu) throw new Error("Canvas 更多工具菜单未渲染");
+            const menuBox = menu.getBoundingClientRect();
+            return { menuLeft: menuBox.left, menuRight: menuBox.right, documentScrollWidth: document.documentElement.scrollWidth, viewportWidth: window.innerWidth };
         });
-        expect(mobileLayout.buttonWidth).toBeGreaterThanOrEqual(52);
-        expect(mobileLayout.buttonRight).toBeLessThanOrEqual(mobileLayout.toolbarRight + 1);
+        expect(mobileLayout.menuLeft).toBeGreaterThanOrEqual(0);
+        expect(mobileLayout.menuRight).toBeLessThanOrEqual(mobileLayout.viewportWidth);
         expect(mobileLayout.documentScrollWidth).toBeLessThanOrEqual(mobileLayout.viewportWidth);
     } finally {
         try {
