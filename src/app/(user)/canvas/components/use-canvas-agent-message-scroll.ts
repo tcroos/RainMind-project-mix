@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, useState, type UIEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type UIEvent } from "react";
 
 const LATEST_MESSAGE_THRESHOLD = 96;
 
@@ -41,6 +41,17 @@ export function useCanvasAgentMessageScroll(active: boolean, contentKey: string,
         if (!forceLatestRef.current && !followLatestRef.current) return;
         scrollToLatest();
     }, [active, contentKey, position, scrollToLatest]);
+
+    /* 内容高度在 key 不变时也会长（打字效果逐字显示、结果图加载完成）：贴底跟随时继续保持在最新处 */
+    useEffect(() => {
+        const container = scrollRef.current;
+        if (!active || position === "top" || !container || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(() => {
+            if (followLatestRef.current) container.scrollTo({ top: container.scrollHeight });
+        });
+        Array.from(container.children).forEach((child) => observer.observe(child));
+        return () => observer.disconnect();
+    }, [active, contentKey, position]);
 
     const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
         const nearLatest = isCanvasAgentNearLatest(event.currentTarget);

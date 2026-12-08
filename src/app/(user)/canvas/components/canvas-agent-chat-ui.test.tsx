@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { canvasThemes } from "@/lib/canvas-theme";
-import { AgentChatComposer, AgentChatMessage, AgentPlanNotes, AgentProcessPanel } from "./canvas-agent-chat-ui";
+import { AgentChatComposer, AgentChatMessage, AgentPlanNotes, AgentProcessPanel, canvasAgentComposerPlaceholder, canvasAgentWorkflowContinueStage } from "./canvas-agent-chat-ui";
+import { agentInputHeight, agentInputKeyAction } from "./canvas-agent-input";
 import type { CanvasAgentProcess } from "./canvas-agent-process";
 
 const baseProps = {
@@ -51,9 +52,9 @@ describe("Canvas Agent image attachments", () => {
         const theme = canvasThemes[themeName];
         const markup = renderToStaticMarkup(<AgentChatComposer {...baseProps} theme={theme} attachments={[{ id: "ready", name: "reference.png", url: "blob:ready", status: "ready" }]} onRemoveAttachment={vi.fn()} />);
 
-        expect(markup).toContain("right-0 top-0");
+        expect(markup).toContain("-right-1.5 -top-1.5");
         expect(markup).toContain("size-7");
-        expect(markup).toContain("size-4");
+        expect(markup).toContain("size-[18px]");
         expect(markup).toContain("rounded-full");
         expect(markup).toContain(`--remove-surface:${theme.node.removeSurface}`);
         expect(markup).toContain(`--remove-border:${theme.node.removeBorder}`);
@@ -149,9 +150,10 @@ describe("Agent 过程区", () => {
         expect(markup).not.toContain("语气：口语化");
     });
 
-    it("规划进行中思考展开；模型没有返回思考时不显示思考区，草稿条目逐条显示", () => {
+    it("规划进行中思考默认收起、摘要行露出最近一句；模型没有返回思考时不显示思考区，草稿条目逐条显示", () => {
         const live = renderToStaticMarkup(<AgentProcessPanel process={{ ...finished, active: true, planFinal: false }} theme={canvasThemes.light} />);
-        expect(live).toMatch(/<details[^>]*open=""/);
+        expect(live).not.toMatch(/<details[^>]*open=""/);
+        expect(live).toContain("data-agent-thinking-preview");
         expect(live).toContain("思考中");
         expect(live).toContain('data-agent-plan-items="draft"');
         expect(live).toContain("语气：口语化");
@@ -164,5 +166,113 @@ describe("Agent 过程区", () => {
         const markup = renderToStaticMarkup(<AgentChatMessage item={{ id: "m", role: "assistant", text: "", process: finished }} theme={canvasThemes.light} user={null} />);
         expect(markup).toContain("data-agent-process");
         expect(markup.indexOf("data-agent-process")).toBeLessThan(markup.indexOf("data-agent-plan-items"));
+    });
+});
+
+describe("Agent 输入框", () => {
+    it("Enter 发送、Shift/Alt+Enter 换行、Ctrl/⌘+Enter 也发送；输入法组字中（含 Safari 组字刚结束）不发送", () => {
+        expect(agentInputKeyAction({ key: "Enter" })).toBe("submit");
+        expect(agentInputKeyAction({ key: "Enter", shiftKey: true })).toBe("newline");
+        expect(agentInputKeyAction({ key: "Enter", altKey: true })).toBe("newline");
+        expect(agentInputKeyAction({ key: "Enter", metaKey: true })).toBe("submit");
+        expect(agentInputKeyAction({ key: "Enter", ctrlKey: true })).toBe("submit");
+        expect(agentInputKeyAction({ key: "a" })).toBe("none");
+        expect(agentInputKeyAction({ key: "Enter", isComposing: true })).toBe("none");
+        expect(agentInputKeyAction({ key: "Enter", keyCode: 229 })).toBe("none");
+        expect(agentInputKeyAction({ key: "Enter" }, { endedAt: 1_000, now: 1_010 })).toBe("none");
+        expect(agentInputKeyAction({ key: "Enter" }, { endedAt: 1_000, now: 1_500 })).toBe("submit");
+    });
+
+    it("高度随内容增长，到上限后内部滚动", () => {
+        expect(agentInputHeight(10, 32, 200)).toEqual({ height: 32, scroll: false });
+        expect(agentInputHeight(96.4, 32, 200)).toEqual({ height: 97, scroll: false });
+        expect(agentInputHeight(480, 32, 200)).toEqual({ height: 200, scroll: true });
+    });
+
+    it("单行起步的 textarea；空闲时是发送键，运行中输入为空时变停止键，写了补充要求仍是发送", () => {
+        const idle = renderToStaticMarkup(<AgentChatComposer {...baseProps} prompt="" />);
+        expect(idle).toMatch(/<textarea[^>]*rows="1"/);
+        expect(idle).toMatch(/aria-label="发送"[^>]*disabled=""/);
+        expect(idle).not.toContain("data-canvas-agent-stop");
+        const running = renderToStaticMarkup(<AgentChatComposer {...baseProps} prompt="" running onStop={vi.fn()} />);
+        expect(running).toContain("data-canvas-agent-stop");
+        expect(running).toContain('aria-label="停止"');
+        expect(running).not.toContain("data-canvas-agent-send");
+        const steering = renderToStaticMarkup(<AgentChatComposer {...baseProps} prompt="改成竖版" running onStop={vi.fn()} />);
+        expect(steering).toContain('aria-label="发送补充要求"');
+        expect(steering).not.toContain("data-canvas-agent-stop");
+        // 生成阶段不能插话：写了字也只显示停止
+        const locked = renderToStaticMarkup(<AgentChatComposer {...baseProps} prompt="下一步" running sending onStop={vi.fn()} />);
+        expect(locked).toContain("data-canvas-agent-stop");
+    });
+
+    it("运行中不接收新的参考图；空闲时没有附件就不渲染缩略图行", () => {
+        const idle = renderToStaticMarkup(<AgentChatComposer {...baseProps} onAddFiles={vi.fn()} />);
+        expect(idle).not.toContain('aria-label="本轮参考素材"');
+        expect(idle).not.toMatch(/aria-label="添加参考素材"[^>]*disabled=""|disabled=""[^>]*aria-label="添加参考素材"/);
+        const running = renderToStaticMarkup(<AgentChatComposer {...baseProps} onAddFiles={vi.fn()} running onStop={vi.fn()} />);
+        expect(running).toMatch(/disabled=""[^>]*aria-label="添加参考素材"/);
+    });
+
+    it("占位文字随场景变化", () => {
+        expect(canvasAgentComposerPlaceholder({})).toContain("Shift+Enter");
+        expect(canvasAgentComposerPlaceholder({ running: true, canSteer: true, answering: true })).toContain("回答");
+        expect(canvasAgentComposerPlaceholder({ running: true, canSteer: true })).toContain("补充要求");
+        expect(canvasAgentComposerPlaceholder({ running: true })).toContain("停止");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true })).toContain("报价");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, destructive: true })).toContain("删除或覆盖");
+        // 预算确认卡不是报价卡：占位不能再说「确认上面的报价」；与删除同时待确认时预算卡在前。
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true })).toContain("本次预算");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true })).not.toContain("报价");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true, destructive: true })).toContain("本次预算");
+    });
+});
+
+describe("视频工作流自动续跑消息", () => {
+    it("「继续视频创作：进入「X」」显示成阶段分隔线，不是用户气泡", () => {
+        expect(canvasAgentWorkflowContinueStage("继续视频创作：进入「角色设计」")).toBe("角色设计");
+        expect(canvasAgentWorkflowContinueStage("帮我继续视频创作")).toBeUndefined();
+        const markup = renderToStaticMarkup(<AgentChatMessage item={{ id: "u", role: "user", text: "继续视频创作：进入「角色设计」" }} theme={canvasThemes.light} user={null} />);
+        expect(markup).toContain("data-agent-stage-divider");
+        expect(markup).toContain("进入「角色设计」");
+        expect(markup).not.toContain("canvas-agent-user-bubble");
+        expect(markup).not.toContain("继续视频创作");
+        const normal = renderToStaticMarkup(<AgentChatMessage item={{ id: "u2", role: "user", text: "做个视频" }} theme={canvasThemes.light} user={null} />);
+        expect(normal).toContain("canvas-agent-user-bubble");
+    });
+});
+
+
+describe("阶段分隔线去重", () => {
+    it("重画后再次进入同一阶段不重复画分隔线；换阶段照常显示", async () => {
+        const { dropRepeatedStageDividers } = await import("./canvas-agent-chat-ui");
+        const messages = [
+            { id: "1", role: "user", text: "继续视频创作：进入「场景」" },
+            { id: "2", role: "assistant", text: "角色图还满意吗" },
+            { id: "3", role: "user", text: "继续视频创作：进入「场景」" },
+            { id: "4", role: "assistant", text: "开始做场景" },
+            { id: "5", role: "user", text: "继续视频创作：进入「分镜表」" },
+            { id: "6", role: "user", text: "我自己说的：进入「分镜表」" },
+        ];
+        expect(dropRepeatedStageDividers(messages).map((item) => item.id)).toEqual(["1", "2", "4", "5", "6"]);
+    });
+});
+
+describe("失败只显示一次", () => {
+    it("失败说明已在时间线（任务卡原因 / 回复句）里时不再另起红字；时间线没有时照常显示", () => {
+        const process = {
+            thinking: "",
+            planItems: [],
+            steps: [],
+            timeline: [
+                { kind: "text" as const, key: "t1", text: "好的，开始做海报。", source: "reply" as const },
+                { kind: "task" as const, key: "k1", taskId: "a", title: "海报", status: "failed" as const, nodeIds: [], error: "上游模型超时，请稍后重试" },
+            ],
+        };
+        const shown = renderToStaticMarkup(<AgentChatMessage item={{ id: "e1", role: "error", title: "Agent 执行失败", text: "上游模型超时，请稍后重试。", process } as never} theme={canvasThemes.light} user={null} />);
+        expect(shown.match(/上游模型超时/gu)?.length).toBe(1);
+        expect(shown).not.toContain('data-agent-extra="error"');
+        const fresh = renderToStaticMarkup(<AgentChatMessage item={{ id: "e2", role: "error", title: "Agent 执行失败", text: "计划格式不对，已停止", process } as never} theme={canvasThemes.light} user={null} />);
+        expect(fresh).toContain('data-agent-extra="error"');
     });
 });

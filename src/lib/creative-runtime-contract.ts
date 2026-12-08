@@ -161,7 +161,26 @@ export type CreativeRunRequest = {
     skillIds: string[];
     modelIds: string[];
     preferences?: CreativeGenerationPreferences;
+    /** 画布 Agent 本次预算（积分，>0）：规划后预计花费超出时先停下请用户确认。不传 = 不限。 */
+    budgetPoints?: number;
+    /** 预算来源：会话里单独设置的，还是默认设置。 */
+    budgetSource?: "conversation" | "default";
+    /** 会话级风险策略：「自动执行」计价任务的开关与积分阈值（破坏性操作不受影响，始终确认）。 */
+    riskPolicy?: CreativeRunRiskPolicy;
 };
+
+export type CreativeRunRiskPolicy = { autoExecuteCostly: boolean; maxAutoPoints: number };
+/** 自动执行阈值上限：单轮计价任务合计超过它一律走报价确认。 */
+export const CREATIVE_RUN_MAX_AUTO_POINTS = 2000;
+
+export function normalizeCreativeRunRiskPolicy(value: unknown): CreativeRunRiskPolicy | undefined {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const input = value as Record<string, unknown>;
+    if (typeof input.autoExecuteCostly !== "boolean") return undefined;
+    const points = Number(input.maxAutoPoints);
+    const maxAutoPoints = Number.isFinite(points) && points >= 0 ? Math.min(CREATIVE_RUN_MAX_AUTO_POINTS, Math.round(points * 100) / 100) : 0;
+    return { autoExecuteCostly: input.autoExecuteCostly, maxAutoPoints };
+}
 
 export class CreativeRuntimeInputError extends Error {
     constructor(
@@ -192,6 +211,8 @@ export function normalizeCreativeRunRequest(value: unknown): CreativeRunRequest 
     const skillIds = Array.from(new Set((Array.isArray(input.skillIds) ? input.skillIds : []).map((item) => optionalText(item, MAX_ID)).filter((item): item is string => Boolean(item))));
     const modelIds = Array.from(new Set((Array.isArray(input.modelIds) ? input.modelIds : []).map((item) => optionalText(item, MAX_ID)).filter((item): item is string => Boolean(item))));
     const preferences = normalizeCreativeGenerationPreferences(input.preferences);
+    const budgetPoints = normalizeCreativeRunBudget(input.budgetPoints);
+    const riskPolicy = normalizeCreativeRunRiskPolicy(input.riskPolicy);
     if (!clientRequestId) throw new CreativeRuntimeInputError("请求标识不能为空");
     if (!surface) throw new CreativeRuntimeInputError("创作入口不正确");
     if (!prompt) throw new CreativeRuntimeInputError("创作需求不能为空");
@@ -202,7 +223,28 @@ export function normalizeCreativeRunRequest(value: unknown): CreativeRunRequest 
     if (surface !== "chat" && !projectId) throw new CreativeRuntimeInputError(surface === "canvas" ? "画布标识不能为空" : "短剧项目标识不能为空");
     if (snapshot !== undefined && !(surface === "drama" && projectId) && new TextEncoder().encode(JSON.stringify(snapshot)).length > MAX_SNAPSHOT_BYTES) throw new CreativeRuntimeInputError("当前项目快照过大", 413);
 
-    return { clientRequestId, surface, conversationId, projectId, prompt, ...(publicPrompt && publicPrompt !== prompt ? { publicPrompt } : {}), snapshot, assetIds, skillIds, modelIds, ...(preferences ? { preferences } : {}) };
+    return {
+        clientRequestId,
+        surface,
+        conversationId,
+        projectId,
+        prompt,
+        ...(publicPrompt && publicPrompt !== prompt ? { publicPrompt } : {}),
+        snapshot,
+        assetIds,
+        skillIds,
+        modelIds,
+        ...(preferences ? { preferences } : {}),
+        ...(riskPolicy ? { riskPolicy } : {}),
+        ...(budgetPoints && surface === "canvas" ? { budgetPoints, budgetSource: input.budgetSource === "conversation" ? ("conversation" as const) : ("default" as const) } : {}),
+    };
+}
+
+/** 本次预算：正数积分，上限 1,000,000；其余（0、负数、非数字）视为不限。 */
+export function normalizeCreativeRunBudget(value: unknown) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return undefined;
+    return Math.min(1_000_000, Math.round(number * 100) / 100);
 }
 
 function normalizeCreativeGenerationPreferences(value: unknown): CreativeGenerationPreferences | undefined {

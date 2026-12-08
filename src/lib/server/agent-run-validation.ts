@@ -39,14 +39,18 @@ export type AgentPlan = {
         speed?: number;
         dependencies?: string[];
         assetIds?: string[];
+        /** 仅画布：作为参考图的已有图片节点（短 ID，语义校验后为真实 ID）；视频任务第一个作为首帧。 */
+        referenceNodeIds?: string[];
     }>;
     /** 工具 v2：画布结构操作（批量 apply_ops）。 */
     canvasActions?: AgentCanvasAction[];
+    /** 视频引导创作工作流的本轮状态（见 agent-video-workflow.ts）；其他情况省略。 */
+    videoWorkflow?: unknown;
 };
 
 export function validateAgentPlan(value: unknown): asserts value is AgentPlan {
     const plan = value as AgentPlan;
-    if (!plan?.objective?.trim() || !Array.isArray(plan.deliverables)) throw new Error("模型返回的创作计划无效");
+    if (!plan?.objective?.trim() || !Array.isArray(plan.deliverables)) throw new Error(`模型返回的创作计划无效：缺少${!plan?.objective?.trim() ? " objective" : ""}${!Array.isArray(plan?.deliverables) ? " deliverables" : ""}`);
     if (plan.skillIds !== undefined && (!Array.isArray(plan.skillIds) || plan.skillIds.some((id) => typeof id !== "string" || !id.trim()))) throw new Error("模型返回的技能选择无效");
     if (plan.intent === "conversation") {
         if (!plan.reply?.trim() || plan.deliverables.length || plan.projectHandoff) throw new Error("模型返回的对话结果无效");

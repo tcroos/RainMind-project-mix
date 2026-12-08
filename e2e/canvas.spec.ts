@@ -35,11 +35,16 @@ test("canvas video retry keeps its saved references and creates a fresh request 
                 videoReferenceMode: "first_last",
                 videoReferences: references,
                 videoTaskRequest: { clientRequestId: "old-failed-request", attemptNo: 1 },
+                /* 现行重试契约：失败节点必须带可核对的原任务 ID，且服务端确认已退款/无需退款才会重新创建 */
+                videoTask: { id: "old-failed-task", model: "e2e-video" },
             }),
         ],
         connections: [],
     });
     const submissions: Array<{ id: string; references: unknown[] }> = [];
+    await page.route("**/api/generation-tasks/video/old-failed-task", (route) =>
+        route.fulfill({ json: { ok: true, data: { task: { id: "old-failed-task", taskId: "old-failed-task", kind: "video", status: "error", needsReview: false, progressPercent: null, power: null, result: null, error: "fixture failure", refundStatus: "refunded" } } } }),
+    );
     await page.route("**/api/video-generation-tasks", async (route) => {
         submissions.push({ id: route.request().headers()["x-vozeb-pro-client-request-id"], references: route.request().postDataJSON().references });
         await route.fulfill({ json: { task: { id: "retried-task", model: "e2e-video" } } });
@@ -51,7 +56,9 @@ test("canvas video retry keeps its saved references and creates a fresh request 
     expect(submissions[0].id).toMatch(/^canvas-video-retry:/);
     expect(submissions[0].id).not.toBe("old-failed-request");
     expect(submissions[0].references).toEqual(references.map((reference) => ({ type: "image", role: reference.role, url: reference.source })));
-    await expect(page.locator('[data-node-id="retry-video"]').getByText("fixture terminal failure", { exact: true })).toBeVisible();
+    /* 节点上只显示一句人话，原始报错收进节点元数据/「详情」（PR #3 起的现行 UI） */
+    await expect(page.locator('[data-node-id="retry-video"]').getByRole("alert")).toHaveText("生成失败，请重试");
+    await expect.poll(async () => (await readCanvasProject(request, `/api/canvas/projects/${project.id}`)).nodes.find((item) => item.id === "retry-video")?.metadata?.errorDetails, { timeout: 30_000 }).toBe("fixture terminal failure");
 });
 
 for (const width of [1280, 390, 430]) {
@@ -108,14 +115,13 @@ for (const width of [1280, 390, 430]) {
                 )
                 .toMatchObject({ status: "loading", videoTaskRequest: { clientRequestId: submissions[0], attemptNo: 1 } });
             await page.reload({ waitUntil: "domcontentloaded" });
-            await expect.poll(() => lookups, { timeout: 20_000 }).toEqual([submissions[0]]);
+            await expect.poll(() => lookups[0], { timeout: 20_000 }).toBe(submissions[0]);
             if (width === 1280) {
-                await closeCanvasAgentIfOpen(page);
-                await expect(page.getByRole("button", { name: "检查状态", exact: true })).toBeVisible();
+                /* 首次按请求身份查不到时，画布会自动再查（最多 5 次后才转「检查状态」），全程只按原身份查询、不重新提交 */
+                await expect.poll(() => lookups.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
                 expect(submissions).toHaveLength(1);
-                await page.getByRole("button", { name: "检查状态", exact: true }).click();
-                await expect.poll(() => lookups).toEqual([submissions[0], submissions[0]]);
             }
+            expect(new Set(lookups)).toEqual(new Set([submissions[0]]));
             await expectCanvasSaved(page, 60_000);
             await expect.poll(async () => (await readCanvasProject(request, `/api/canvas/projects/${project.id}`)).nodes.find((item) => item.id === outputId)?.metadata, { timeout: 60_000 }).toMatchObject({ status: "success", content: resultUrl });
             expect(submissions).toHaveLength(1);
@@ -731,7 +737,7 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
 
         // 历史与对话改为同一面板内切换视图（无 tab）：回到对话视图时头部重新出现「历史对话」按钮
         await expect(panel.getByRole("button", { name: "历史对话", exact: true })).toBeVisible();
-        const agentComposer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
+        const agentComposer = page.getByRole("textbox", { name: "给 Agent 的消息" });
         await expect(agentComposer).toBeVisible();
         await expect(page.getByText("你好，我是你的画布助手", { exact: true })).toBeVisible();
         await expect.poll(() => page.locator("[data-canvas-agent-scroll]").evaluate((element) => element.scrollTop)).toBe(0);
@@ -798,7 +804,7 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
             await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
             await openCanvasAgent(page);
             const panel = page.getByLabel("Canvas Agent 对话面板");
-            const textarea = panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" });
+            const textarea = panel.getByRole("textbox", { name: "给 Agent 的消息" });
             const trigger = panel.getByRole("button", { name: /生成参数：/ });
             await expect(panel).toBeVisible({ timeout: 20_000 });
             await expect.poll(async () => Math.round((await textarea.boundingBox())?.height || 0)).toBeGreaterThanOrEqual(80);
@@ -1036,7 +1042,7 @@ test("canvas Agent keeps simultaneous runs bound to separate chats", async ({ pa
     try {
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
         await openCanvasAgent(page);
-        const composer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
+        const composer = page.getByRole("textbox", { name: "给 Agent 的消息" });
         await expect(composer).toBeVisible({ timeout: 20_000 });
         await composer.fill("第一条后台任务");
         await page.getByRole("button", { name: "发送" }).click();
@@ -1304,7 +1310,7 @@ test("canvas Agent attachment remove badge stays compact and theme readable", as
         await removeButton.hover();
         await expect(badge).toHaveCSS("background-color", "rgb(255, 241, 242)");
         await expect(badge).toHaveCSS("color", "rgb(220, 38, 38)");
-        await panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" }).click();
+        await panel.getByRole("textbox", { name: "给 Agent 的消息" }).click();
         await page.getByRole("button", { name: "切换到深色主题" }).click();
         await expect(page.locator("html")).toHaveClass(/dark/);
         await expect(badge).toHaveCSS("background-color", "rgba(15, 23, 42, 0.88)");

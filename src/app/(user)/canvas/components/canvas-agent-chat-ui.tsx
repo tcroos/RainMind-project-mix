@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from "react";
 import { Button, Popover, Tooltip } from "antd";
-import { ArrowUp, Check, CheckCircle2, Circle, CircleAlert, Crosshair, LoaderCircle, Pause, Play, Plus, RotateCcw, Wrench, X, XCircle } from "lucide-react";
+import { ArrowUp, Check, CheckCircle2, Circle, CircleAlert, Copy, Crosshair, Download, FileText, ImagePlus, LoaderCircle, Music, Pause, Play, RotateCcw, Square, Wrench, X, XCircle } from "lucide-react";
 
 import { AgentMessageActions } from "@/components/agent/agent-message-actions";
 import { AgentMarkdown } from "@/components/agent/agent-markdown";
@@ -31,6 +31,8 @@ import { CanvasAgentMentionPicker, CanvasAgentMentionPreview } from "./canvas-ag
 import { canvasAgentProgressSteps, type CanvasAgentRunStage } from "./canvas-agent-progress";
 import type { CanvasAssistantDecision, CanvasAssistantReviewSuggestion } from "../types";
 import { canvasAgentPlanItemLabel, canvasAgentThinkingSeconds, type CanvasAgentProcess } from "./canvas-agent-process";
+import { AgentTimeline } from "./canvas-agent-timeline";
+import { useAgentInputComposition, useAutoGrowTextarea } from "./canvas-agent-input";
 
 export type CanvasAgentChatAttachment = {
     id: string;
@@ -52,9 +54,69 @@ export type CanvasAgentChatMessage = {
     decisions?: CanvasAssistantDecision[];
     review?: CanvasAssistantReviewSuggestion;
     process?: CanvasAgentProcess;
+    /** 这条消息对应的 run 仍在本页运行：时间线最后一项按「流式中」展示 */
+    processLive?: boolean;
+    /** 规划模型写给用户的回复 */
+    reply?: string;
+    /** 这条消息对应的 Agent run（分路卡单独重试用） */
+    runId?: string;
 };
 
 export type CanvasAgentResultMedia = { url: string; type: "image" | "video"; title?: string };
+/** 对话里的结果卡：一项产物（画布上的一个结果节点） */
+export type CanvasAgentResultCard = { nodeId: string; kind: "image" | "video" | "audio" | "text"; title?: string; url?: string; content?: string; status: "ready" | "loading" | "error" };
+
+/** 服务端收尾模板（「已完成 N 个创作任务。」+ 文本结果原文）：有结果卡时由卡片承载，正文不再重复。 */
+const COMPLETION_TEMPLATE = /^已完成 (\d+) 个创作任务。/u;
+export function canvasAgentCompletionCount(text: string) {
+    const match = COMPLETION_TEMPLATE.exec(text.trim());
+    return match ? Number(match[1]) : undefined;
+}
+
+/** 视频引导创作的自动续跑消息（「继续视频创作：进入「X」」）：不是用户亲手发的，对话里显示成阶段分隔线。 */
+const WORKFLOW_CONTINUE = /^继续视频创作：进入「([^」]{1,20})」$/u;
+export function canvasAgentWorkflowContinueStage(text: string) {
+    return WORKFLOW_CONTINUE.exec(text.trim())?.[1];
+}
+
+/**
+ * 同一阶段的分隔线只显示一次：重画某张图、阶段内先反问再继续时，续跑消息会再发一次「进入「X」」，
+ * 和上一条分隔线是同一阶段，再画一条只会让人以为又换了阶段。
+ */
+/** 失败说明是否已在时间线里出现过（回复/复盘句、失败任务卡的原因、失败工具卡的结果，互相包含即算）：出现过就不再另起一段红字，失败只显示一次。 */
+export function canvasAgentFailureShownInTimeline(message: string, process: Pick<CanvasAgentProcess, "timeline" | "steps">) {
+    const compact = (value: string) => value.replace(/[\s。.！!]+/gu, "");
+    const target = compact(message);
+    if (!target) return false;
+    const shown = [
+        ...(process.timeline || []).flatMap((entry) => (entry.kind === "text" ? [entry.text] : entry.kind === "task" && entry.status === "failed" && entry.error ? [entry.error] : [])),
+        ...(process.steps || []).flatMap((step) => (step.status === "failed" ? [step.result || "", step.summary || ""] : [])),
+    ]
+        .map(compact)
+        .filter((value) => value.length >= 6);
+    return shown.some((value) => value.includes(target) || target.includes(value));
+}
+
+export function dropRepeatedStageDividers<T extends { role: string; text: string }>(messages: T[]) {
+    let lastStage = "";
+    return messages.filter((message) => {
+        const stage = message.role === "user" ? canvasAgentWorkflowContinueStage(message.text) : undefined;
+        if (!stage) return true;
+        if (stage === lastStage) return false;
+        lastStage = stage;
+        return true;
+    });
+}
+
+export function AgentStageDivider({ label, theme }: { label: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
+    return (
+        <div data-agent-stage-divider className="flex items-center gap-3 py-1 text-[11px] leading-4" style={{ color: theme.node.muted }} role="separator" aria-label={`进入「${label}」`}>
+            <span className="h-px flex-1" style={{ background: theme.node.stroke }} />
+            <span className="shrink-0 tracking-wide">进入「{label}」</span>
+            <span className="h-px flex-1" style={{ background: theme.node.stroke }} />
+        </div>
+    );
+}
 
 export function AgentChatMessage({
     item,
@@ -66,6 +128,8 @@ export function AgentChatMessage({
     onRetryTask,
     onEditMessage,
     resolveResultMedia,
+    resolveResultCard,
+    onSuggestion,
 }: {
     item: CanvasAgentChatMessage;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
@@ -77,6 +141,10 @@ export function AgentChatMessage({
     onEditMessage?: (text: string) => void;
     /** 结果节点的预览（图片/视频地址）；有预览的结果显示缩略图，点击定位到画布节点 */
     resolveResultMedia?: (nodeId: string) => CanvasAgentResultMedia | undefined;
+    /** 结果卡（所有类型、含生成中/失败）；提供时取代缩略图那一排 */
+    resolveResultCard?: (nodeId: string) => CanvasAgentResultCard | undefined;
+    /** 点击收尾发言下的「下一步建议」 */
+    onSuggestion?: (text: string) => void;
 }) {
     const isUser = item.role === "user";
     const isSystem = item.role === "system";
@@ -102,6 +170,8 @@ export function AgentChatMessage({
             </div>
         );
     }
+    const workflowStage = isUser ? canvasAgentWorkflowContinueStage(item.text) : undefined;
+    if (workflowStage) return <AgentStageDivider label={workflowStage} theme={theme} />;
     if (isUser) {
         return (
             <div className="canvas-agent-message group/message flex min-w-0 flex-col items-end gap-1.5">
@@ -116,7 +186,57 @@ export function AgentChatMessage({
             </div>
         );
     }
-    const allResultNodeIds = objectField(item.detail, "taskType") === "text" ? [] : objectStringArray(item.detail, "nodeIds");
+    /* 有时间线的消息（新版 Agent）：思考、对话、工具、计划、任务结果都按时间顺序在时间线里，正文只补时间线里没有的内容（如失败说明） */
+    if (item.process?.timeline?.length && (item.role === "assistant" || item.role === "error")) {
+        const compact = (value: string) => value.replace(/\s+/gu, "");
+        const timelineTexts = item.process.timeline.flatMap((entry) => (entry.kind === "text" ? [entry.text.trim()] : []));
+        const hasTasks = item.process.timeline.some((entry) => entry.kind === "task");
+        const extra = item.text.trim();
+        const isError = item.role === "error";
+
+        /* 运行中正文会被逐条进度句覆盖（任务卡已表达），只在结束后或出错时补显示 */
+        const showExtra = Boolean(extra) && (isError || !item.processLive) && !timelineTexts.some((entry) => compact(entry) === compact(extra)) && !(hasTasks && canvasAgentCompletionCount(extra) !== undefined) && compact(extra) !== compact(item.reply || "") && !(isError && canvasAgentFailureShownInTimeline(extra, item.process));
+        const retryRunId = messageRetryRunId(item.detail);
+        return (
+            <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
+                <div className="min-w-0 w-full max-w-[96%] text-left text-[14.5px] leading-6" style={{ color }}>
+                    <AgentTimeline
+                        process={item.process}
+                        live={Boolean(item.processLive)}
+                        theme={theme}
+                        resolveResultCard={resolveResultCard}
+                        onLocateNode={onLocateNode}
+                        onSuggestion={onSuggestion}
+                        onRetryTask={onRetryTask && (item.runId || retryRunId) ? (taskId) => onRetryTask(String(item.runId || retryRunId), taskId) : undefined}
+                    />
+                    {showExtra ? (
+                        <div className="mt-2 min-w-0" style={{ color: isError ? color : theme.node.text }} data-agent-extra={isError ? "error" : "text"}>
+                            {isError && item.title ? <div className="text-[13px] font-medium">{item.title}</div> : null}
+                            <AgentMarkdown className="min-w-0 text-left">{modelUnavailable ? userFacingModelMessage(extra) : extra}</AgentMarkdown>
+                        </div>
+                    ) : null}
+                    {isError && retryRunId && !modelUnavailable ? (
+                        <button
+                            type="button"
+                            className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-red-600 transition hover:opacity-70"
+                            onClick={() => onRetryTask?.(String(retryRunId), objectField(item.detail, "taskId") ? String(objectField(item.detail, "taskId")) : undefined)}
+                        >
+                            <RotateCcw className="size-3.5" />
+                            {objectField(item.detail, "taskId") ? "只重试此任务" : "重试"}
+                        </button>
+                    ) : null}
+                    <AgentPlanNotes decisions={item.decisions} review={item.review} muted={theme.node.muted} />
+                    {item.meta ? <div className="mt-1 text-[11px] opacity-45">{item.meta}</div> : null}
+                    <AgentMessageActions text={[...timelineTexts.slice(-1), showExtra ? extra : ""].filter(Boolean).join("\n\n") || item.text} align="start" className="text-current" style={{ color: theme.node.muted }} />
+                </div>
+            </div>
+        );
+    }
+    const resultCards = resolveResultCard ? objectStringArray(item.detail, "nodeIds").flatMap((nodeId) => resolveResultCard(nodeId) || []) : [];
+    const completionCount = canvasAgentCompletionCount(item.text);
+    /* 有结果卡时收尾模板由卡片承载；正文只留模型回复 */
+    const bodyText = resultCards.length && completionCount !== undefined ? "" : item.text;
+    const allResultNodeIds = resultCards.length || objectField(item.detail, "taskType") === "text" ? [] : objectStringArray(item.detail, "nodeIds");
     const resultThumbs = allResultNodeIds.flatMap((nodeId) => {
         const media = resolveResultMedia?.(nodeId);
         return media ? [{ nodeId, ...media }] : [];
@@ -127,8 +247,17 @@ export function AgentChatMessage({
         <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
             <div className="min-w-0 max-w-[92%] text-left text-[14.5px] leading-6" style={{ color }}>
                 {item.process ? <AgentProcessPanel process={item.process} theme={theme} /> : null}
+                {item.reply ? (
+                    <div className="mb-2 min-w-0" data-agent-reply>
+                        <AgentMarkdown className="min-w-0 text-left">{item.reply}</AgentMarkdown>
+                    </div>
+                ) : null}
                 <div className="flex min-w-0 items-start gap-1">
-                    {item.text.trim() || !item.process ? <AgentMarkdown className="min-w-0 flex-1 text-left">{modelUnavailable ? userFacingModelMessage(item.text) : item.text}</AgentMarkdown> : <div className="flex-1" />}
+                    {bodyText.trim() || (!item.process && !item.reply) ? (
+                        <AgentMarkdown className="min-w-0 flex-1 text-left">{modelUnavailable ? userFacingModelMessage(bodyText) : bodyText}</AgentMarkdown>
+                    ) : (
+                        <div className="flex-1" />
+                    )}
                     {resultNodeIds.length ? (
                         <div className="flex shrink-0 items-center gap-0.5">
                             {resultNodeIds.map((nodeId, index, nodeIds) => {
@@ -144,6 +273,7 @@ export function AgentChatMessage({
                         </div>
                     ) : null}
                 </div>
+                {resultCards.length ? <AgentResultCards cards={resultCards} completed={completionCount} theme={theme} onLocateNode={onLocateNode} /> : null}
                 <AgentPlanNotes decisions={item.decisions} review={item.review} muted={theme.node.muted} />
                 {resultThumbs.length ? (
                     <div className="mt-2 flex flex-wrap gap-1.5" data-agent-result-thumbs>
@@ -205,13 +335,9 @@ export function AgentChatMessage({
  * 只展示服务端事件里真实存在的内容：模型没有返回思考时不显示思考区。颜色全部取画布主题（深浅色一致）。
  */
 export function AgentProcessPanel({ process, theme }: { process: CanvasAgentProcess; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
-    const [open, setOpen] = useState(process.active);
-    const wasActive = useRef(process.active);
+    /* 思考原文默认收起（规划模型常用英文思考、夹带内部字段，展开刷屏反而干扰）；收起时摘要行只露最近一句，想看可展开 */
+    const [open, setOpen] = useState(false);
     const [now, setNow] = useState(() => Date.now());
-    useEffect(() => {
-        if (wasActive.current !== process.active) setOpen(process.active);
-        wasActive.current = process.active;
-    }, [process.active]);
     const thinking = Boolean(process.thinking);
     useEffect(() => {
         if (!process.active || !thinking) return;
@@ -228,7 +354,12 @@ export function AgentProcessPanel({ process, theme }: { process: CanvasAgentProc
                 <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} data-agent-thinking data-active={process.active ? "true" : "false"}>
                     <summary className="flex cursor-pointer select-none items-center gap-1.5" style={{ color: muted }}>
                         {process.active ? <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden="true" /> : null}
-                        <span>{process.active ? `思考中${seconds ? ` · ${seconds} 秒` : ""}` : `已思考${seconds ? ` ${seconds} 秒` : ""}`}</span>
+                        <span className="shrink-0">{process.active ? `思考中${seconds ? ` · ${seconds} 秒` : ""}` : `已思考${seconds ? ` ${seconds} 秒` : ""}`}</span>
+                        {process.active && !open ? (
+                            <span className="min-w-0 truncate opacity-70" data-agent-thinking-preview>
+                                {canvasAgentThinkingPreview(process.thinking)}
+                            </span>
+                        ) : null}
                     </summary>
                     <div className="thin-scrollbar mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words border-l-2 pl-2.5" style={{ color: muted, borderColor: theme.node.stroke }}>
                         {process.thinking}
@@ -425,6 +556,9 @@ export function AgentChatComposer({
     onRemoveReference,
     beforeInput,
     left,
+    running,
+    stopping,
+    onStop,
 }: {
     prompt: string;
     attachments?: CanvasAgentChatAttachment[];
@@ -443,6 +577,10 @@ export function AgentChatComposer({
     onRemoveReference?: (id: string) => void;
     beforeInput?: ReactNode;
     left?: ReactNode;
+    /** 本对话有 run 在跑：发送键在输入为空（或这一阶段不能插话）时变成停止键 */
+    running?: boolean;
+    stopping?: boolean;
+    onStop?: () => void;
 }) {
     const fileInputRef = useRef<HTMLInputElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -454,6 +592,12 @@ export function AgentChatComposer({
     const uploading = attachments.some((item) => item.status === "uploading");
     const hasFailedUpload = attachments.some((item) => item.status === "failed");
     const canSubmit = !disabled && !sending && !uploading && !hasFailedUpload && Boolean(prompt.trim() || attachments.length);
+    /* 运行中：没写东西或这一阶段不能插话时，发送键就是停止键；写了补充要求时仍是发送（插话） */
+    const showStop = Boolean(running && onStop && (sending || !prompt.trim()));
+    /* 运行中的插话只发文字：这时不接收新的参考图 */
+    const attachLocked = Boolean(sending || running || disabled);
+    const composition = useAgentInputComposition();
+    useAutoGrowTextarea(textareaRef, prompt, COMPOSER_MIN_HEIGHT, COMPOSER_MAX_HEIGHT);
     const mentionCandidates = useMemo(() => canvasAgentMentionCandidates(mentionAssets, mentionQuery || ""), [mentionAssets, mentionQuery]);
     const mentionAssetsById = useMemo(() => new Map(mentionAssets.map((asset) => [asset.id, asset])), [mentionAssets]);
     const referenceAliases = useMemo(() => canvasAgentReferenceAliases(mentionAssets, selectedReferenceIds), [mentionAssets, selectedReferenceIds]);
@@ -504,7 +648,7 @@ export function AgentChatComposer({
         focusComposerAt(Math.min(cursor, nextPrompt.length));
     };
     const handleDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-        if (!onAddFiles || sending || !preventFileDragEvent(event)) return;
+        if (!onAddFiles || attachLocked || !preventFileDragEvent(event)) return;
         setIsDragActive(true);
     };
     const handleDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
@@ -512,21 +656,31 @@ export function AgentChatComposer({
         setIsDragActive(false);
     };
     const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
-        if (!onAddFiles || sending || !preventFileDragEvent(event)) return;
+        if (!onAddFiles || attachLocked || !preventFileDragEvent(event)) return;
         setIsDragActive(false);
         const images = droppedFiles(event, (file) => file.type.startsWith("image/"));
         if (!images.length) return;
         void onAddFiles(images);
     };
+    const attachLabel = uploading ? "正在上传图片" : attachLocked && running ? "这一轮结束后再添加参考图" : attachments.length ? "继续添加参考图" : "添加参考图（也可粘贴或拖入）";
     return (
-        <div data-canvas-agent-composer className="px-3 pb-3 pt-2" onWheelCapture={(event) => event.stopPropagation()}>
+        <div data-canvas-agent-composer className="px-3 pb-3 pt-1.5" onWheelCapture={(event) => event.stopPropagation()}>
             <div
-                className="canvas-agent-composer-card rounded-2xl border px-3.5 pb-3.5 pt-3.5"
-                style={{ background: theme.toolbar.panel, borderColor: isDragActive ? "#22d3ee" : theme.node.stroke }}
+                data-drag-active={isDragActive ? "true" : undefined}
+                data-running={running ? "true" : undefined}
+                className="canvas-agent-composer-card relative rounded-[20px] border px-3 pb-2 pt-2.5"
+                style={{ background: theme.toolbar.panel, borderColor: isDragActive ? BRAND_COLOR : theme.node.stroke }}
                 onDragEnter={handleDragOver}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
+                onMouseDown={(event) => {
+                    /* 点卡片空白处（不是按钮 / 缩略图）把焦点交给输入框，整张卡都像一个输入框 */
+                    if (event.target === event.currentTarget) {
+                        event.preventDefault();
+                        textareaRef.current?.focus();
+                    }
+                }}
             >
                 {beforeInput}
                 {onAddFiles ? (
@@ -543,16 +697,17 @@ export function AgentChatComposer({
                     />
                 ) : null}
                 <div className="flex min-w-0 flex-col gap-2" data-canvas-agent-input-row>
-                    {onAddFiles || attachments.length ? (
-                        <div className="hide-scrollbar flex w-full items-start gap-1.5 overflow-x-auto overflow-y-hidden px-0.5" aria-label="本轮参考素材" aria-live="polite">
+                    {attachments.length ? (
+                        <div className="hide-scrollbar flex w-full items-start gap-2 overflow-x-auto overflow-y-hidden px-0.5 pt-1" aria-label="本轮参考素材" aria-live="polite">
                             {attachments.map((item) => (
                                 <div
                                     key={item.id}
-                                    className="group relative size-10 shrink-0 overflow-visible rounded-md border"
+                                    data-canvas-agent-attachment={item.status || "ready"}
+                                    className="group relative size-12 shrink-0 overflow-visible rounded-xl border"
                                     style={{ borderColor: item.status === "failed" ? theme.node.danger : theme.node.stroke, background: theme.node.fill }}
                                     title={item.error || item.name}
                                 >
-                                    <div className="size-full overflow-hidden rounded-[5px]">
+                                    <div className="size-full overflow-hidden rounded-[11px]">
                                         {item.type === "video" ? (
                                             <>
                                                 <video src={item.url} muted playsInline preload="metadata" aria-label={item.name} className="pointer-events-none size-full object-cover" />
@@ -566,14 +721,14 @@ export function AgentChatComposer({
                                     </div>
                                     {item.label ? <span className="absolute bottom-1 left-1 rounded bg-black/65 px-1 py-0.5 text-[9px] font-medium leading-none text-white">{item.label}</span> : null}
                                     {item.status === "uploading" ? (
-                                        <span className="absolute inset-0 grid place-items-center rounded-[5px] bg-black/50 text-white" role="status" aria-label={`${item.name} 上传中`}>
+                                        <span className="absolute inset-0 grid place-items-center rounded-[11px] bg-black/50 text-white" role="status" aria-label={`${item.name} 上传中`}>
                                             <LoaderCircle className="size-4 animate-spin" />
                                         </span>
                                     ) : null}
                                     {item.status === "failed" && onRetryAttachment ? (
                                         <button
                                             type="button"
-                                            className="absolute inset-0 grid place-items-center rounded-[5px] bg-black/55 text-white transition hover:bg-black/65"
+                                            className="absolute inset-0 grid place-items-center rounded-[11px] bg-black/55 text-white transition hover:bg-black/65"
                                             onClick={() => onRetryAttachment(item.id)}
                                             aria-label={`重试上传图片：${item.name}`}
                                         >
@@ -583,7 +738,7 @@ export function AgentChatComposer({
                                     {onRemoveAttachment && item.status !== "uploading" ? (
                                         <button
                                             type="button"
-                                            className="group/remove absolute right-0 top-0 z-10 flex size-7 items-start justify-end rounded-full bg-transparent p-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+                                            className="group/remove absolute -right-1.5 -top-1.5 z-10 flex size-7 items-start justify-end rounded-full bg-transparent p-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
                                             style={
                                                 {
                                                     "--remove-surface": theme.node.removeSurface,
@@ -598,8 +753,8 @@ export function AgentChatComposer({
                                             onClick={() => onRemoveAttachment(item.id)}
                                             aria-label={`移除参考素材：${item.name}`}
                                         >
-                                            <span className="grid size-4 place-items-center rounded-full border border-[var(--remove-border)] bg-[var(--remove-surface)] text-[var(--remove-text)] opacity-90 shadow-[0_1px_5px_rgba(15,23,42,.14)] backdrop-blur-md transition-[background-color,border-color,color,box-shadow,opacity,transform] duration-150 group-hover/remove:scale-105 group-hover/remove:border-[var(--remove-hover-border)] group-hover/remove:bg-[var(--remove-hover-surface)] group-hover/remove:text-[var(--remove-hover-text)] group-hover/remove:opacity-100 group-focus-visible/remove:border-[var(--remove-hover-border)] group-focus-visible/remove:bg-[var(--remove-hover-surface)] group-focus-visible/remove:text-[var(--remove-hover-text)] group-focus-visible/remove:opacity-100">
-                                                <X className="size-2" strokeWidth={2.25} aria-hidden="true" />
+                                            <span className="grid size-[18px] place-items-center rounded-full border border-[var(--remove-border)] bg-[var(--remove-surface)] text-[var(--remove-text)] opacity-95 shadow-[0_1px_5px_rgba(15,23,42,.14)] backdrop-blur-md transition-[background-color,border-color,color,box-shadow,opacity,transform] duration-150 group-hover/remove:scale-105 group-hover/remove:border-[var(--remove-hover-border)] group-hover/remove:bg-[var(--remove-hover-surface)] group-hover/remove:text-[var(--remove-hover-text)] group-hover/remove:opacity-100 group-focus-visible/remove:border-[var(--remove-hover-border)] group-focus-visible/remove:bg-[var(--remove-hover-surface)] group-focus-visible/remove:text-[var(--remove-hover-text)] group-focus-visible/remove:opacity-100">
+                                                <X className="size-2.5" strokeWidth={2.25} aria-hidden="true" />
                                             </span>
                                         </button>
                                     ) : null}
@@ -622,7 +777,14 @@ export function AgentChatComposer({
                             {hasMentionReferences ? <CanvasAgentMentionPreview segments={mentionSegments} assetsById={mentionAssetsById} previewRef={mentionHighlightRef} scrollTop={textareaRef.current?.scrollTop || 0} theme={theme} /> : null}
                             <textarea
                                 ref={textareaRef}
+                                rows={1}
                                 value={prompt}
+                                disabled={disabled}
+                                aria-label="给 Agent 的消息"
+                                data-canvas-agent-textarea
+                                enterKeyHint="send"
+                                onCompositionStart={composition.onCompositionStart}
+                                onCompositionEnd={composition.onCompositionEnd}
                                 onFocus={() => {
                                     if (mentionBlurTimeoutRef.current !== null) window.clearTimeout(mentionBlurTimeoutRef.current);
                                     mentionBlurTimeoutRef.current = null;
@@ -644,7 +806,7 @@ export function AgentChatComposer({
                                     if (mentionHighlightRef.current) mentionHighlightRef.current.style.transform = `translate3d(0, -${event.currentTarget.scrollTop}px, 0)`;
                                 }}
                                 onPaste={(event) => {
-                                    if (!onAddFiles) return;
+                                    if (!onAddFiles || attachLocked) return;
                                     const images = clipboardImageFiles(event.clipboardData);
                                     if (!images.length) return;
                                     event.preventDefault();
@@ -664,53 +826,106 @@ export function AgentChatComposer({
                                         closeMention();
                                         return;
                                     }
-                                    if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey) return;
+                                    if (composition.keyAction(event) !== "submit") return;
                                     event.preventDefault();
                                     if (mentionQuery !== null && mentionCandidates.length) {
                                         selectMentionAsset(mentionCandidates[0]);
                                         return;
                                     }
-                                    void onSubmit();
+                                    if (canSubmit) void onSubmit();
                                 }}
-                                className="thin-scrollbar relative z-[1] block max-h-36 min-h-20 w-full resize-none border-0 bg-transparent px-1 py-1 text-[15px] leading-6 outline-none placeholder:opacity-60"
-                                style={{ color: theme.node.text, caretColor: theme.node.text }}
+                                className="thin-scrollbar relative z-[1] block w-full resize-none border-0 bg-transparent px-1 py-1 text-[14.5px] leading-6 outline-none placeholder:opacity-60 disabled:cursor-not-allowed"
+                                style={{ color: theme.node.text, caretColor: theme.node.text, minHeight: COMPOSER_MIN_HEIGHT, maxHeight: COMPOSER_MAX_HEIGHT }}
                                 placeholder={placeholder}
                             />
                         </div>
                     </Popover>
                 </div>
-                <div className="mt-2 flex min-w-0 items-center gap-2" data-canvas-agent-toolbar>
+                {isDragActive ? (
+                    <div className="pointer-events-none absolute inset-1 z-[2] grid place-items-center rounded-2xl border border-dashed text-[12.5px] font-medium" style={{ borderColor: BRAND_COLOR, color: BRAND_COLOR, background: "rgba(226,103,31,.06)" }}>
+                        松开即可添加参考图
+                    </div>
+                ) : null}
+                <div className="mt-1 flex h-8 min-w-0 items-center gap-1" data-canvas-agent-toolbar>
                     {/* 参考素材入口固定在输入卡左下角 */}
                     {onAddFiles ? (
-                        <Tooltip title={uploading ? "正在上传图片" : attachments.length ? "继续添加参考素材" : "添加参考素材"}>
+                        <Tooltip title={attachLabel}>
                             <button
                                 type="button"
-                                className="grid size-8 shrink-0 place-items-center rounded-lg transition hover:opacity-70 disabled:opacity-40"
-                                disabled={sending}
+                                className="canvas-agent-composer-icon grid size-8 shrink-0 place-items-center rounded-[10px] transition disabled:cursor-not-allowed disabled:opacity-40"
+                                disabled={attachLocked}
                                 style={{ color: theme.node.muted }}
                                 onClick={() => fileInputRef.current?.click()}
                                 aria-label={uploading ? "正在上传图片" : attachments.length ? "继续添加参考素材" : "添加参考素材"}
                             >
-                                {uploading ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
+                                {uploading ? <LoaderCircle className="size-4 animate-spin" /> : <ImagePlus className="size-[17px]" strokeWidth={1.8} />}
                             </button>
                         </Tooltip>
                     ) : null}
-                    <div className="min-w-0 flex-1 overflow-hidden py-0.5">{left}</div>
-                    <Button
-                        type="primary"
-                        shape="circle"
-                        className="canvas-agent-send !h-9 !w-9 !min-w-9 !shrink-0"
-                        style={{ background: canSubmit ? "#e2671f" : undefined, borderColor: canSubmit ? "#e2671f" : undefined, color: canSubmit ? "#fff" : undefined, boxShadow: canSubmit ? "0 6px 16px -8px rgba(226,103,31,.9)" : undefined }}
-                        disabled={!canSubmit}
-                        icon={sending ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" />}
-                        onClick={() => void onSubmit()}
-                        aria-label="发送"
-                    />
+                    <div className="min-w-0 flex-1 overflow-hidden">{left}</div>
+                    {showStop ? (
+                        <Tooltip title={sending ? "停止这一轮" : "停止（输入文字可补充要求）"}>
+                            <button
+                                type="button"
+                                data-canvas-agent-stop
+                                className="canvas-agent-stop grid size-8 shrink-0 place-items-center rounded-full text-white transition hover:opacity-85 disabled:opacity-50"
+                                style={{ background: theme.node.text }}
+                                disabled={stopping}
+                                onClick={() => onStop?.()}
+                                aria-label="停止"
+                            >
+                                {stopping ? <LoaderCircle className="size-4 animate-spin" style={{ color: theme.toolbar.panel }} /> : <Square className="size-3 fill-current" style={{ color: theme.toolbar.panel }} />}
+                            </button>
+                        </Tooltip>
+                    ) : (
+                        <button
+                            type="button"
+                            data-canvas-agent-send={canSubmit ? "ready" : "idle"}
+                            className="canvas-agent-send grid size-8 shrink-0 place-items-center rounded-full transition disabled:cursor-not-allowed"
+                            style={canSubmit ? { background: BRAND_COLOR, color: "#fff", boxShadow: "0 6px 16px -8px rgba(226,103,31,.9)" } : { background: theme.node.fill, color: theme.node.muted }}
+                            aria-label={running ? "发送补充要求" : "发送"}
+                            disabled={!canSubmit}
+                            onClick={() => void onSubmit()}
+                        >
+                            {sending && !running ? <LoaderCircle className="size-4 animate-spin" /> : <ArrowUp className="size-4" strokeWidth={2.2} />}
+                        </button>
+                    )}
                 </div>
             </div>
         </div>
     );
 }
+
+const BRAND_COLOR = "#e2671f";
+
+/** 输入框占位文字随场景变化：新需求 / 回答提问 / 规划中补充要求 / 生成中只能停止 / 等确认。 */
+export function canvasAgentComposerPlaceholder({
+    running,
+    canSteer,
+    answering,
+    awaitingConfirmation,
+    destructive,
+    budget,
+}: {
+    running?: boolean;
+    canSteer?: boolean;
+    answering?: boolean;
+    awaitingConfirmation?: boolean;
+    /** 等待确认的是删除 / 覆盖节点，而不是报价 */
+    destructive?: boolean;
+    /** 等待确认的是「超出本次预算」（预算卡先于删除卡出现） */
+    budget?: boolean;
+}) {
+    if (!running) return "描述你想在画布上做什么，Shift+Enter 换行";
+    if (awaitingConfirmation && budget) return "预计花费超出本次预算：在上面选继续或取消，也可以点停止";
+    if (awaitingConfirmation && destructive) return "先确认上面要删除或覆盖的节点，或点停止取消这一轮";
+    if (awaitingConfirmation) return "先确认上面的报价，或点停止取消这一轮";
+    if (answering) return "直接写下你的回答，或补充要求";
+    if (canSteer) return "补充要求，Agent 会在下一步读到";
+    return "正在生成中，可以随时停止";
+}
+const COMPOSER_MIN_HEIGHT = 32;
+const COMPOSER_MAX_HEIGHT = 200;
 
 export function AgentPanelTabs<T extends string>({
     value,
@@ -802,7 +1017,154 @@ function objectField(value: unknown, key: string) {
     return value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
 }
 
+/** 失败消息上的可重试 run（重试按钮用） */
+function messageRetryRunId(detail: unknown) {
+    return objectField(detail, "runId");
+}
+
 function objectStringArray(value: unknown, key: string) {
     const field = objectField(value, key);
     return Array.isArray(field) ? field.filter((item): item is string => typeof item === "string" && Boolean(item)) : [];
+}
+
+/** 收起时的思考摘要：最后一句非空内容，过长截尾。 */
+export function canvasAgentThinkingPreview(thinking: string, max = 48) {
+    const lines = thinking
+        .split(/\n+|(?<=[。！？.!?])\s+/u)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    const last = lines.at(-1) || "";
+    return last.length > max ? `${last.slice(0, max)}…` : last;
+}
+
+/**
+ * 结果卡：图片/视频两列网格（单张时占满一行），文本给标题 + 正文摘要 + 复制，音频给播放器；
+ * 每张卡都能点回画布定位，生成中 / 失败直接在卡上显示状态。
+ */
+export function AgentResultCards({
+    cards,
+    completed,
+    theme,
+    onLocateNode,
+    header: headerOverride,
+}: {
+    cards: CanvasAgentResultCard[];
+    completed?: number;
+    /** false：不显示「生成结果 · N 项」标题行（时间线任务卡里已有标题） */
+    header?: false;
+    theme: (typeof canvasThemes)[keyof typeof canvasThemes];
+    onLocateNode?: (nodeId: string) => void;
+}) {
+    const media = cards.filter((card) => card.kind === "image" || card.kind === "video");
+    const others = cards.filter((card) => card.kind === "text" || card.kind === "audio");
+    const failed = cards.filter((card) => card.status === "error").length;
+    const muted = theme.node.muted;
+    const header = completed !== undefined ? `已完成 ${completed} 项${failed ? ` · ${failed} 项失败` : ""}` : `生成结果 · ${cards.length} 项`;
+    return (
+        <div className="mt-1 flex flex-col gap-2" data-agent-result-cards>
+            {headerOverride === false ? null : (
+                <div className="text-[12px]" style={{ color: muted }}>
+                    {header}
+                </div>
+            )}
+            {media.length ? (
+                <div className={`grid gap-2 ${media.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
+                    {media.map((card) => (
+                        <div key={card.nodeId} className="group/card relative overflow-hidden rounded-xl border" style={{ borderColor: theme.node.stroke, background: theme.node.panel }} data-agent-result-card={card.kind}>
+                            <button
+                                type="button"
+                                className={`block w-full ${media.length === 1 ? "h-52" : "h-32"} focus-visible:outline focus-visible:outline-2`}
+                                onClick={() => onLocateNode?.(card.nodeId)}
+                                aria-label={`在画布中定位：${card.title || "生成结果"}`}
+                            >
+                                {card.status === "ready" && card.url ? (
+                                    card.kind === "video" ? (
+                                        <video src={card.url} muted playsInline preload="metadata" className="size-full object-cover" aria-hidden="true" />
+                                    ) : (
+                                        <img src={imagePreviewUrl(card.url, 512)} alt="" className="size-full object-cover" loading="lazy" draggable={false} />
+                                    )
+                                ) : (
+                                    <span className="grid size-full place-items-center text-[12px]" style={{ color: card.status === "error" ? "#dc2626" : muted }}>
+                                        {card.status === "error" ? (
+                                            <span className="inline-flex items-center gap-1">
+                                                <XCircle className="size-3.5" />
+                                                生成失败
+                                            </span>
+                                        ) : (
+                                            <span className="inline-flex items-center gap-1">
+                                                <LoaderCircle className="size-3.5 animate-spin" />
+                                                生成中
+                                            </span>
+                                        )}
+                                    </span>
+                                )}
+                            </button>
+                            <div className="flex min-w-0 items-center gap-1 px-2.5 py-1.5 text-[12px]" style={{ color: theme.node.text }}>
+                                <span className="min-w-0 flex-1 truncate">{card.title || "生成结果"}</span>
+                                {card.status === "ready" && card.url ? (
+                                    <a href={card.url} download target="_blank" rel="noreferrer" className="grid size-6 shrink-0 place-items-center rounded-md opacity-60 transition hover:opacity-100" aria-label={`下载：${card.title || "生成结果"}`}>
+                                        <Download className="size-3.5" />
+                                    </a>
+                                ) : null}
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            ) : null}
+            {others.map((card) =>
+                card.kind === "text" ? (
+                    <AgentTextResultCard key={card.nodeId} card={card} theme={theme} onLocateNode={onLocateNode} />
+                ) : (
+                    <div key={card.nodeId} className="flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-[12.5px]" style={{ borderColor: theme.node.stroke, background: theme.node.panel }} data-agent-result-card="audio">
+                        <Music className="size-4 shrink-0 opacity-70" />
+                        <span className="min-w-0 truncate">{card.title || "音频"}</span>
+                        {card.status === "ready" && card.url ? <audio src={card.url} controls preload="none" className="h-8 min-w-0 flex-1" /> : <span style={{ color: muted }}>{card.status === "error" ? "生成失败" : "生成中"}</span>}
+                    </div>
+                ),
+            )}
+        </div>
+    );
+}
+
+function AgentTextResultCard({ card, theme, onLocateNode }: { card: CanvasAgentResultCard; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onLocateNode?: (nodeId: string) => void }) {
+    const [copied, setCopied] = useState(false);
+    return (
+        <div className="min-w-0 rounded-xl border px-3 py-2.5" style={{ borderColor: theme.node.stroke, background: theme.node.panel }} data-agent-result-card="text">
+            <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium" style={{ color: theme.node.text }}>
+                <FileText className="size-3.5 shrink-0 opacity-70" />
+                <span className="min-w-0 flex-1 truncate">{card.title || "文本"}</span>
+                {card.content ? (
+                    <button
+                        type="button"
+                        className="grid size-6 shrink-0 place-items-center rounded-md opacity-60 transition hover:opacity-100"
+                        onClick={() => {
+                            void navigator.clipboard?.writeText(card.content || "").then(() => {
+                                setCopied(true);
+                                window.setTimeout(() => setCopied(false), 1200);
+                            });
+                        }}
+                        aria-label={`复制：${card.title || "文本"}`}
+                    >
+                        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                    </button>
+                ) : null}
+                <button type="button" className="grid size-6 shrink-0 place-items-center rounded-md opacity-60 transition hover:opacity-100" onClick={() => onLocateNode?.(card.nodeId)} aria-label={`在画布中定位：${card.title || "文本"}`}>
+                    <Crosshair className="size-3.5" />
+                </button>
+            </div>
+            <div className="mt-1.5 line-clamp-6 whitespace-pre-wrap break-words text-[13px] leading-[1.6]" style={{ color: card.status === "error" ? "#dc2626" : theme.node.text }}>
+                {card.content ? plainResultText(card.content) : card.status === "error" ? "生成失败" : "生成中…"}
+            </div>
+        </div>
+    );
+}
+
+/** 结果卡摘要只显示纯文本：去掉模型常带的 markdown 标记（**粗体**、# 标题、> 引用），完整内容在画布节点里 */
+export function plainResultText(content: string) {
+    return content
+        .replace(/\*\*(.+?)\*\*/gsu, "$1")
+        .replace(/^\s{0,3}#{1,6}\s+/gmu, "")
+        .replace(/^\s{0,3}>\s?/gmu, "")
+        .replace(/\*\*/gu, "")
+        .trim();
 }

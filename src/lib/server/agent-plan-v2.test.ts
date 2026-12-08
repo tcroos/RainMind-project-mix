@@ -218,6 +218,19 @@ describe("C：canvasActions → ops", () => {
         expect(ok.plan.deleteConfirmation?.digest).toBe(deleteConfirmationDigest("run-1", ok.plan.deleteConfirmation!.nodes));
     });
 
+    it("create_node 坐标压在已有节点上时往下挪到空处（分镜表不再压住创意简报），同批两个新节点也不互相重叠", () => {
+        const { plan: result } = planCanvasActions(
+            [
+                { action: "create_node", nodeType: "text", title: "分镜表", content: "镜头 1", position: { x: 0, y: 60 } },
+                { action: "create_node", nodeType: "text", title: "备注", content: "备注", position: { x: 0, y: 60 } },
+            ],
+            canvasSnapshot([]),
+            "run-1",
+        );
+        expect(result.ops[0]).toMatchObject({ position: { x: 0, y: 188 } });
+        expect(result.ops[1]).toMatchObject({ position: { x: 0, y: 436 } });
+    });
+
     it("新建/移动/连线/编组/图像工具翻译成画布 ops，可引用同批新建节点", () => {
         const { issues, plan: result } = planCanvasActions(
             [
@@ -282,5 +295,31 @@ describe("C：canvasActions → ops", () => {
         expect(run.deleteConfirmation).toEqual({ digest: "d", message: deleteConfirmation.message, nodes: [{ title: "文案", type: "text", ref: "n1" }] });
         const event = publicAgentRunEvent({ type: "run.delete_confirmation_required", data: { deleteDigest: "d", message: "m", nodes: deleteConfirmation.nodes } } as never);
         expect(JSON.stringify(event)).not.toContain("txt-a");
+    });
+});
+
+describe("C2：arrange_nodes 整理排版", () => {
+    it("nodeIds 为空时整理全部可见节点；有连线默认 flow，上游在左、下游在右，锚点保持原左上角", () => {
+        const { issues, plan: result } = planCanvasActions([{ action: "arrange_nodes" }], canvasSnapshot([]), "run-1");
+        expect(issues).toEqual([]);
+        const moved = new Map(result.ops.map((op) => [op.id as string, (op.patch as { position: { x: number; y: number } }).position]));
+        expect(moved.has("task-x")).toBe(false);
+        const text = moved.get("txt-a") || { x: 10, y: 20 };
+        const image = moved.get("img-b")!;
+        expect(image.x).toBeGreaterThan(text.x + 300);
+        // 没有连线的配图排在流程右侧
+        expect(moved.get("img-c")!.x).toBeGreaterThan(image.x + 320);
+        expect(Math.min(...[text, image, moved.get("img-c")!].map((p) => p.x))).toBe(10);
+    });
+
+    it("指定节点与版式、位置；非法输入给出可修复的错误", () => {
+        const row = planCanvasActions([{ action: "arrange_nodes", nodeIds: ["n2", "n3"], layout: "column", position: { x: 0, y: 0 } }], canvasSnapshot([]), "run-1");
+        expect(row.issues).toEqual([]);
+        expect(row.plan.ops).toEqual([
+            { type: "update_node", id: "img-b", patch: { position: { x: 0, y: 0 } } },
+            { type: "update_node", id: "img-c", patch: { position: { x: 0, y: 372 } } },
+        ]);
+        expect(planCanvasActions([{ action: "arrange_nodes", nodeIds: ["n2"] }], canvasSnapshot([]), "run-1").issues[0]).toMatchObject({ path: "$.canvasActions[0].nodeIds", code: "required" });
+        expect(planCanvasActions([{ action: "arrange_nodes", layout: "spiral" as never }], canvasSnapshot([]), "run-1").issues[0]).toMatchObject({ path: "$.canvasActions[0].layout", code: "enum" });
     });
 });

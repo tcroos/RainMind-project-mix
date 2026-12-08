@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     getAgentRun: vi.fn(),
     setAgentRunStatus: vi.fn(),
     updateAgentRunById: vi.fn(),
+    updateAgentRunInteraction: vi.fn(),
     fetchInternalApi: vi.fn(),
     quoteAgentVideoTasks: vi.fn(),
     listCreativeRunEvents: vi.fn(async (): Promise<Array<{ type: string; data?: unknown }>> => []),
@@ -21,7 +22,7 @@ vi.mock("next/server", async (importOriginal) => {
 vi.mock("@/lib/auth/session", () => ({ getCurrentUser: mocks.currentUser }));
 vi.mock("@/lib/auth/store", () => ({ getAuthSettings: mocks.getAuthSettings }));
 vi.mock("@/lib/server/agent-run-executor", () => ({ abortAgentRun: vi.fn() }));
-vi.mock("@/lib/server/agent-run-store", () => ({ getAgentRun: mocks.getAgentRun, setAgentRunStatus: mocks.setAgentRunStatus, updateAgentRunById: mocks.updateAgentRunById }));
+vi.mock("@/lib/server/agent-run-store", () => ({ getAgentRun: mocks.getAgentRun, setAgentRunStatus: mocks.setAgentRunStatus, updateAgentRunById: mocks.updateAgentRunById, updateAgentRunInteraction: mocks.updateAgentRunInteraction }));
 vi.mock("@/lib/server/creative-runtime-store", () => ({ listCreativeRunEvents: mocks.listCreativeRunEvents }));
 vi.mock("@/lib/server/generation-task-recovery-service", () => ({ runGenerationTaskRecoveryBatch: mocks.runGenerationTaskRecoveryBatch }));
 vi.mock("@/lib/server/generation-task-scheduler", () => ({ scheduleGenerationTask: mocks.scheduleGenerationTask }));
@@ -518,5 +519,116 @@ describe("Agent Run live canvas and applied acknowledgement", () => {
         mocks.getAgentRun.mockResolvedValue({ id: "run", userId: "user", surface: "canvas", status: "completed", canvasClientAppliedAt: 1, tasks: [], assetIds: [] });
         expect((await post("canvas-applied", {})).status).toBe(200);
         expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+    });
+});
+
+describe("Agent Run steer and answer", () => {
+    let current: Record<string, unknown>;
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.currentUser.mockResolvedValue({ id: "user", role: "user" });
+        current = { id: "run", userId: "user", conversationId: "conv", surface: "canvas", status: "running", executionId: "exec", tasks: [], assetIds: [] };
+        mocks.getAgentRun.mockImplementation(async () => ({ ...current }));
+        mocks.updateAgentRunInteraction.mockImplementation(async (_id: string, mutate: (run: Record<string, unknown>) => { patch: Record<string, unknown> } | null, allowed?: string[]) => {
+            if (allowed && !allowed.includes(String(current.status))) return null;
+            const result = mutate({ ...current });
+            if (!result) return null;
+            current = { ...current, ...result.patch };
+            return { ...current };
+        });
+    });
+
+    const post = (action: string, body: unknown) => POST(new Request(`http://localhost/api/agent/runs/run/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: "run", action }) });
+
+    it("accepts a steer while planning and refuses it once the plan has tasks", async () => {
+        const response = await post("steer", { text: "  改成竖版 ", conversationId: "conv" });
+        expect(response.status).toBe(200);
+        expect(current.steers).toEqual([expect.objectContaining({ text: "改成竖版" })]);
+        expect((await post("steer", { text: "  " })).status).toBe(400);
+        expect((await post("steer", { text: "x", conversationId: "other" })).status).toBe(409);
+        current = { ...current, tasks: [{ id: "t1" }] };
+        expect((await post("steer", { text: "再改" })).status).toBe(409);
+    });
+
+    it("answers a pending question once", async () => {
+        current = { ...current, questions: [{ id: "ask-1", questions: [{ id: "q1", question: "要几张？" }], askedAt: 1, expiresAt: Date.now() + 60_000 }] };
+        expect((await post("answer", { questionId: "ask-1", answers: [] })).status).toBe(400);
+        const response = await post("answer", { questionId: "ask-1", answers: [{ id: "q1", answer: "4 张" }] });
+        expect(response.status).toBe(200);
+        expect((current.questions as Array<{ answers?: unknown }>)[0]!.answers).toEqual([{ id: "q1", answer: "4 张" }]);
+        expect((await post("answer", { questionId: "ask-1", skip: true })).status).toBe(409);
+        expect((await post("answer", {})).status).toBe(400);
+    });
+});
+
+describe("Agent Run budget confirmation and undo", () => {
+    let current: Record<string, unknown>;
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.currentUser.mockResolvedValue({ id: "user", role: "user" });
+        mocks.countActive.mockResolvedValue(0);
+        mocks.getAuthSettings.mockReset().mockResolvedValue({ generationConcurrency: { agent: 2 } });
+        mocks.getAgentRun.mockImplementation(async () => ({ ...current }));
+        mocks.updateAgentRunById.mockImplementation(async (_id: string, patch: Record<string, unknown>, _event: unknown, allowed?: string[]) => {
+            if (allowed && !allowed.includes(String(current.status))) return null;
+            current = { ...current, ...patch };
+            return { ...current };
+        });
+    });
+
+    const post = (action: string, body: unknown) => POST(new Request(`http://localhost/api/agent/runs/run/${action}`, { method: "POST", headers: { "Content-Type": "application/json", cookie: "session=1" }, body: JSON.stringify(body) }), { params: Promise.resolve({ id: "run", action }) });
+    const node = (id: string, extra: Record<string, unknown> = {}) => ({ id, type: "image", title: id, position: { x: 0, y: 0 }, width: 100, height: 100, metadata: {}, ...extra });
+
+    it("needs the budget digest, then releases the held plan and resumes the tasks", async () => {
+        const ops = [{ type: "add_node", id: "n1", nodeType: "image" }];
+        current = { id: "run", userId: "user", surface: "canvas", status: "awaiting_confirmation", budget: { limitPoints: 10, source: "conversation" }, budgetConfirmation: { digest: "budget-digest", estimatedPoints: 24, limitPoints: 10, spentPoints: 2 }, pendingCanvasPlan: { ops, reply: "好的" }, tasks: [{ id: "t", type: "image", status: "ready", dependencies: [] }] };
+        const stale = await post("confirm", { budgetDigest: "old" });
+        expect(stale.status).toBe(409);
+        expect(await stale.json()).toMatchObject({ msg: "预计花费已变化，请检查后重新确认" });
+        expect(mocks.updateAgentRunById).not.toHaveBeenCalled();
+
+        const response = await post("confirm", { budgetDigest: "budget-digest" });
+        expect(response.status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", expect.objectContaining({ status: "planning", budgetConfirmation: undefined, pendingCanvasPlan: undefined }), { type: "canvas.ops", data: { ops, reply: "好的", budgetConfirmed: true } }, ["awaiting_confirmation"]);
+        expect(mocks.scheduleGenerationTask).toHaveBeenCalledWith("agent", "run", expect.objectContaining({ executionPhase: "created", lastUpstreamStatus: "budget_confirmed" }));
+    });
+
+    it("asks for the delete confirmation next when the same plan also deletes nodes", async () => {
+        const deleteConfirmation = { digest: "delete-digest", message: "将删除 1 个节点", nodes: [{ id: "a", ref: "n1", title: "旧图", type: "image" }] };
+        current = { id: "run", userId: "user", surface: "canvas", status: "awaiting_confirmation", budgetConfirmation: { digest: "bd", estimatedPoints: 30, limitPoints: 10, spentPoints: 0 }, deleteConfirmation, pendingCanvasPlan: { ops: [], reply: "r" }, tasks: [] };
+        const response = await post("confirm", { budgetDigest: "bd" });
+        expect(response.status).toBe(200);
+        expect(mocks.updateAgentRunById).toHaveBeenCalledWith("run", { budgetConfirmation: undefined }, expect.objectContaining({ type: "run.delete_confirmation_required", data: expect.objectContaining({ deleteDigest: "delete-digest" }) }), ["awaiting_confirmation"]);
+        expect(current.deleteConfirmation).toBeTruthy();
+        expect(mocks.scheduleGenerationTask).not.toHaveBeenCalled();
+    });
+
+    it("merges the browser journal, serves it for the undo plan, and records a client undo once", async () => {
+        current = { id: "run", userId: "user", surface: "canvas", projectId: "p", status: "completed", tasks: [], assetIds: [] };
+        const journal = { nodes: [{ id: "n1", before: null, after: node("n1") }], connectionsAdded: [], connectionsRemoved: [], updatedAt: 5 };
+        const reported = await post("canvas-journal", { journal });
+        expect(await reported.json()).toMatchObject({ data: { accepted: true, nodeCount: 1 } });
+        expect((current.canvasJournal as { runId: string; nodes: unknown[] }).runId).toBe("run");
+
+        const plan = await post("undo", { phase: "plan" });
+        expect(await plan.json()).toMatchObject({ data: { journal: { runId: "run", nodes: [{ id: "n1", before: null }] } } });
+
+        const undone = await post("undo", { phase: "client", result: { revertedNodeIds: ["n1"], conflicts: [{ id: "n2", title: "改过的图", reason: "user_edited" }, { id: "x", reason: "bogus" }] } });
+        expect(undone.status).toBe(200);
+        expect(current.canvasUndo).toMatchObject({ mode: "client", revertedNodeIds: ["n1"], conflicts: [{ id: "n2", title: "改过的图", reason: "user_edited" }] });
+        expect(mocks.updateAgentRunById).toHaveBeenLastCalledWith("run", { canvasUndo: expect.any(Object) }, { type: "run.canvas.undone", data: { mode: "client", revertedCount: 1, conflicts: [{ title: "改过的图", reason: "user_edited" }] } }, ["completed", "failed", "cancelled"]);
+
+        expect((await post("undo", { phase: "client", result: {} })).status).toBe(409);
+        expect(await (await post("canvas-journal", { journal })).json()).toMatchObject({ data: { accepted: false } });
+    });
+
+    it("refuses undo while the run is still working or outside the canvas", async () => {
+        current = { id: "run", userId: "user", surface: "canvas", status: "running", tasks: [], assetIds: [] };
+        const running = await post("undo", { phase: "plan" });
+        expect(running.status).toBe(409);
+        expect(await running.json()).toMatchObject({ msg: "任务结束后才能撤销本次改动" });
+        current = { id: "run", userId: "user", surface: "chat", status: "completed", tasks: [], assetIds: [] };
+        expect((await post("undo", { phase: "plan" })).status).toBe(409);
+        expect((await post("canvas-journal", { journal: {} })).status).toBe(400);
     });
 });

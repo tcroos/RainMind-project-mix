@@ -226,3 +226,32 @@ describe("规划过程事件公开层", () => {
         expect(serialized).not.toContain("Skill 正文");
     });
 });
+
+describe("插话 / 反问的公开形态", async () => {
+    const { publicPendingQuestion, publicPlanningEventData } = await import("./agent-run-public");
+    it("只下发白名单字段", () => {
+        expect(publicPlanningEventData("run.planning.steer", { id: "s1", text: "改成竖版", status: "queued", internal: 1 })).toEqual({ status: "queued", id: "s1", text: "改成竖版" });
+        expect(publicPlanningEventData("run.planning.steer", { ids: ["s1"], status: "applied", text: "不应出现" })).toEqual({ status: "applied", ids: ["s1"] });
+        expect(publicPlanningEventData("run.planning.question", { id: "ask-1", status: "pending", questions: [{ id: "q1", question: "要几张？", options: ["1", "4"], secret: 1 }], expiresAt: 5 })).toEqual({ id: "ask-1", status: "pending", questions: [{ id: "q1", question: "要几张？", options: ["1", "4"] }], expiresAt: 5 });
+        expect(publicPlanningEventData("run.planning.question", { id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "4" }] })).toEqual({ id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "4" }] });
+    });
+    it("publicPendingQuestion 取最近一个未回答且未超时的问题", () => {
+        expect(publicPendingQuestion({ questions: [{ id: "a", questions: [{ id: "q1", question: "?" }], askedAt: 1, expiresAt: 2, answeredAt: 2 }] })).toBeUndefined();
+        expect(publicPendingQuestion({ questions: [{ id: "b", questions: [{ id: "q1", question: "要几张？" }], askedAt: 1, expiresAt: 9 }] })).toEqual({ id: "b", questions: [{ id: "q1", question: "要几张？" }], expiresAt: 9 });
+    });
+});
+
+describe("结构化提问与视频工作流的公开形态", () => {
+    it("问题带候选说明 / 推荐 / 阶段 / 分镜；回答带 mode 与分镜镜数", async () => {
+        const { publicPlanningEventData } = await import("./agent-run-public");
+        const pending = publicPlanningEventData("run.planning.question", {
+            id: "ask-1",
+            status: "pending",
+            questions: [{ id: "q1", question: "类型？", options: ["a", "b"], choices: [{ label: "a", description: "说明", recommended: true, secret: "x" }, { label: "b" }], multiSelect: true, stage: "direction", shots: [{ title: "开场", content: "街角", seconds: 4, internal: 1 }] }],
+        });
+        expect(pending).toMatchObject({ questions: [{ id: "q1", choices: [{ label: "a", description: "说明", recommended: true }, { label: "b" }], multiSelect: true, stage: "direction", stageLabel: "定方向", shots: [{ title: "开场", content: "街角", seconds: 4 }] }] });
+        expect(JSON.stringify(pending)).not.toContain("secret");
+        const answered = publicPlanningEventData("run.planning.question", { id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "你来定", mode: "delegate" }, { id: "q2", answer: "确认分镜", shots: [{}, {}] }] });
+        expect(answered).toMatchObject({ answers: [{ id: "q1", answer: "你来定", mode: "delegate" }, { id: "q2", answer: "确认分镜", shotCount: 2 }] });
+    });
+});

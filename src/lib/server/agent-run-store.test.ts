@@ -348,3 +348,15 @@ function frameRunRequest(overrides: { referenceMode?: "first_frame" | "first_las
         },
     };
 }
+
+describe("在确认卡上取消时的说明", () => {
+    it("删除 / 覆盖 / 预算 / 视频报价分别说清楚画布没有改动；运行中停止沿用原文案", async () => {
+        const { agentRunCancelledAtConfirmationMessage } = await import("./agent-run-store");
+        const node = { id: "a", title: "草稿", type: "text" };
+        expect(agentRunCancelledAtConfirmationMessage({ status: "awaiting_confirmation", deleteConfirmation: { digest: "d", message: "", nodes: [node] } })).toContain("不删除");
+        expect(agentRunCancelledAtConfirmationMessage({ status: "awaiting_confirmation", deleteConfirmation: { digest: "d", message: "", nodes: [{ ...node, action: "overwrite" }] } })).toContain("不修改");
+        expect(agentRunCancelledAtConfirmationMessage({ status: "awaiting_confirmation", budgetConfirmation: { digest: "b" } as never })).toContain("超出本次预算");
+        expect(agentRunCancelledAtConfirmationMessage({ status: "awaiting_confirmation", videoQuoteDigest: "q" })).toContain("视频");
+        expect(agentRunCancelledAtConfirmationMessage({ status: "running" })).toBeUndefined();
+    });
+});

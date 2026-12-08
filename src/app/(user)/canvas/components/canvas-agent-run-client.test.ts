@@ -72,7 +72,7 @@ describe("Canvas Agent 事件流", () => {
             { key: "planning", text: "正在生成方案…" },
             { key: "plan", text: "正在确认创作步骤，很快就可以开始…" },
             { key: "plan", text: "创作步骤已经准备好，马上开始处理…" },
-            { key: "executing", text: "正在执行「生成文案」（第 1 次）" },
+            { key: "executing", text: "正在执行「生成文案」" },
         ]);
         expect(messages).toEqual(["文案已经返回", "全部任务已经完成"]);
         expect(details).toEqual([
@@ -225,7 +225,7 @@ describe("Canvas Agent 事件流", () => {
         FakeEventSource.instance.emit("run.resumed", {});
         controller.abort();
         await promise;
-        expect(stages.map((stage) => stage.text)).toEqual(["开始执行创作步骤…", "正在执行「模拟视频」（第 1 次）"]);
+        expect(stages.map((stage) => stage.text)).toEqual(["开始执行创作步骤…", "正在执行「模拟视频」"]);
     });
 
     it("attaches every task's result nodes to the final message (not only the last task's)", async () => {
@@ -538,8 +538,9 @@ describe("Canvas Agent 事件流", () => {
         expect(last.steps).toHaveLength(1);
         expect(last.planItems).toHaveLength(1);
         expect(replay.at(-1)).toEqual(live.at(-1));
-        // run.planning / model_connected 还没有内容时不推送
-        expect(live).toHaveLength(6);
+        // run.planning / model_connected 还没有内容时不推送；run.completed 的回复进时间线（多一次推送）
+        expect(live).toHaveLength(7);
+        expect((live.at(-1) as { timeline: Array<{ kind: string; key: string }> }).timeline.map((item) => item.key)).toEqual(["thinking:0", "0:c1", "plan", "text:final"]);
     });
 
     it("does not render planning process when replaying a finished run's results (B1)", async () => {
