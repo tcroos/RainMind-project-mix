@@ -39,7 +39,21 @@ export type AgentCanvasActionPlan = {
 };
 
 /** 规划上下文预算：节点数与单节点文本长度上限，超出部分按「选中优先、近处优先」省略并告诉模型省略了多少。 */
-export const CANVAS_CONTEXT_BUDGET = { maxNodes: 60, maxContentChars: 600, maxConnections: 120 } as const;
+/**
+ * 规划上下文预算：节点数与单节点文本长度上限。
+ * 真实分镜画布容易破百节点，这里允许用环境变量按部署规模调整（只放宽上限，不改默认值）。
+ */
+function boundedBudgetInt(value: string | undefined, fallback: number, min: number, max: number) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
+
+export const CANVAS_CONTEXT_BUDGET = {
+    maxNodes: boundedBudgetInt(process.env.VOZEB_PRO_AGENT_CANVAS_MAX_NODES, 60, 10, 400),
+    maxContentChars: boundedBudgetInt(process.env.VOZEB_PRO_AGENT_CANVAS_MAX_CONTENT_CHARS, 600, 100, 8000),
+    maxConnections: boundedBudgetInt(process.env.VOZEB_PRO_AGENT_CANVAS_MAX_CONNECTIONS, 120, 10, 2000),
+} as const;
 
 export function canvasNodeRefs(snapshot: unknown) {
     const nodes = agentRunCanvasSnapshot(snapshot).nodes;

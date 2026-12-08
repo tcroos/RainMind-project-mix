@@ -437,7 +437,9 @@ export default function CreatePage() {
                 message.warning(videoQuote.error || "请等待参考视频计费核验完成");
                 return;
             }
-            const preferences = { ...generationPreferences, ...(videoQuote?.quote ? { video: { ...generationPreferences.video, confirmedQuote: videoQuote.quote } } : {}), ...(creationMode !== "agent" ? { mode: creationMode } : {}) };
+            /* Agent 模式不提交生成参数：画幅 / 画质 / 数量 / 时长由规划模型按需求决定；
+             * 用户在「生成」模式下的参数只作用于直选路径。 */
+            const preferences = creationMode === "agent" ? {} : { ...generationPreferences, ...(videoQuote?.quote ? { video: { ...generationPreferences.video, confirmedQuote: videoQuote.quote } } : {}), mode: creationMode };
             if (
                 await agent.submit(prompt, {
                     publicPrompt: publicCreativeAssetPrompt(prompt),

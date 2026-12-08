@@ -22,9 +22,16 @@ import { hasSystemAiCharge, readSystemAiBilling, systemAiBillingHeaders, systemA
 type Settings = Awaited<ReturnType<typeof getAuthSettings>>;
 
 /** 自检最多几轮：第 1 轮没通过且是图片 → 重画后再检第 2 轮，之后不再重画。 */
-export const SELF_CHECK_MAX_ROUNDS = 2;
-export const SELF_CHECK_MAX_FRAMES = 3;
-export const SELF_CHECK_MAX_REFERENCES = 2;
+/** 自检上限：默认与原先一致，允许按部署规模用环境变量放宽（视频不自动重画，不受轮数影响）。 */
+function boundedSelfCheckInt(value: string | undefined, fallback: number, min: number, max: number) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
+
+export const SELF_CHECK_MAX_ROUNDS = boundedSelfCheckInt(process.env.VOZEB_PRO_AGENT_SELF_CHECK_ROUNDS, 2, 1, 4);
+export const SELF_CHECK_MAX_FRAMES = boundedSelfCheckInt(process.env.VOZEB_PRO_AGENT_SELF_CHECK_FRAMES, 3, 1, 8);
+export const SELF_CHECK_MAX_REFERENCES = boundedSelfCheckInt(process.env.VOZEB_PRO_AGENT_SELF_CHECK_REFERENCES, 2, 1, 6);
 
 export function agentSelfCheckEnabled(env: Record<string, string | undefined> = process.env) {
     if (env.AGENT_SELF_CHECK === "0") return false;

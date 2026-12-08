@@ -340,17 +340,19 @@ export function CreativeGenerationControls({
                     </Button>
                 </Popover>
             ) : null}
+            {/* Agent 模式不显示生成参数：画幅 / 画质 / 数量 / 时长由规划模型按需求决定，用户自选会覆盖它的判断。 */}
+            {creationMode === "agent" ? null : (
             <GenerationPreferencesControl
                 capability={activeCapability}
                 capabilities={preferenceCapabilities}
                 preferences={generationPreferences}
                 capabilityProfile={capabilityProfile}
-                triggerLabel={creationMode === "agent" ? "生成参数" : activeTriggerLabel}
-                triggerIcon={creationMode === "agent" ? undefined : <RatioPreviewGlyph value={activeSizeValue} />}
-                showCount={creationMode === "agent"}
+                triggerLabel={activeTriggerLabel}
+                triggerIcon={<RatioPreviewGlyph value={activeSizeValue} />}
+                showCount={false}
                 hideVideoReference={isVideoMode}
                 hideVideoDuration={isVideoMode}
-                panelClassName={creationMode === "agent" ? undefined : "!w-[440px]"}
+                panelClassName="!w-[440px]"
                 placement={placement}
                 onCapabilityChange={(capability) => {
                     setPreferredCapability(capability);
@@ -358,6 +360,7 @@ export function CreativeGenerationControls({
                 }}
                 onChange={(patch) => onChangeGenerationPreference(activeCapability, patch as Record<string, string | number | boolean>)}
             />
+            )}
             {creationMode !== "agent" ? (
                 <Popover
                     rootClassName="creative-popover"
