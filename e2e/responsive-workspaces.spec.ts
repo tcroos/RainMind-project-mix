@@ -168,7 +168,7 @@ test("creative workspaces remain usable without horizontal overflow in light and
             await expect(page.getByRole("button", { name: "打开项目 Agent", exact: true })).toBeVisible();
         }
         if (route === canvasRoute) {
-            await expect(page.locator("[data-canvas-surface]")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+            await expect(page.locator("[data-canvas-surface]")).toHaveCSS("background-color", "rgb(250, 250, 250)"); /* canvas-theme.ts 浅色画布底色 #fafafa */
             if ((page.viewportSize()?.width || 0) <= 768) {
                 await openCanvasAgent(page);
                 const agentPanel = page.getByLabel("Canvas Agent 对话面板");
