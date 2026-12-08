@@ -222,7 +222,8 @@ test("canvas keeps editing, selection, linking and persistence fluid", async ({ 
         await expect(promptDialog).toBeHidden();
         await expect(nodePrompt).toHaveValue("弹窗中的长提示词会实时回写原输入框");
 
-        await page.getByRole("button", { name: "切换到框选模式" }).click();
+        /* 框选模式已是默认模式（canvas-client-page 初始 "select"），工具条按钮此时是「切换到小手模式」 */
+        await expect(page.getByRole("button", { name: "切换到小手模式" })).toBeVisible();
         await expect(surface).toHaveAttribute("data-canvas-interaction-mode", "select");
         await dragSelectionBox(page, page.locator("[data-node-id]"));
         await expectSelectedNodeCount(page, 3);
@@ -1433,5 +1434,6 @@ async function dragSelectionBox(page: Page, nodes: Locator) {
 }
 
 async function expectSelectedNodeCount(page: Page, count: number) {
-    await expect.poll(() => page.locator("[data-node-id] > div").evaluateAll((elements) => elements.filter((element) => getComputedStyle(element).borderColor === "rgb(47, 128, 255)").length)).toBe(count);
+    /* 选中描边色随主题变了（不再是 #2f80ff），改读节点无障碍名里的「已选中」（canvasNodeAccessibleLabel） */
+    await expect.poll(() => page.locator('[data-node-id][aria-label$="已选中"]').count()).toBe(count);
 }
