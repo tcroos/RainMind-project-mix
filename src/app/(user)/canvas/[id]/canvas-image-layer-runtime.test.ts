@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { canvasEcommerceBackgroundPrompt, canvasEcommerceElementPrompt, runCanvasImageLayerTaskBatch } from "./canvas-image-layer-runtime";
+import { canCommitCanvasTaskResult } from "./canvas-task-commit-guard";
+import { canvasEcommerceBackgroundPrompt, canvasEcommerceElementPrompt, runCanvasImageLayerTaskBatch, syncCanvasLayerTaskRefs } from "./canvas-image-layer-runtime";
 
 describe("Canvas 电商分层任务编排", () => {
     it("keeps the complete source reference and starts every task before awaiting any result", async () => {
@@ -44,5 +45,21 @@ describe("Canvas 电商分层任务编排", () => {
         expect(canvasEcommerceElementPrompt(decomposition.layers[0], decomposition)).toContain("原图完整宽高和原坐标");
         expect(canvasEcommerceBackgroundPrompt(decomposition)).toContain("主商品[x=120,y=80,width=360,height=420]");
         expect(canvasEcommerceBackgroundPrompt(decomposition)).toContain("地面阴影");
+    });
+
+    it("makes freshly created layer nodes visible to the commit guard before the next render", () => {
+        const source = { id: "source", type: "image", x: 0, y: 0, width: 10, height: 10, metadata: {} } as never;
+        const layer = { id: "layer-1", type: "image", x: 0, y: 0, width: 10, height: 10, metadata: {} } as never;
+        const refs = { nodesRef: { current: [source] }, connectionsRef: { current: [] as Array<{ id: string; fromNodeId: string; toNodeId: string }> } };
+        const session = { projectId: "p", token: "t" };
+        const identity = { ...session, attemptToken: "a", sourceNodeId: "layer-1", targetNodeId: "layer-1" };
+        const guard = () => canCommitCanvasTaskResult({ captured: identity, current: session, nodeIds: new Set(refs.nodesRef.current.map((item: { id: string }) => item.id)), registeredAttemptToken: "a" }).allowed;
+
+        expect(guard()).toBe(false);
+        syncCanvasLayerTaskRefs(refs as never, [layer], [{ id: "c1", fromNodeId: "source", toNodeId: "layer-1" }]);
+        expect(guard()).toBe(true);
+        syncCanvasLayerTaskRefs(refs as never, [layer], [{ id: "c1", fromNodeId: "source", toNodeId: "layer-1" }]);
+        expect(refs.nodesRef.current).toHaveLength(2);
+        expect(refs.connectionsRef.current).toHaveLength(1);
     });
 });

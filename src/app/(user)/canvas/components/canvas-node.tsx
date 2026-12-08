@@ -114,6 +114,7 @@ import {
     ConnectionHandleDot,
 } from "./canvas-node-content";
 import type { NodeContentRendererProps } from "./canvas-node-content";
+import { computePromptPanelFrame } from "../utils/canvas-prompt-panel-frame";
 
 /** 节点数据除 position 外都相同：拖动时只有 position 在变，内容子树不需要跟着重渲染 */
 export function sameCanvasNodeIgnoringPosition(a: CanvasNodeData, b: CanvasNodeData) {
@@ -433,10 +434,19 @@ export const CanvasNode = React.memo(function CanvasNode({
         const nodeRect = nodeElement.getBoundingClientRect();
         const panelRect = panelElement.getBoundingClientRect();
         const surfaceRect = surfaceElement.getBoundingClientRect();
-        const nextLeft = nodeRect.left + nodeRect.width / 2 - panelRect.width / 2 - surfaceRect.left;
-        const nextTop = nodeRect.bottom + 12 - surfaceRect.top;
+        // 居中放节点下方，放不下时夹回可见画布内（屏幕坐标，已含缩放/平移）；scrollHeight 是不受 maxHeight 压缩的自然高度
+        const frame = computePromptPanelFrame({
+            surface: { width: surfaceRect.width, height: surfaceRect.height },
+            node: { left: nodeRect.left - surfaceRect.left, top: nodeRect.top - surfaceRect.top, right: nodeRect.right - surfaceRect.left, bottom: nodeRect.bottom - surfaceRect.top },
+            panel: { width: panelRect.width, height: Math.max(panelElement.scrollHeight, panelRect.height) },
+        });
         const style = panelElement.style;
-        style.transform = `translate3d(${Math.round(nextLeft)}px, ${Math.round(nextTop)}px, 0)`;
+        const maxHeightValue = `${frame.maxHeight}px`;
+        if (style.maxHeight !== maxHeightValue) style.maxHeight = maxHeightValue;
+        const minHeightValue = `${Math.min(238, frame.maxHeight)}px`;
+        if (style.minHeight !== minHeightValue) style.minHeight = minHeightValue;
+        const transform = `translate3d(${frame.left}px, ${frame.top}px, 0)`;
+        if (style.transform !== transform) style.transform = transform;
     }, [showPanel]);
 
     useLayoutEffect(() => {
