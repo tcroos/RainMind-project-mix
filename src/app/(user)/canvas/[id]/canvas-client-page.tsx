@@ -389,7 +389,7 @@ function VozebProCanvasPage() {
         return () => document.removeEventListener("wheel", preventPageZoom, true);
     }, []);
     /* 从首页「Agent 画布」进来：画布加载完就展开 Agent 面板，并把首页写的需求自动发出去（只发一次） */
-    const [agentSeed, setAgentSeed] = useState<{ prompt: string; skillId?: string } | null>(null);
+    const [agentSeed, setAgentSeed] = useState<{ prompt: string; skillId?: string; plannerModelId?: string } | null>(null);
     useEffect(() => {
         if (!projectLoaded) return;
         const seed = takeCanvasAgentSeed(projectId);
@@ -1309,6 +1309,7 @@ function VozebProCanvasPage() {
                 <CanvasAssistantPanel
                     initialPrompt={agentSeed?.prompt}
                     initialSkillId={agentSeed?.skillId}
+                    initialPlannerModelId={agentSeed?.plannerModelId}
                     onInitialPromptSent={() => setAgentSeed(null)}
                     nodes={nodes}
                     selectedNodeIds={selectedNodeIds}

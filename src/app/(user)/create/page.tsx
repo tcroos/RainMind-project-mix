@@ -401,7 +401,8 @@ export default function CreatePage() {
                     upload: uploadCreativeAsset,
                 });
                 if (failed) message.warning(`${failed} 张参考图上传失败，没有带进画布`);
-                writeCanvasAgentSeed(project.id, { prompt: text, skillId: selectedSkillId, images });
+                /* 首页选的规划模型跟着需求一起带进画布：画布这一轮沿用同一个「出谋划策」的模型。 */
+                writeCanvasAgentSeed(project.id, { prompt: text, skillId: selectedSkillId, images, ...(selectedPlannerModelId ? { plannerModelId: selectedPlannerModelId } : {}) });
                 setSelectedSkillId(undefined);
                 window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT));
                 updatePrompt("");

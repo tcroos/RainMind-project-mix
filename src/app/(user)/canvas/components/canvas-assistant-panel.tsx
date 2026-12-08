@@ -72,6 +72,8 @@ type CanvasAssistantPanelProps = {
     /** 首页「Agent 画布」带过来的需求：面板挂载后自动发送一次 */
     initialPrompt?: string;
     initialSkillId?: string;
+    /** 首页选的规划（对话）模型：首轮请求沿用，之后沿用面板里选中的规划模型。 */
+    initialPlannerModelId?: string;
     onInitialPromptSent?: () => void;
     nodes: CanvasNodeData[];
     selectedNodeIds: Set<string>;
@@ -100,6 +102,7 @@ import { AssistantHistory, AssistantReferenceChip, assistantMessageToChatMessage
 export function CanvasAssistantPanel({
     initialPrompt,
     initialSkillId,
+    initialPlannerModelId,
     onInitialPromptSent,
     nodes,
     selectedNodeIds,
@@ -147,6 +150,8 @@ export function CanvasAssistantPanel({
     const [selectedSkillId, setSelectedSkillId] = useState<string>();
     const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
     const [smartPlanning, setSmartPlanning] = useState(true);
+    /* 规划（对话）模型：undefined = 后台默认文本模型。首轮可由首页带入。 */
+    const [plannerModelId, setPlannerModelId] = useState<string | undefined>(undefined);
     /* 本次预算：默认值记在本机（按用户），对话里单独设的记在对话上 */
     const [defaultBudget, setDefaultBudget] = useState<number | undefined>(() => readCanvasAgentDefaultBudget(user?.id));
     useEffect(() => setDefaultBudget(readCanvasAgentDefaultBudget(user?.id)), [user?.id]);
@@ -405,7 +410,7 @@ export function CanvasAssistantPanel({
         }
     };
 
-    const sendMessage = async (text: string, savedReferences?: CanvasAssistantReference[], skillIdOverride?: string) => {
+    const sendMessage = async (text: string, savedReferences?: CanvasAssistantReference[], skillIdOverride?: string, plannerModelOverride?: string) => {
         const skillId = skillIdOverride ?? selectedSkillId;
         // 还没有对话时先设的「本次预算」与打开的「自动执行」记在 draft* 上，随新对话一起保存。
         const session = activeSession || { ...createSession(), ...(draftBudget !== undefined ? { budgetPoints: draftBudget } : {}), ...(draftRiskPolicy ? { riskPolicy: draftRiskPolicy } : {}) };
@@ -441,6 +446,8 @@ export function CanvasAssistantPanel({
                 modelIds: smartPlanning ? [] : selectedModelIds,
                 // 面板关掉「智能规划」并选了模型 = 用户显式要求直选，保持原有绕过规划语义（没选模型时不能绕过）。
                 ...(smartPlanning || !selectedModelIds.length ? {} : { bypassPlanning: true }),
+                /* 首轮用首页带入的规划模型（override 优先于面板状态，避免 setState 异步导致首轮发不出去）。 */
+                ...(plannerModelOverride || plannerModelId ? { plannerModelId: plannerModelOverride || plannerModelId } : {}),
                 preferences: generationPreferences.mode ? generationPreferences : undefined,
                 ...resolveCanvasAgentRunBudget(session.budgetPoints, defaultBudget),
                 riskPolicy: canvasAgentRunRiskPolicy(session.riskPolicy),
@@ -637,7 +644,9 @@ export function CanvasAssistantPanel({
         initialSentRef.current = text;
         onInitialPromptSent?.();
         if (initialSkillId) setSelectedSkillId(initialSkillId);
-        void sendMessage(text, undefined, initialSkillId);
+        /* 首页选的规划模型：落到面板状态供后续轮次沿用，并显式传给首轮（setState 是异步的，不能靠状态读回）。 */
+        if (initialPlannerModelId) setPlannerModelId(initialPlannerModelId);
+        void sendMessage(text, undefined, initialSkillId, initialPlannerModelId);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 只响应首页带入的那一条需求
     }, [initialPrompt]);
 
