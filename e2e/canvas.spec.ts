@@ -35,11 +35,16 @@ test("canvas video retry keeps its saved references and creates a fresh request 
                 videoReferenceMode: "first_last",
                 videoReferences: references,
                 videoTaskRequest: { clientRequestId: "old-failed-request", attemptNo: 1 },
+                /* 现行重试契约：失败节点必须带可核对的原任务 ID，且服务端确认已退款/无需退款才会重新创建 */
+                videoTask: { id: "old-failed-task", model: "e2e-video" },
             }),
         ],
         connections: [],
     });
     const submissions: Array<{ id: string; references: unknown[] }> = [];
+    await page.route("**/api/generation-tasks/video/old-failed-task", (route) =>
+        route.fulfill({ json: { ok: true, data: { task: { id: "old-failed-task", taskId: "old-failed-task", kind: "video", status: "error", needsReview: false, progressPercent: null, power: null, result: null, error: "fixture failure", refundStatus: "refunded" } } } }),
+    );
     await page.route("**/api/video-generation-tasks", async (route) => {
         submissions.push({ id: route.request().headers()["x-vozeb-pro-client-request-id"], references: route.request().postDataJSON().references });
         await route.fulfill({ json: { task: { id: "retried-task", model: "e2e-video" } } });
@@ -51,7 +56,9 @@ test("canvas video retry keeps its saved references and creates a fresh request 
     expect(submissions[0].id).toMatch(/^canvas-video-retry:/);
     expect(submissions[0].id).not.toBe("old-failed-request");
     expect(submissions[0].references).toEqual(references.map((reference) => ({ type: "image", role: reference.role, url: reference.source })));
-    await expect(page.locator('[data-node-id="retry-video"]').getByText("fixture terminal failure", { exact: true })).toBeVisible();
+    /* 节点上只显示一句人话，原始报错收进节点元数据/「详情」（PR #3 起的现行 UI） */
+    await expect(page.locator('[data-node-id="retry-video"]').getByRole("alert")).toHaveText("生成失败，请重试");
+    await expect.poll(async () => (await readCanvasProject(request, `/api/canvas/projects/${project.id}`)).nodes.find((item) => item.id === "retry-video")?.metadata?.errorDetails, { timeout: 30_000 }).toBe("fixture terminal failure");
 });
 
 for (const width of [1280, 390, 430]) {
