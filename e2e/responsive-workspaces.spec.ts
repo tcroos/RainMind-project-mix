@@ -225,7 +225,7 @@ test("creative workspaces remain usable without horizontal overflow in light and
     await expect(page.locator("html")).toHaveClass(/dark/);
     await expectNoHorizontalOverflow(page, "/create dark");
     await page.goto(canvasRoute, { waitUntil: "domcontentloaded" });
-    await expect(page.locator("[data-canvas-surface]")).toHaveCSS("background-color", "rgb(9, 11, 16)");
+    await expect(page.locator("[data-canvas-surface]")).toHaveCSS("background-color", "rgb(27, 27, 29)"); /* src/lib/canvas-theme.ts dark.canvas.background #1b1b1d */
     await expectNoHorizontalOverflow(page, `${canvasRoute} dark`);
     await page.goto(dramaRoute, { waitUntil: "domcontentloaded" });
     await expect(page.locator("html")).toHaveClass(/dark/);

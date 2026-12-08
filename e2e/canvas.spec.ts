@@ -277,6 +277,14 @@ test("canvas keeps editing, selection, linking and persistence fluid", async ({ 
         await expect(page.locator("[data-node-id]")).toHaveCount(4);
         await page.waitForTimeout(500);
         await expectCanvasSaved(page);
+        /* 连线新建的节点落在视口右侧外，画布会平滑平移跟过去（af0cf06 第六批 C4），文字源节点随之移出左边；
+         * 等平移结束后用滚轮把它平移回视口再拖（视口只存 localStorage，不产生 PATCH） */
+        await expect.poll(async () => JSON.stringify(await sourceNode.boundingBox()), { intervals: [200] }).toBe(JSON.stringify(await sourceNode.boundingBox()));
+        const offscreen = await sourceNode.boundingBox();
+        await page.mouse.move(surfaceBounds!.x + 40, surfaceBounds!.y + surfaceBounds!.height / 2); /* 左侧空白处：中间有展开的提示词面板会吃掉滚轮 */
+        for (let remaining = 220 - offscreen!.x; remaining > 0; remaining -= 100) await page.mouse.wheel(-Math.min(100, remaining), 0);
+        await expect.poll(async () => (await sourceNode.boundingBox())!.x).toBeGreaterThan(100);
+        await expect(sourceNode).toBeInViewport({ ratio: 1 });
 
         patchRequests.length = 0;
         const beforeDrag = await sourceNode.boundingBox();
