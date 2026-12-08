@@ -115,14 +115,13 @@ for (const width of [1280, 390, 430]) {
                 )
                 .toMatchObject({ status: "loading", videoTaskRequest: { clientRequestId: submissions[0], attemptNo: 1 } });
             await page.reload({ waitUntil: "domcontentloaded" });
-            await expect.poll(() => lookups, { timeout: 20_000 }).toEqual([submissions[0]]);
+            await expect.poll(() => lookups[0], { timeout: 20_000 }).toBe(submissions[0]);
             if (width === 1280) {
-                await closeCanvasAgentIfOpen(page);
-                await expect(page.getByRole("button", { name: "检查状态", exact: true })).toBeVisible();
+                /* 首次按请求身份查不到时，画布会自动再查（最多 5 次后才转「检查状态」），全程只按原身份查询、不重新提交 */
+                await expect.poll(() => lookups.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
                 expect(submissions).toHaveLength(1);
-                await page.getByRole("button", { name: "检查状态", exact: true }).click();
-                await expect.poll(() => lookups).toEqual([submissions[0], submissions[0]]);
             }
+            expect(new Set(lookups)).toEqual(new Set([submissions[0]]));
             await expectCanvasSaved(page, 60_000);
             await expect.poll(async () => (await readCanvasProject(request, `/api/canvas/projects/${project.id}`)).nodes.find((item) => item.id === outputId)?.metadata, { timeout: 60_000 }).toMatchObject({ status: "success", content: resultUrl });
             expect(submissions).toHaveLength(1);
