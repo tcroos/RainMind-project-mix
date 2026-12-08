@@ -20,10 +20,14 @@ import { taskResultItems } from "./agent-run-execution-helpers";
 import { resultSummary } from "./agent-run-messages";
 import type { AgentRun } from "./agent-run-store";
 import { createPlanningEventSink, type PlanningEvent } from "./agent-planning-events";
+import { AGENT_NO_VISION_NOTE, agentModelSupportsVision, extractVideoKeyframes, loadVisionImage, posterUrls, preferredMediaUrl } from "./agent-vision";
+import { selfCheckRedoSuggestions } from "./agent-run-self-check";
 import { hasSystemAiCharge, readSystemAiBilling, systemAiBillingHeaders, systemAiIdempotencyKey } from "./system-ai-billing";
 
 export const AGENT_REFLECTION_TEXT_ID = "reflection";
-export const AGENT_REFLECTION_MAX_IMAGES = 4;
+export const AGENT_REFLECTION_MAX_IMAGES = 6;
+/** 每个视频任务最多附几张关键帧（首 / 中 / 尾）。 */
+export const AGENT_REFLECTION_FRAMES_PER_VIDEO = 3;
 export const AGENT_REFLECTION_IMAGE_MAX_EDGE = 1024;
 
 /** AGENT_REFLECTION=0 关闭；单测环境默认关闭（AGENT_REFLECTION=1 打开），避免既有执行器用例多出一次模型调用。 */
@@ -59,7 +63,11 @@ const REFLECTION_SYSTEM_PROMPT = [
     "1. message 用第一人称、口语化的中文直接对用户说话，总共 2–4 句、不超过 160 字：一句说明做了什么，再用一两句诚实、具体地评价（附了图片就说出构图、风格、与需求契合度上真实的优缺点；没附图片就只评价需求与文本，不要提「看不到图片」，也不要编造画面细节）。",
     "2. 不要复述任务清单、不要写「已完成 N 个任务」这类模板话，不要提及计费、模型名、内部字段。",
     "3. suggestions 给 2–3 条用户可以一键发送的下一步指令，要具体、可执行、和这次的产物直接相关，每条不超过 20 字。",
+    "4. 标注「未附图」的结果你没有看到画面：只能评价需求与提示词，绝不能描述它的构图、颜色或人物外观。",
 ].join("\n");
+
+/** 模型看不到图片时追加在系统提示末尾。 */
+export const REFLECTION_NO_VISION_PROMPT = `重要：${AGENT_NO_VISION_NOTE}评价只针对需求理解、提示词与文本结果。提到风格、颜色、构图时只能说成「我在提示词里要求了…」，不要写「画面是…」「区分很清楚」「效果不错」这类对成图的断言；最后一句提醒用户自己看一下成图是否符合预期。`;
 
 type Settings = Awaited<ReturnType<typeof getAuthSettings>>;
 
@@ -67,6 +75,10 @@ export type AgentReflectionDeps = {
     request?: typeof requestStructuredText;
     refund?: (userId: string, model: string, call: Pick<AgentFunctionCallResult, "pointsCost" | "pointsRecordId">) => Promise<unknown>;
     loadImage?: (url: string) => Promise<string>;
+    /** 视频关键帧（data: 图片）；默认 ffmpeg 取首 / 中 / 尾，取不到用封面。 */
+    loadVideoFrames?: (videoUrl: string | undefined, posters: string[], seconds?: number) => Promise<string[]>;
+    /** 覆盖模型看图能力判断（单测用）。 */
+    visionSupported?: boolean;
 };
 
 /**
@@ -88,9 +100,12 @@ export async function runAgentReflection(
     const request = deps.request || requestStructuredText;
     const refund = deps.refund || refundReflectionCall;
     const sink = createPlanningEventSink({ emit: input.emit, secrets: [REFLECTION_SYSTEM_PROMPT] });
-    const { text, images } = await reflectionInput(run, input.origin, input.cookie, deps.loadImage);
+    // 看图门控：模型不能看图时不取图、不附图，系统提示明确禁止评价画面（避免凭空描述）。
+    const visionSupported = deps.visionSupported ?? agentModelSupportsVision(candidate);
+    const { text, images } = await reflectionInput(run, input.origin, input.cookie, deps.loadImage, { visionSupported, loadVideoFrames: deps.loadVideoFrames });
+    const systemPrompt = visionSupported ? REFLECTION_SYSTEM_PROMPT : `${REFLECTION_SYSTEM_PROMPT}\n${REFLECTION_NO_VISION_PROMPT}`;
     const messages: PlanningMessage[] = [
-        { role: "system", content: REFLECTION_SYSTEM_PROMPT },
+        { role: "system", content: systemPrompt },
         { role: "user", content: text, ...(images.length ? { images } : {}) },
     ];
     let streamed = false;
@@ -118,7 +133,7 @@ export async function runAgentReflection(
                     if (hasSystemAiCharge(billing)) await refund(run.userId, model, billing);
                 },
             });
-            return { arguments: call.arguments, protocol: call.protocol, elapsedMs: call.elapsedMs, transport: call.transport, ...readSystemAiBilling(call.headers) } as AgentFunctionCallResult;
+            return { arguments: call.arguments, protocol: call.protocol, elapsedMs: call.elapsedMs, transport: call.transport, ...(call.usage ? { usage: call.usage } : {}), ...readSystemAiBilling(call.headers) } as AgentFunctionCallResult;
         };
         let call: AgentFunctionCallResult;
         try {
@@ -133,9 +148,11 @@ export async function runAgentReflection(
             await refund(run.userId, model, call).catch((error: unknown) => console.error("Agent reflection refund failed", error instanceof Error ? error.message : error));
             throw new Error("复盘发言内容不可用");
         }
-        await sink.event({ type: "run.reflection.completed", data: { suggestions: parsed.suggestions } });
+        // 自检没通过的镜头：重画建议放在最前面（一键发送即走原有的重画路径）。
+        const suggestions = mergeSuggestions(selfCheckRedoSuggestions(run), parsed.suggestions);
+        await sink.event({ type: "run.reflection.completed", data: { suggestions } });
         await sink.flush();
-        return { ...parsed, call, model };
+        return { ...parsed, suggestions, call, model };
     } catch (error) {
         console.warn("Agent reflection skipped", error instanceof Error ? error.message : error);
         await sink.event({ type: "run.reflection.failed" }).catch(() => undefined);
@@ -158,8 +175,22 @@ function reflectionHeaders(cookie: string, model: string, key: string, candidate
     return headers;
 }
 
-/** 复盘输入：用户原话、计划回复、每项任务（文本给原文，图片按顺序附图，视频/音频只给描述）。 */
-export async function reflectionInput(run: AgentRun, origin: string, cookie: string, loadImage?: (url: string) => Promise<string>) {
+function mergeSuggestions(first: string[], rest: string[]) {
+    return [...first, ...rest].filter((item, index, list) => item && list.indexOf(item) === index).slice(0, 3);
+}
+
+/**
+ * 复盘输入：用户原话、计划回复、每项任务（文本给原文，图片按顺序附图，视频附关键帧，音频只给描述）。
+ * visionSupported=false：一张图都不取，图片 / 视频只给提示词。
+ */
+export async function reflectionInput(
+    run: AgentRun,
+    origin: string,
+    cookie: string,
+    loadImage?: (url: string) => Promise<string>,
+    options: { visionSupported?: boolean; loadVideoFrames?: AgentReflectionDeps["loadVideoFrames"] } = {},
+) {
+    const visionSupported = options.visionSupported !== false;
     const images: string[] = [];
     const lines: string[] = [];
     let index = 0;
@@ -174,12 +205,32 @@ export async function reflectionInput(run: AgentRun, origin: string, cookie: str
             lines.push(`${head}\n结果原文：\n${resultSummary(task.result).slice(0, 1500)}`);
             continue;
         }
+        if (!visionSupported && (task.type === "image" || task.type === "video")) {
+            lines.push(`${head}\n（未附图）生成提示：${promptExcerpt(task.prompt)}${task.seconds ? `；时长 ${task.seconds} 秒` : ""}`);
+            continue;
+        }
+        if (task.type === "video") {
+            const room = Math.min(AGENT_REFLECTION_FRAMES_PER_VIDEO, AGENT_REFLECTION_MAX_IMAGES - images.length);
+            const item = taskResultItems(task.result)[0];
+            const frames =
+                room > 0 && item
+                    ? await Promise.resolve()
+                          .then(() => (options.loadVideoFrames ? options.loadVideoFrames(preferredMediaUrl(item), posterUrls(item), task.seconds) : extractVideoKeyframes({ videoUrl: preferredMediaUrl(item), posterUrls: posterUrls(item), origin, cookie, fallbackSeconds: task.seconds }).then((result) => result.frames)))
+                          .catch(() => [] as string[])
+                    : [];
+            const shown = frames.slice(0, Math.max(0, room));
+            const from = images.length + 1;
+            images.push(...shown);
+            const detail = `${task.seconds ? `；时长 ${task.seconds} 秒` : ""}${task.ratio ? `；画幅 ${task.ratio}` : ""}`;
+            lines.push(shown.length ? `${head}\n对应附图第 ${from}${shown.length > 1 ? `–${from + shown.length - 1}` : ""} 张（视频关键帧，按时间顺序）。生成提示：${promptExcerpt(task.prompt)}${detail}` : `${head}\n（未附图）生成提示：${promptExcerpt(task.prompt)}${detail}`);
+            continue;
+        }
         if (task.type === "image") {
             const urls = reflectionImageUrls(task.result).slice(0, Math.max(0, AGENT_REFLECTION_MAX_IMAGES - images.length));
             const loaded: string[] = [];
             for (const url of urls) {
                 const image = await Promise.resolve()
-                    .then(() => (loadImage ? loadImage(url) : loadReflectionImage(url, origin, cookie)))
+                    .then(() => (loadImage ? loadImage(url) : loadVisionImage(url, origin, cookie, { inline: true })))
                     .catch(() => "");
                 if (image) loaded.push(image);
             }
@@ -191,17 +242,35 @@ export async function reflectionInput(run: AgentRun, origin: string, cookie: str
         lines.push(`${head}\n生成提示：${promptExcerpt(task.prompt)}${task.seconds ? `；时长 ${task.seconds} 秒` : ""}${task.ratio ? `；画幅 ${task.ratio}` : ""}`);
     }
     const reply = run.pendingCanvasPlan?.reply || "";
-    const text = [`用户的要求：${(run.publicPrompt || run.prompt).slice(0, 1500)}`, reply ? `你之前对用户说的计划：${reply.slice(0, 600)}` : "", `任务与结果：\n${lines.join("\n\n")}`, images.length ? `共附上 ${images.length} 张结果图片，顺序与上面的编号一致。` : ""].filter(Boolean).join("\n\n");
+    const selfCheck = selfCheckIssueLines(run);
+    const steered = steeredIntentLines(run);
+    const text = [`用户的要求：${(run.publicPrompt || run.prompt).slice(0, 1500)}`, steered, reply ? `你之前对用户说的计划：${reply.slice(0, 600)}` : "", `任务与结果：\n${lines.join("\n\n")}`, selfCheck ? `完成后的看图自检发现：\n${selfCheck}\n请在评价里如实提到这些问题。` : "", images.length ? `共附上 ${images.length} 张结果图片，顺序与上面的编号一致。` : ""].filter(Boolean).join("\n\n");
     return { text, images };
 }
 
-/** 结果图地址：优先站内持久地址（/api/…）与 https，其次才是上游临时地址。 */
+/** 结果图地址：优先站内持久地址（/api/…），其次 https、http（本地 / 测试桩，取回后内联）、data:。 */
 export function reflectionImageUrls(result: unknown) {
     return taskResultItems(result).flatMap((item) => {
-        const candidates = [item.serverUrl, item.url, item.remoteUrl, item.dataUrl].filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
-        const preferred = candidates.find((value) => value.startsWith("/api/")) || candidates.find((value) => /^https:\/\//iu.test(value)) || candidates.find((value) => value.startsWith("data:image/")) || candidates[0];
+        const preferred = preferredMediaUrl(item);
         return preferred ? [preferred] : [];
     });
+}
+
+/**
+ * 规划中途的插话（已被规划读到的）：最初的要求可能已被改掉（例如「改成竖版」「不要猫了」），
+ * 复盘必须按插话修正后的最终意图评价，而不是按最初那句话。
+ */
+export function steeredIntentLines(run: Pick<AgentRun, "steers">) {
+    const applied = (run.steers || []).filter((steer) => steer.appliedAt && steer.text.trim()).slice(-5);
+    if (!applied.length) return "";
+    return [`用户在规划过程中追加或修改了要求（按时间顺序，后面的覆盖前面的，也覆盖上面最初的要求）：`, ...applied.map((steer, index) => `${index + 1}. ${steer.text.trim().slice(0, 300)}`), "评价时以这些修改后的最终意图为准，不要按被改掉的旧要求评价。"].join("\n");
+}
+
+function selfCheckIssueLines(run: AgentRun) {
+    return run.tasks
+        .flatMap((task, index) => (task.selfCheck?.status === "failed" ? task.selfCheck.issues.slice(0, 2).map((issue) => `- 第 ${index + 1} 项「${task.title}」：${issue}`) : []))
+        .slice(0, 6)
+        .join("\n");
 }
 
 const TYPE_LABELS: Record<string, string> = { text: "文本", image: "图片", video: "视频", audio: "音频" };

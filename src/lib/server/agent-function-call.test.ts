@@ -15,7 +15,7 @@ describe("Agent Function Call parsing refunds", () => {
 
         const error = await parseAgentPlanCall({ arguments: JSON.stringify({ objective: "", deliverables: [] }) }, refund).catch((caught: unknown) => caught);
         expect(error).toBeInstanceOf(AgentPlanInvalidError);
-        expect(error).toMatchObject({ detail: "模型返回的创作计划无效", refunded: true });
+        expect(error).toMatchObject({ detail: expect.stringContaining("模型返回的创作计划无效"), refunded: true });
         expect((error as Error).message).toContain("本次规划费用已退回");
     });
 
@@ -26,7 +26,7 @@ describe("Agent Function Call parsing refunds", () => {
 
         const error = await parseAgentPlanCall({ arguments: JSON.stringify({ objective: "", deliverables: [] }) }, refund).catch((caught: unknown) => caught);
         expect(error).toBeInstanceOf(AgentPlanInvalidError);
-        expect(error).toMatchObject({ detail: "模型返回的创作计划无效", refunded: false, refundError });
+        expect(error).toMatchObject({ detail: expect.stringContaining("模型返回的创作计划无效"), refunded: false, refundError });
         expect((error as Error).message).not.toContain("租约");
         expect((error as Error).message).toContain("暂未退回");
         log.mockRestore();
@@ -35,7 +35,7 @@ describe("Agent Function Call parsing refunds", () => {
     it("refunds a structurally invalid plan", async () => {
         const refund = vi.fn().mockResolvedValue(undefined);
 
-        await expect(parseAgentPlanCall({ arguments: JSON.stringify({ objective: "", deliverables: [] }) }, refund)).rejects.toMatchObject({ detail: "模型返回的创作计划无效", refunded: true });
+        await expect(parseAgentPlanCall({ arguments: JSON.stringify({ objective: "", deliverables: [] }) }, refund)).rejects.toMatchObject({ detail: expect.stringContaining("模型返回的创作计划无效"), refunded: true });
         expect(refund).toHaveBeenCalledTimes(1);
     });
 
@@ -115,6 +115,34 @@ describe("Agent Function Call parsing refunds", () => {
         };
 
         await expect(parseReviewCall(call, new Set(["image", "copy"]), refund)).resolves.toMatchObject({ mode: "visual", status: "needs_revision", score: 68, retryTaskIds: ["image"], issues: [{ taskId: "image", category: "主体" }] });
+        expect(refund).not.toHaveBeenCalled();
+    });
+});
+
+describe("计划漏填 objective", () => {
+    it("生成计划用简报目标兜底，不整轮作废；简报也没有时用回复首句", async () => {
+        const refund = vi.fn().mockResolvedValue(undefined);
+        const deliverables = [{ id: "a", title: "分镜图·镜头1", type: "image", prompt: "橘猫在屋顶", count: 1 }];
+        const plan = await parseAgentPlanCall({ arguments: JSON.stringify({ intent: "generation", reply: "分镜已确认。我来出图", foundation: { complexity: "simple", brief: { objective: "生成 4 张分镜图" } }, decisions: [], deliverables }) }, refund);
+        expect(plan.objective).toBe("生成 4 张分镜图");
+        const byReply = await parseAgentPlanCall({ arguments: JSON.stringify({ intent: "generation", reply: "分镜已确认。我来出图", decisions: [], deliverables }) }, refund);
+        expect(byReply.objective).toBe("分镜已确认");
+        expect(refund).not.toHaveBeenCalled();
+    });
+
+    it("什么都没有时仍判无效，且记录具体缺了什么", async () => {
+        const refund = vi.fn().mockResolvedValue(undefined);
+        const error = await parseAgentPlanCall({ arguments: JSON.stringify({ intent: "generation", deliverables: [{ id: "a", title: "x", type: "image", prompt: "y" }] }) }, refund).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(AgentPlanInvalidError);
+        expect((error as AgentPlanInvalidError).detail).toContain("缺少 objective");
+    });
+});
+
+describe("决策摘要不完整", () => {
+    it("丢掉缺字段的决策条目，计划照常可用", async () => {
+        const refund = vi.fn().mockResolvedValue(undefined);
+        const plan = await parseAgentPlanCall({ arguments: JSON.stringify({ intent: "generation", objective: "白天水彩海报", reply: "好", decisions: [{ label: "风格转向", value: "", reason: "" }, { label: "画幅", value: "3:4", reason: "竖版海报" }], deliverables: [{ id: "a", title: "海报", type: "image", prompt: "水彩城市", count: 1 }] }) }, refund);
+        expect(plan.decisions).toEqual([{ label: "画幅", value: "3:4", reason: "竖版海报" }]);
         expect(refund).not.toHaveBeenCalled();
     });
 });

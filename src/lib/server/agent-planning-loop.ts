@@ -18,9 +18,10 @@
 import { GenerationSubmissionUncertainError } from "@/lib/server/generation-submission-error";
 import { isPlanningStepUnsupportedError, type PlanningStepMessage, type PlanningToolCall, type TextPlanningTool } from "@/lib/server/text-planning-runtime";
 import type { AgentFunctionCallResult } from "./agent-function-call";
-import { createIncrementalPlanParser, type AgentPlanDraftItem } from "./agent-plan-stream-parser";
-import { agentPlannerReadTools, isAgentPlannerReadTool, plannerToolCallSummary, type PlannerToolResult } from "./agent-planner-tools";
+import { createIncrementalPlanParser, createJsonStringFieldStreamer, type AgentPlanDraftItem } from "./agent-plan-stream-parser";
+import { agentPlannerTools, isAgentPlannerReadTool, plannerToolCallSummary, type PlannerToolResult } from "./agent-planner-tools";
 import type { PlanningEventSink } from "./agent-planning-events";
+import { AGENT_NO_VISION_NOTE } from "./agent-vision";
 import { agentAskUserTool, ASK_USER_TOOL_NAME, MAX_STEER_REPLANS, steerMessage, type AskUserOutcome } from "./agent-run-interaction";
 
 export const AGENT_PLANNER_MAX_OBSERVATION_ROUNDS = boundedInt(process.env.AGENT_PLANNER_MAX_OBSERVATION_ROUNDS, 4, 0, 8);
@@ -42,7 +43,35 @@ export type PlanningLoopAudit = {
     pointsCost?: number;
 };
 
-export type PlanningLoopRoundContext = { round: number; keyScope: string; forceTool?: string; textOnly: boolean };
+export type PlanningLoopRoundContext = {
+    round: number;
+    keyScope: string;
+    forceTool?: string;
+    textOnly: boolean;
+    /** 本轮模型调用的中止信号：run 被暂停 / 取消，或插话打断了这一轮（见 watchSteers）。 */
+    signal?: AbortSignal;
+    /** 上游已开始返回（已扣费）时交回本轮计费信息：本轮被插话打断时据此退费。 */
+    onCharged?: (billing: AgentFunctionCallResult) => void;
+};
+
+/**
+ * 规划检查点：react 模式每轮工具调用前后保存，进程重启后从这里续跑（不重新观察、不重复提问）。
+ * appended 是初始消息之后追加的全部对话（图片去掉）；最后一条是带 toolCalls 的 assistant 消息且没有对应的
+ * tool 结果时，表示这些工具调用还没执行完（例如正在等用户回答 ask_user），续跑时先补执行它们。
+ */
+export type PlanningLoopCheckpoint = {
+    round: number;
+    appended: PlanningStepMessage[];
+    observationRounds: number;
+    toolCalls: number;
+    questions?: number;
+    steers?: number;
+    steerReplans?: number;
+    observedNodeIds: string[];
+    textOnly: boolean;
+    /** 已经续跑过几次：续跑后的计费幂等键加后缀，不与中断前那次调用共用。 */
+    resumes: number;
+};
 
 export type PlanningLoopInput = {
     mode: "react" | "single";
@@ -58,6 +87,11 @@ export type PlanningLoopInput = {
     /** 单轮 JSON 规划请求（single 模式与 react 降级）。 */
     requestPlan: (messages: PlanningStepMessage[], context: PlanningLoopRoundContext & { onArgumentsDelta: (delta: string) => void }) => Promise<AgentFunctionCallResult>;
     executeTool: (call: PlanningToolCall, options: { imagesSupported: boolean }) => Promise<PlannerToolResult>;
+    /**
+     * 规划模型能否看图（见 agent-vision.ts）。false：不提供 view_images / view_media、不随消息附图、提示词说明看不到画面；
+     * 不传按 true（原有行为：附图被上游拒绝时退回纯文本）。
+     */
+    visionSupported?: boolean;
     /** 合并 B5：计划读了又要改、但还没观察过的节点原文；返回 undefined 表示计划可以交给执行器。 */
     planObservation: (argumentsText: string, observedNodeIds: ReadonlySet<string>) => Promise<{ text: string; nodeIds: string[] } | undefined>;
     refund: (call: AgentFunctionCallResult) => Promise<unknown>;
@@ -67,6 +101,17 @@ export type PlanningLoopInput = {
     askUser?: (call: PlanningToolCall) => Promise<AskUserOutcome>;
     sink?: PlanningEventSink;
     signal?: AbortSignal;
+    /** 发给模型的 ask_user 定义（按场景裁剪过的）；不给时用完整定义。 */
+    askTool?: TextPlanningTool;
+    /** 断点续跑：上次中断时保存的检查点（只在 react 模式使用）。 */
+    resume?: PlanningLoopCheckpoint;
+    /** 保存检查点（失败不影响规划）。 */
+    onCheckpoint?: (checkpoint: PlanningLoopCheckpoint) => Promise<unknown> | unknown;
+    /**
+     * 插话监听：模型调用进行中有新插话时调用 onSteer（可多次调用，只生效一次）；返回取消监听的函数。
+     * 有插话时立即中止这一轮上游调用、带着插话重新规划，而不是等这一轮（常常 10 秒以上）跑完。
+     */
+    watchSteers?: (onSteer: () => void) => () => void;
 };
 
 export type PlanningLoopResult = {
@@ -90,34 +135,90 @@ export const AGENT_NARRATION_INSTRUCTION =
 
 export const AGENT_NARRATION_REMINDER = "再次提醒：本轮回复先输出一两句对用户说的中文（说明你接下来要做什么），然后再调用工具；调用 create_agent_plan 之前也要先用一句话告诉用户你的安排。这句话是给用户看的，和计划 JSON 里的 reply 字段分开。";
 
+/** 插话打断了正在进行的模型调用。 */
+class PlanningSteerInterrupt extends Error {
+    constructor(
+        readonly charged: AgentFunctionCallResult | undefined,
+        readonly narrated: string,
+    ) {
+        super("planning round interrupted by steer");
+        this.name = "PlanningSteerInterrupt";
+    }
+}
+
 const FORCE_FINAL_NOTE = "只读观察次数已用完。请立即调用 create_agent_plan 给出完整的最终计划，不要再调用其他工具。";
 
-function withReactInstruction(messages: PlanningStepMessage[], remainingRounds: number, canAsk = false) {
-    const instruction = reactPlanningInstruction(Math.max(0, remainingRounds), canAsk);
+function withReactInstruction(messages: PlanningStepMessage[], remainingRounds: number, canAsk = false, visionSupported = true) {
+    const instruction = reactPlanningInstruction(Math.max(0, remainingRounds), canAsk, visionSupported);
     // 「先说再做」的要求同时放在系统消息末尾：规划提示词很长，只放开头时模型常常直接调用工具、一句话也不说。
     if (messages[0]?.role === "system") return [{ ...messages[0], content: `${instruction}\n\n${messages[0].content}\n\n${AGENT_NARRATION_REMINDER}` }, ...messages.slice(1)];
     return [{ role: "system", content: `${instruction}\n\n${AGENT_NARRATION_REMINDER}` }, ...messages];
 }
 
-export function reactPlanningInstruction(maxObservationRounds: number, canAsk = false) {
+export { AGENT_NO_VISION_NOTE };
+
+export function reactPlanningInstruction(maxObservationRounds: number, canAsk = false, visionSupported = true) {
     const ask = canAsk ? "需求存在会明显改变结果、又无法从画布推断的关键分歧时，可以调用 ask_user 向用户提问并等待回答（尽量给出候选选项；能合理假设就不要问）。" : "";
-    return `你可以分多轮工作：先调用只读工具 read_canvas（分页浏览画布概览）、read_nodes（读取节点全文）、view_images（查看图片节点）观察画布，信息足够后调用 create_agent_plan 提交唯一的最终计划。只读工具不会修改画布；最多还能观察 ${maxObservationRounds} 轮，用完后必须直接给出计划。信息已经足够时不要为了观察而观察，直接调用 create_agent_plan。${ask}${AGENT_NARRATION_INSTRUCTION}`;
+    const view = visionSupported ? "、view_media（查看图片节点或视频关键帧）" : "";
+    return `${visionSupported ? "" : AGENT_NO_VISION_NOTE}你可以分多轮工作：先调用只读工具 read_canvas（分页浏览画布概览）、read_nodes（读取节点全文）${view}观察画布，信息足够后调用 create_agent_plan 提交唯一的最终计划。只读工具不会修改画布；最多还能观察 ${maxObservationRounds} 轮，用完后必须直接给出计划。信息已经足够时不要为了观察而观察，直接调用 create_agent_plan。${ask}${AGENT_NARRATION_INSTRUCTION}`;
 }
 
 export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<PlanningLoopResult> {
     const maxObservationRounds = Math.max(0, input.maxObservationRounds ?? AGENT_PLANNER_MAX_OBSERVATION_ROUNDS);
-    const hasImages = input.messages.some((message) => message.images?.length);
+    const visionSupported = input.visionSupported !== false;
     const textOnlyMessages = (messages: PlanningStepMessage[]) => messages.map(({ images: _images, ...message }) => message);
+    // 模型看不到图：一开始就不附图（不靠上游报错再退回纯文本）。
+    const initialMessages: PlanningStepMessage[] = visionSupported ? input.messages : textOnlyMessages(input.messages);
+    const hasImages = initialMessages.some((message) => message.images?.length);
     const charged: AgentFunctionCallResult[] = [];
     const observed = new Set<string>();
     const audit: PlanningLoopAudit = { mode: input.mode, rounds: 0, observationRounds: 0, toolCalls: 0, ...(input.degradedReason ? { degradedReason: input.degradedReason } : {}) };
-    let messages = [...input.messages];
+    let messages: PlanningStepMessage[] = [...initialMessages];
     let textOnly = false;
     let draftItems: AgentPlanDraftItem[] = [];
+    /** 本轮已经把计划 reply 流给了用户：作废这版计划时也要发 plan_draft_reset，前端据此撤掉流式回复。 */
+    let replyStreamed = false;
     let mode = input.mode;
     /** 运行中从 react 降级为单轮：第 0 轮已用过 agent-plan 键，JSON 请求换用 agent-plan-json，避免与失败的那次共用计费键。 */
     let degradedAtRuntime = false;
     const canAsk = Boolean(input.askUser);
+    // 断点续跑：恢复对话、观察计数与已读节点；续跑后的计费键加后缀（中断前那次调用的扣费不复用、也不重复）。
+    const resume = input.resume && input.mode === "react" ? input.resume : undefined;
+    const resumes = resume ? resume.resumes + 1 : 0;
+    const keySuffix = resumes ? `-r${resumes}` : "";
+    let startRound = 0;
+    let pendingCalls: PlanningToolCall[] = [];
+    if (resume) {
+        messages = [...input.messages, ...resume.appended];
+        audit.observationRounds = resume.observationRounds;
+        audit.toolCalls = resume.toolCalls;
+        if (resume.questions) audit.questions = resume.questions;
+        if (resume.steers) audit.steers = resume.steers;
+        if (resume.steerReplans) audit.steerReplans = resume.steerReplans;
+        resume.observedNodeIds.forEach((id) => observed.add(id));
+        textOnly = resume.textOnly;
+        startRound = resume.round;
+        pendingCalls = unansweredToolCalls(messages);
+    }
+    const checkpoint = async (round: number) => {
+        if (!input.onCheckpoint || mode !== "react") return;
+        try {
+            await input.onCheckpoint({
+                round,
+                appended: messages.slice(input.messages.length).map(checkpointMessage),
+                observationRounds: audit.observationRounds,
+                toolCalls: audit.toolCalls,
+                ...(audit.questions ? { questions: audit.questions } : {}),
+                ...(audit.steers ? { steers: audit.steers } : {}),
+                ...(audit.steerReplans ? { steerReplans: audit.steerReplans } : {}),
+                observedNodeIds: Array.from(observed),
+                textOnly,
+                resumes,
+            });
+        } catch (error) {
+            console.warn("Agent planning checkpoint failed", error instanceof Error ? error.message : error);
+        }
+    };
     /** 取走插话并作为用户消息回灌；返回是否有新插话。 */
     const injectSteers = async () => {
         if (!input.drainSteers) return false;
@@ -140,12 +241,62 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
         messages.push({ role: "user", content: `上面这版计划尚未提交。${steerMessage(texts)}` });
         return true;
     };
+    /**
+     * 包一层模型调用：调用进行中到了插话（且重规划次数没用完）就立即中止这一轮，抛出 PlanningSteerInterrupt，
+     * 由外层退掉这一轮的扣费、带着插话重新规划。run 本身被暂停 / 取消时照常抛出原错误。
+     */
+    const interruptible = async <T>(narration: { text: string }, call: (signal: AbortSignal | undefined, onCharged: (billing: AgentFunctionCallResult) => void) => Promise<T>): Promise<T> => {
+        if (!input.watchSteers || !input.drainSteers || (audit.steerReplans || 0) >= MAX_STEER_REPLANS) return call(input.signal, () => undefined);
+        const round = new AbortController();
+        const signal = input.signal ? AbortSignal.any([input.signal, round.signal]) : round.signal;
+        let interrupted = false;
+        let billing: AgentFunctionCallResult | undefined;
+        const stop = input.watchSteers(() => {
+            if (interrupted || input.signal?.aborted) return;
+            interrupted = true;
+            round.abort(new Error("steer"));
+        });
+        try {
+            return await call(signal, (value) => {
+                billing = value;
+            });
+        } catch (error) {
+            if (interrupted && !input.signal?.aborted) throw new PlanningSteerInterrupt(billing, narration.text);
+            throw error;
+        } finally {
+            stop();
+        }
+    };
+    /** 插话打断后：退掉这一轮、作废草稿、把已说出口的半句话收尾，再把插话作为用户消息回灌。 */
+    const handleSteerInterrupt = async (interrupt: PlanningSteerInterrupt, round: number) => {
+        audit.steerReplans = (audit.steerReplans || 0) + 1;
+        if (interrupt.charged) await refundQuietly(interrupt.charged);
+        const spoken = interrupt.narrated.trim();
+        if (spoken && !/[。！？!?…~～.」）)]$/u.test(spoken)) input.sink?.text(`t${round}`, "…");
+        if (draftItems.length || replyStreamed) {
+            draftItems = [];
+            replyStreamed = false;
+            await input.sink?.planDraftReset("steer");
+        }
+        const texts = await input.drainSteers!().catch(() => [] as string[]);
+        if (spoken) messages.push({ role: "assistant", content: spoken.slice(0, 2_000) });
+        if (!texts.length) return;
+        audit.steers = (audit.steers || 0) + texts.length;
+        messages.push({ role: "user", content: `${spoken ? "（你刚才的话被打断了。）" : ""}${steerMessage(texts)}` });
+    };
 
     const startDraft = (round: number) => {
-        if (draftItems.length) void input.sink?.planDraftReset("observation");
+        if (draftItems.length || replyStreamed) void input.sink?.planDraftReset("observation");
         draftItems = [];
+        replyStreamed = false;
         input.sink?.setRound(round);
         const parsers = new Map<string, ReturnType<typeof createIncrementalPlanParser>>();
+        // 计划 JSON 的 reply 字段边到边推给用户（run.agent.text，id=reply-<轮次>）；同一轮只推第一份计划的 reply。
+        let replyKey: string | undefined;
+        const reply = createJsonStringFieldStreamer("reply", (delta) => {
+            replyStreamed = true;
+            input.sink?.text(`reply-${round}`, delta);
+        });
         return (key: string, delta: string) => {
             let parser = parsers.get(key);
             if (!parser) {
@@ -156,6 +307,8 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
                 parsers.set(key, parser);
             }
             parser.push(delta);
+            replyKey ??= key;
+            if (replyKey === key) reply.push(delta);
         };
     };
     const refundQuietly = async (call: AgentFunctionCallResult) => {
@@ -180,10 +333,16 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
     };
 
     try {
-        for (let round = 0; ; round += 1) {
+        if (pendingCalls.length) {
+            // 中断前模型已经发起、但还没拿到结果的工具调用（例如正在等用户回答）：先补执行，不重新调用模型。
+            await executeCalls(pendingCalls);
+            await checkpoint(startRound + 1);
+            startRound += 1;
+        }
+        for (let round = startRound; ; round += 1) {
             const remaining = maxObservationRounds - audit.observationRounds;
             const forceTool = remaining <= 0 ? input.finalTool.name : undefined;
-            const keyScope = round === 0 ? (textOnly ? "agent-plan-text-only" : "agent-plan") : `agent-plan-step-${round}`;
+            const keyScope = `${round === 0 ? (textOnly ? "agent-plan-text-only" : "agent-plan") : `agent-plan-step-${round}`}${keySuffix}`;
             const feed = startDraft(round);
             if (round > 0) await injectSteers();
 
@@ -193,17 +352,27 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
                     messages.push({ role: "user", content: FORCE_FINAL_NOTE });
                 }
                 // 工具声明始终完整（历史消息里引用过的只读工具必须仍有声明，部分协议会校验）；强制出计划靠 forceTool 限定。
-                const tools = [...agentPlannerReadTools, ...(canAsk ? [agentAskUserTool] : []), input.finalTool];
+                const tools = [...agentPlannerTools(visionSupported), ...(canAsk ? [input.askTool || agentAskUserTool] : []), input.finalTool];
                 const request = (useTextOnly: boolean, scope: string) => {
                     audit.rounds += 1;
-                    const outgoing = withReactInstruction(useTextOnly ? textOnlyMessages(messages) : messages, maxObservationRounds - audit.observationRounds, canAsk);
-                    const narrate = createNarrationGate((delta) => input.sink?.text(`t${round}`, delta));
-                    return input.requestStep(outgoing, { round, keyScope: scope, forceTool, textOnly: useTextOnly, tools, onToolArgumentsDelta: (key, name, delta) => name === input.finalTool.name && feed(key, delta), onContentDelta: narrate });
+                    const outgoing = withReactInstruction(useTextOnly ? textOnlyMessages(messages) : messages, maxObservationRounds - audit.observationRounds, canAsk, visionSupported);
+                    const narration = { text: "" };
+                    const narrate = createNarrationGate((delta) => {
+                        narration.text += delta;
+                        input.sink?.text(`t${round}`, delta);
+                    });
+                    return interruptible(narration, (signal, onCharged) =>
+                        input.requestStep(outgoing, { round, keyScope: scope, forceTool, textOnly: useTextOnly, tools, signal, onCharged, onToolArgumentsDelta: (key, name, delta) => name === input.finalTool.name && feed(key, delta), onContentDelta: narrate }),
+                    );
                 };
                 let step: Awaited<ReturnType<PlanningLoopInput["requestStep"]>> | undefined;
                 try {
                     step = await request(textOnly, keyScope);
                 } catch (error) {
+                    if (error instanceof PlanningSteerInterrupt) {
+                        await handleSteerInterrupt(error, round);
+                        continue;
+                    }
                     if (rethrowable(error)) throw error;
                     if (round > 0) {
                         // 中途才被拒（如网关不认 role=tool 消息）：把已有观察转写成纯文本，降级为单轮 JSON 规划继续，不丢观察结果。
@@ -223,8 +392,12 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
                         console.warn("Agent planner rejected image input, retrying text-only", error instanceof Error ? error.message : error);
                         textOnly = true;
                         try {
-                            step = await request(true, "agent-plan-text-only");
+                            step = await request(true, `agent-plan-text-only${keySuffix}`);
                         } catch (textOnlyError) {
+                            if (textOnlyError instanceof PlanningSteerInterrupt) {
+                                await handleSteerInterrupt(textOnlyError, round);
+                                continue;
+                            }
                             if (rethrowable(textOnlyError)) throw textOnlyError;
                             cause = textOnlyError;
                         }
@@ -248,16 +421,28 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
 
             // 单轮 JSON 规划（含 read_nodes 观察回灌）。
             let call: AgentFunctionCallResult;
-            const planKey = degradedAtRuntime ? (round === 0 ? "agent-plan-json" : `agent-plan-json-step-${round}`) : round === 0 ? "agent-plan" : `agent-plan-step-${round}`;
-            try {
+            const planKey = `${degradedAtRuntime ? (round === 0 ? "agent-plan-json" : `agent-plan-json-step-${round}`) : round === 0 ? "agent-plan" : `agent-plan-step-${round}`}${keySuffix}`;
+            const requestPlan = (planMessages: PlanningStepMessage[], scope: string) => {
                 audit.rounds += 1;
-                call = await input.requestPlan(textOnly ? textOnlyMessages(messages) : messages, { round, keyScope: planKey, textOnly, onArgumentsDelta: (delta) => feed("json", delta) });
+                return interruptible({ text: "" }, (signal, onCharged) => input.requestPlan(planMessages, { round, keyScope: scope, textOnly, signal, onCharged, onArgumentsDelta: (delta) => feed("json", delta) }));
+            };
+            try {
+                call = await requestPlan(textOnly ? textOnlyMessages(messages) : messages, planKey);
             } catch (error) {
+                if (error instanceof PlanningSteerInterrupt) {
+                    await handleSteerInterrupt(error, round);
+                    continue;
+                }
                 if (rethrowable(error) || round > 0 || !hasImages || textOnly) throw error;
                 console.warn("Agent planner rejected image input, retrying text-only", error instanceof Error ? error.message : error);
                 textOnly = true;
-                audit.rounds += 1;
-                call = await input.requestPlan(textOnlyMessages(messages), { round, keyScope: `${planKey}-text-only`, textOnly, onArgumentsDelta: (delta) => feed("json", delta) });
+                try {
+                    call = await requestPlan(textOnlyMessages(messages), `${planKey}-text-only`);
+                } catch (textOnlyError) {
+                    if (!(textOnlyError instanceof PlanningSteerInterrupt)) throw textOnlyError;
+                    await handleSteerInterrupt(textOnlyError, round);
+                    continue;
+                }
             }
             charged.push(call);
             const observation = audit.observationRounds < maxObservationRounds ? await input.planObservation(call.arguments, observed) : undefined;
@@ -277,7 +462,7 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
     } catch (error) {
         // 本候选渠道的循环失败或被取消：退回本循环内所有仍在扣费的轮次，再交给执行器做渠道降级 / 失败处理。
         for (const call of charged) await refundQuietly(call);
-        if (draftItems.length) void input.sink?.planDraftReset("failover");
+        if (draftItems.length || replyStreamed) void input.sink?.planDraftReset("failover");
         throw error;
     }
 
@@ -312,6 +497,7 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             const note = `计划未提交：你要修改的节点还没有读过原文。以下是这些节点的完整内容：\n${observation.text.slice(0, 12_000)}\n\n请基于原文重新调用 create_agent_plan，不要再为同一批节点写 read_nodes。`;
             if (final.id === "content") messages.push({ role: "assistant", content: final.arguments.slice(0, 12_000) }, { role: "user", content: note });
             else messages.push({ role: "assistant", content: narrationText(step.content), toolCalls: [final] }, { role: "tool", toolCallId: final.id, toolName: final.name, content: note });
+            await checkpoint(round + 1);
             return undefined;
         }
         if (forced) {
@@ -319,7 +505,7 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             charged.pop();
             await refundQuietly(step.billing);
             audit.rounds += 1;
-            const call = await input.requestPlan([...flattenPlanningTranscript(messages), { role: "user", content: FORCE_FINAL_NOTE }], { round, keyScope: "agent-plan-final", textOnly: true, onArgumentsDelta: (delta) => feed("final-json", delta) });
+            const call = await input.requestPlan([...flattenPlanningTranscript(messages), { role: "user", content: FORCE_FINAL_NOTE }], { round, keyScope: `agent-plan-final${keySuffix}`, textOnly: true, signal: input.signal, onArgumentsDelta: (delta) => feed("final-json", delta) });
             charged.push(call);
             return call;
         }
@@ -327,6 +513,15 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
         // 只有提问的一步不占观察轮数（等用户回答不是观察画布）。
         if (!calls.every((call) => call.name === ASK_USER_TOOL_NAME)) audit.observationRounds += 1;
         messages.push({ role: "assistant", content: narrationText(step.content), toolCalls: calls });
+        // 先存一次（工具调用还没结果）：进程在等用户回答时重启，续跑会接着等同一个问题，而不是重新问。
+        await checkpoint(round);
+        await executeCalls(calls);
+        await checkpoint(round + 1);
+        return undefined;
+    }
+
+    /** 执行一步里的工具调用（只读工具 / ask_user），结果作为 tool 消息追加。 */
+    async function executeCalls(calls: PlanningToolCall[]) {
         const images: string[] = [];
         for (const call of calls) {
             audit.toolCalls += 1;
@@ -345,7 +540,7 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             await input.sink?.toolCall({ id: call.id, name, summary: plannerToolCallSummary(call.name, call.arguments) });
             let result: PlannerToolResult;
             try {
-                result = await input.executeTool(call, { imagesSupported: !textOnly });
+                result = await input.executeTool(call, { imagesSupported: visionSupported && !textOnly });
             } catch (error) {
                 if (input.signal?.aborted) throw error;
                 result = { ok: false, content: JSON.stringify({ error: "读取失败，请换个方式或直接给出计划" }), summary: "读取失败" };
@@ -355,9 +550,28 @@ export async function runAgentPlanningLoop(input: PlanningLoopInput): Promise<Pl
             await input.sink?.toolResult({ id: call.id, name, summary: result.summary, ok: result.ok });
             messages.push({ role: "tool", toolCallId: call.id, toolName: call.name, content: result.content.slice(0, 30_000) });
         }
-        if (images.length) messages.push({ role: "user", content: `以下是 view_images 请求的 ${images.length} 张图片，顺序与工具结果 attached 一致。`, images: images.slice(0, 4) });
-        return undefined;
+        if (images.length && visionSupported) messages.push({ role: "user", content: `以下是看图工具请求的 ${Math.min(images.length, 8)} 张画面，顺序与工具结果 attached 一致。`, images: images.slice(0, 8) });
     }
+}
+
+/** 最后一条 assistant 工具调用里还没有 tool 结果的调用（检查点在执行工具前保存时会出现）。 */
+export function unansweredToolCalls(messages: PlanningStepMessage[]) {
+    let index = messages.length - 1;
+    const answered = new Set<string>();
+    while (index >= 0 && messages[index]!.role === "tool") {
+        answered.add(messages[index]!.toolCallId || "");
+        index -= 1;
+    }
+    const assistant = messages[index];
+    if (!assistant || assistant.role !== "assistant" || !assistant.toolCalls?.length) return [];
+    return assistant.toolCalls.filter((call) => !answered.has(call.id));
+}
+
+/** 检查点里不存图片（体积大、URL 可能过期）：换成文字说明。 */
+function checkpointMessage(message: PlanningStepMessage): PlanningStepMessage {
+    if (!message.images?.length) return message;
+    const { images: _images, ...rest } = message;
+    return { ...rest, content: `${message.content}（图片已在中断前查看）` };
 }
 
 /**

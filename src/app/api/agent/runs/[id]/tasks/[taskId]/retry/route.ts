@@ -29,7 +29,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const ownerCredential = resolveAgentRunCredential(request, run, user);
     if (ownerCredential === null) return NextResponse.json({ code: 503, data: null, msg: "管理员代操作需要配置独立 Worker 令牌" }, { status: 503 });
     if (expectedConversationId && run.conversationId !== expectedConversationId) return NextResponse.json({ code: 409, data: null, msg: "当前对话与 Agent 任务不匹配" }, { status: 409 });
-    if (run.status !== "failed" && run.status !== "completed") return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "Agent 任务状态已变化，请刷新后重试" }, { status: 409 });
+    // 分路执行中也能单独重试失败的那一路：任务置回 ready，正在跑的执行循环下一轮会接走它（不另起执行、不重复占并发名额）。
+    const duringRun = run.status === "running" && run.tasks.length > 0 && Boolean(run.executionId);
+    if (run.status !== "failed" && run.status !== "completed" && !duringRun) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "Agent 任务状态已变化，请刷新后重试" }, { status: 409 });
     const requestedTaskIds = normalizeTaskIds(parsed.data?.taskIds, taskId);
     if (!requestedTaskIds || requestedTaskIds[0] !== taskId) return NextResponse.json({ code: 400, data: null, msg: "失败任务标识无效" }, { status: 400 });
     const requestedTaskIdSet = new Set(requestedTaskIds);
@@ -58,6 +60,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     });
     const retriedTasks = tasks.filter((item) => requestedTaskIdSet.has(item.id));
     const retryVideoTasks = new Set(retriedTasks.filter((task) => task.type === "video").map((task) => task.id));
+    if (duringRun && retryVideoTasks.size) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "视频分路重试需要重新报价，请等这一轮其他分路完成后再重试" }, { status: 409 });
     const copyIndexes = new Map(retriedTasks.filter((task) => task.type === "video").map((task) => {
         const completed = new Set((task.childTasks || []).filter((child) => child.status === "completed").map((child, index) => child.copyIndex || index + 1));
         return [task.id, Array.from({ length: agentTaskCopies("video", task.count) }, (_, index) => index + 1).filter((copyIndex) => !completed.has(copyIndex))];
@@ -85,10 +88,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
             [run.status],
         ),
     });
-    const result = videoQuoteDigest ? await mutate() : await withGenerationConcurrencyLimit(run.userId, "agent", 10 * 60 * 1000, limit, mutate, run.id);
+    const result = videoQuoteDigest || duringRun ? await mutate() : await withGenerationConcurrencyLimit(run.userId, "agent", 10 * 60 * 1000, limit, mutate, run.id);
     if (result === null) return NextResponse.json({ code: 429, data: null, msg: `当前最多同时运行 ${limit} 个 Agent 任务` }, { status: 429 });
     const { updated } = result;
     if (!updated) return NextResponse.json({ code: 409, data: null, msg: "Agent 状态已变化，请刷新后重试" }, { status: 409 });
+    if (duringRun) return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "OK" });
     await scheduleGenerationTask("agent", updated.id, videoQuoteDigest ? { executionPhase: "completed", nextPollAt: undefined, lastUpstreamStatus: "awaiting_confirmation" } : { executionPhase: "created", nextPollAt: Date.now(), lastUpstreamStatus: "task_retry" });
     if (!videoQuoteDigest) after(() => runGenerationTaskRecoveryBatch({ origin, cookie, limit: 1, taskIds: [updated.id] }));
     return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "OK" });

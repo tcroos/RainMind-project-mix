@@ -17,6 +17,7 @@ import { maintenanceWorkerContext, maintenanceWorkerContextHeaders, requestRunti
 import { agentRunPlannedImageTool, mergeAgentImageToolResult, normalizeAgentImageToolReport } from "@/lib/server/agent-run-image-tool-report";
 import { listCreativeRunEvents } from "@/lib/server/creative-runtime-store";
 import { normalizeLiveCanvasSnapshot } from "@/lib/server/agent-run-canvas-snapshot";
+import { AgentRunUndoError, agentRunUndoAvailability, mergeClientAgentRunJournal, normalizeClientUndoResult, recordAgentRunUndo, undoAgentRunCanvasOnServer } from "@/lib/server/agent-run-canvas-undo";
 import { addAgentRunSteer, answerAgentRunQuestion, AGENT_STEER_MAX_PER_RUN, isAgentRunInteractive, normalizeSteerText } from "@/lib/server/agent-run-interaction";
 
 export const maxDuration = 2400;
@@ -27,20 +28,23 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const user = await getCurrentUser(request);
     if (!user) return NextResponse.json({ code: 401, data: null, msg: "请先登录" }, { status: 401 });
     const { id, action } = await params;
-    const parsed = await readJsonBodyResult<{ conversationId?: unknown; quoteDigest?: unknown; deleteDigest?: unknown }>(request);
+    const parsed = await readJsonBodyResult<{ conversationId?: unknown; quoteDigest?: unknown; deleteDigest?: unknown; budgetDigest?: unknown }>(request);
     if (!parsed.ok) return NextResponse.json({ code: parsed.status, data: null, msg: parsed.message }, { status: parsed.status });
     const body = parsed.data;
     const expectedConversationId = typeof body?.conversationId === "string" ? body.conversationId.trim() : "";
     if (body?.conversationId !== undefined && !expectedConversationId) return NextResponse.json({ code: 400, data: null, msg: "对话标识无效" }, { status: 400 });
     const quoteDigest = typeof body?.quoteDigest === "string" ? body.quoteDigest.trim() : "";
     const deleteDigest = typeof body?.deleteDigest === "string" ? body.deleteDigest.trim() : "";
+    const budgetDigest = typeof body?.budgetDigest === "string" ? body.budgetDigest.trim() : "";
     const status = actions[action];
-    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool" && action !== "canvas-live" && action !== "canvas-applied" && action !== "steer" && action !== "answer" && action !== "requote") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
+    if (!status && action !== "retry" && action !== "cancel" && action !== "confirm" && action !== "image-tool" && action !== "canvas-live" && action !== "canvas-applied" && action !== "steer" && action !== "answer" && action !== "requote" && action !== "canvas-journal" && action !== "undo") return NextResponse.json({ code: 400, data: null, msg: "不支持的 Agent 操作" }, { status: 400 });
     const run = await getAgentRun(id);
     if (!run || (run.userId !== user.id && user.role !== "admin")) return NextResponse.json({ code: 404, data: null, msg: "Agent 任务不存在" }, { status: 404 });
     if (action === "image-tool") return reportAgentImageTool(run, body);
     if (action === "canvas-live") return reportAgentLiveCanvas(run, body);
     if (action === "canvas-applied") return reportAgentCanvasApplied(run);
+    if (action === "canvas-journal") return reportAgentCanvasJournal(run, body);
+    if (action === "undo") return undoAgentRunCanvas(run, body);
     if ((action === "steer" || action === "answer") && expectedConversationId && run.conversationId !== expectedConversationId) return NextResponse.json({ code: 409, data: null, msg: "当前对话与 Agent 任务不匹配" }, { status: 409 });
     if (action === "steer") return steerAgentRun(run, body);
     if (action === "answer") return answerAgentRun(run, body);
@@ -52,6 +56,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (action === "pause" && !["planning", "running"].includes(run.status)) return NextResponse.json({ code: 409, data: null, msg: "当前任务无法暂停" }, { status: 409 });
     if (action === "resume" && (run.status !== "paused" || run.cancellation)) return NextResponse.json({ code: 409, data: null, msg: run.cancellation ? "任务正在取消，无法恢复" : "只有暂停中的任务可以恢复" }, { status: 409 });
     if (action === "requote") return requoteAgentVideoTask(request, run, body, ownerCredential);
+    if (action === "confirm" && run.budgetConfirmation) {
+        // 超出本次预算的确认：digest 绑定 run + 预算 + 预计金额，确认的必须是用户看到的那个数。
+        if (run.status !== "awaiting_confirmation" || !budgetDigest || budgetDigest !== run.budgetConfirmation.digest) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "预计花费已变化，请检查后重新确认" }, { status: 409 });
+        if (run.deleteConfirmation) {
+            // 同一计划还要删除节点：预算确认后接着请用户确认删除。
+            const next = await updateAgentRunById(
+                run.id,
+                { budgetConfirmation: undefined },
+                { type: "run.delete_confirmation_required", data: { deleteDigest: run.deleteConfirmation.digest, nodes: run.deleteConfirmation.nodes.map(({ title, type, ref, action }) => ({ title, type, ref, action: action || "delete" })), message: run.deleteConfirmation.message, reply: run.pendingCanvasPlan?.reply } },
+                ["awaiting_confirmation"],
+            );
+            if (!next) return NextResponse.json({ code: 409, data: null, msg: "Agent 状态已变化，请刷新后重试" }, { status: 409 });
+            return NextResponse.json({ code: 0, data: { run: publicAgentRun(next) }, msg: "已确认预算，请确认删除" });
+        }
+        return releaseAgentPendingPlan(request, run, ownerCredential, "budget");
+    }
     if (action === "confirm" && run.deleteConfirmation) {
         // 删除节点二次确认：digest 绑定 runId + 节点 ID + 节点名，防止确认的不是用户看到的那批节点。
         if (run.status !== "awaiting_confirmation" || !deleteDigest || deleteDigest !== run.deleteConfirmation.digest) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: "待删除的节点已变化，请检查后重新确认" }, { status: 409 });
@@ -187,17 +207,22 @@ async function cancelAgentRun(request: Request, run: AgentRun, ownerCredential: 
 }
 
 async function confirmAgentCanvasDelete(request: Request, run: AgentRun, ownerCredential: string) {
+    return releaseAgentPendingPlan(request, run, ownerCredential, "delete");
+}
+
+/** 放行暂存的画布计划并继续执行：删除确认或超预算确认之后（视频报价确认走 confirmAgentVideoQuotes）。 */
+async function releaseAgentPendingPlan(request: Request, run: AgentRun, ownerCredential: string, kind: "delete" | "budget") {
     const ops = run.pendingCanvasPlan?.ops || [];
     const hasTasks = run.tasks.some((task) => task.status !== "completed");
     const settings = await getAuthSettings();
     const limit = settings.generationConcurrency.agent;
-    const event = { type: "canvas.ops", data: { ops, reply: run.pendingCanvasPlan?.reply, deleteConfirmed: true, ...(run.decisions?.length ? { decisions: run.decisions } : {}) } };
+    const event = { type: "canvas.ops", data: { ops, reply: run.pendingCanvasPlan?.reply, ...(kind === "delete" ? { deleteConfirmed: true } : { budgetConfirmed: true }), ...(run.decisions?.length ? { decisions: run.decisions } : {}) } };
     const mutate = async () => ({
         updated: hasTasks
-            ? await updateAgentRunById(run.id, { status: "planning", executionId: undefined, deleteConfirmation: undefined, pendingCanvasPlan: undefined }, event, ["awaiting_confirmation"])
+            ? await updateAgentRunById(run.id, { status: "planning", executionId: undefined, deleteConfirmation: undefined, budgetConfirmation: undefined, pendingCanvasPlan: undefined }, event, ["awaiting_confirmation"])
             : await updateAgentRunById(
                   run.id,
-                  { status: "completed", executionId: undefined, deleteConfirmation: undefined, pendingCanvasPlan: undefined, reviewed: true, timings: { ...(run.timings || { requestAcceptedAt: run.createdAt }), runCompletedAt: Date.now() } },
+                  { status: "completed", executionId: undefined, deleteConfirmation: undefined, budgetConfirmation: undefined, pendingCanvasPlan: undefined, reviewed: true, timings: { ...(run.timings || { requestAcceptedAt: run.createdAt }), runCompletedAt: Date.now() } },
                   event,
                   ["awaiting_confirmation"],
               ),
@@ -208,14 +233,14 @@ async function confirmAgentCanvasDelete(request: Request, run: AgentRun, ownerCr
     if (!updated) return NextResponse.json({ code: 409, data: null, msg: "Agent 状态已变化，请刷新后重试" }, { status: 409 });
     if (!hasTasks) {
         // 纯画布操作：ops 已下发，补一条完成事件让面板收尾。
-        updated = (await updateAgentRunById(run.id, {}, { type: "run.completed", data: { completed: 0, reply: "已删除所选节点。" } }, ["completed"])) || updated;
-        await scheduleGenerationTask("agent", updated.id, { executionPhase: "completed", nextPollAt: undefined, lastUpstreamStatus: "delete_confirmed" });
-        return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "已确认删除" });
+        updated = (await updateAgentRunById(run.id, {}, { type: "run.completed", data: { completed: 0, reply: kind === "delete" ? "已删除所选节点。" : "已按计划更新画布。" } }, ["completed"])) || updated;
+        await scheduleGenerationTask("agent", updated.id, { executionPhase: "completed", nextPollAt: undefined, lastUpstreamStatus: `${kind}_confirmed` });
+        return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: kind === "delete" ? "已确认删除" : "已确认预算" });
     }
     const origin = resolveInternalOrigin(new URL(request.url).origin);
-    await scheduleGenerationTask("agent", updated.id, { executionPhase: "created", nextPollAt: Date.now(), lastUpstreamStatus: "delete_confirmed" });
+    await scheduleGenerationTask("agent", updated.id, { executionPhase: "created", nextPollAt: Date.now(), lastUpstreamStatus: `${kind}_confirmed` });
     after(() => runGenerationTaskRecoveryBatch({ origin, cookie: ownerCredential, limit: 1, taskIds: [updated.id] }));
-    return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: "已确认删除并继续执行" });
+    return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated) }, msg: kind === "delete" ? "已确认删除并继续执行" : "已确认预算，继续执行" });
 }
 
 /**
@@ -421,6 +446,40 @@ async function reportAgentCanvasApplied(run: AgentRun) {
     if (run.canvasClientAppliedAt || run.canvasWriteback) return NextResponse.json({ code: 0, data: { accepted: true }, msg: "OK" });
     const updated = await updateAgentRunById(run.id, { canvasClientAppliedAt: Date.now() }, undefined, ["planning", "running", "awaiting_confirmation", "paused", "completed", "failed", "cancelled"]);
     return NextResponse.json({ code: 0, data: { accepted: Boolean(updated) }, msg: "OK" });
+}
+
+/** 浏览器上报本 run 应用到画布的改动日志（「撤销本次」用），与服务端写回的日志合并保存。 */
+async function reportAgentCanvasJournal(run: AgentRun, body: unknown) {
+    if (run.surface !== "canvas") return NextResponse.json({ code: 400, data: null, msg: "只有画布任务需要回报" }, { status: 400 });
+    if (run.canvasUndo) return NextResponse.json({ code: 0, data: { accepted: false }, msg: "本次改动已经撤销" });
+    const journal = await mergeClientAgentRunJournal(run, body && typeof body === "object" ? (body as { journal?: unknown }).journal : undefined);
+    return NextResponse.json({ code: 0, data: { accepted: Boolean(journal), nodeCount: journal?.nodes.length || 0 }, msg: "OK" });
+}
+
+/**
+ * 撤销本次：
+ * - phase=plan：返回服务端合并后的改动日志（浏览器与自己记的日志合并后在本地画布上回退）；
+ * - phase=client：浏览器已在本地回退并自动保存，回报结果（回退了哪些、哪些因用户改过而跳过）；
+ * - phase=server：浏览器没开着画布时由服务端直接回退数据库里的画布。
+ */
+async function undoAgentRunCanvas(run: AgentRun, body: unknown) {
+    const input = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+    const phase = input.phase === "client" || input.phase === "server" ? input.phase : "plan";
+    const availability = agentRunUndoAvailability(run);
+    if (!availability.ok) return NextResponse.json({ code: 409, data: { run: publicAgentRun(run) }, msg: availability.message }, { status: 409 });
+    try {
+        if (phase === "plan") return NextResponse.json({ code: 0, data: { journal: run.canvasJournal || null }, msg: "OK" });
+        if (phase === "client") {
+            const result = normalizeClientUndoResult(input.result);
+            const updated = await recordAgentRunUndo(run, { at: Date.now(), mode: "client", ...result });
+            return NextResponse.json({ code: 0, data: { run: publicAgentRun(updated), undo: updated.canvasUndo }, msg: "已撤销本次改动" });
+        }
+        const undone = await undoAgentRunCanvasOnServer(run.id);
+        return NextResponse.json({ code: 0, data: { run: publicAgentRun(undone.run), undo: undone.undo }, msg: "已撤销本次改动" });
+    } catch (error) {
+        const status = error instanceof AgentRunUndoError ? error.status : 500;
+        return NextResponse.json({ code: status, data: null, msg: error instanceof Error ? error.message : "撤销失败" }, { status });
+    }
 }
 
 async function reportAgentImageTool(run: AgentRun, body: unknown) {

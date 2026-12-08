@@ -62,6 +62,18 @@ describe("执行后复盘发言", () => {
         expect(text).toContain("失败：上游超时");
     });
 
+    it("复盘输入带上规划中已生效的插话，按修改后的最终意图评价（未生效的插话不算）", async () => {
+        const steered = run({ steers: [{ id: "s1", text: "改成竖版海报", createdAt: 1, appliedAt: 2 }, { id: "s2", text: "背景换成白天", createdAt: 3, appliedAt: 4 }, { id: "s3", text: "还没读到的", createdAt: 5 }] } as Partial<AgentRun>);
+        const { text } = await reflectionInput(steered, "http://x", "", async () => "");
+        expect(text).toContain("1. 改成竖版海报");
+        expect(text).toContain("2. 背景换成白天");
+        expect(text).toContain("以这些修改后的最终意图为准");
+        expect(text).not.toContain("还没读到的");
+        expect(text.indexOf("改成竖版海报")).toBeLessThan(text.indexOf("任务与结果"));
+        const plain = await reflectionInput(run(), "http://x", "", async () => "");
+        expect(plain.text).not.toContain("追加或修改了要求");
+    });
+
     it("成功：started → 流式正文（id=reflection）→ completed(suggestions)，返回发言与计费", async () => {
         const events: Array<{ type: string; data?: unknown }> = [];
         const request = vi.fn(async (input: StructuredTextRequest) => {
@@ -70,7 +82,7 @@ describe("执行后复盘发言", () => {
             return okResponse(args);
         });
         const refund = vi.fn(async () => undefined);
-        const result = await runAgentReflection({ run: run(), origin: "http://x", cookie: "c", settings, emit: async (event) => void events.push(event) }, { request, refund, loadImage: async () => "data:image/jpeg;base64,AAAA" });
+        const result = await runAgentReflection({ run: run(), origin: "http://x", cookie: "c", settings, emit: async (event) => void events.push(event) }, { request, refund, loadImage: async () => "data:image/jpeg;base64,AAAA", visionSupported: true });
         expect(result?.message).toContain("霓虹猫");
         expect(result?.suggestions).toEqual(["把猫改成侧脸再画一张", "配文改成英文"]);
         expect(refund).not.toHaveBeenCalled();
@@ -101,7 +113,7 @@ describe("执行后复盘发言", () => {
             if (input.messages.some((message) => message.images?.length)) throw new TextPlanningRequestError("image input unsupported", 400, false);
             return okResponse(JSON.stringify({ message: "做好了。", suggestions: ["再来一版", "换个配色"] }));
         });
-        const result = await runAgentReflection({ run: run(), origin: "http://x", cookie: "", settings, emit: async () => undefined }, { request, refund: async () => undefined, loadImage: async () => "data:image/jpeg;base64,AAAA" });
+        const result = await runAgentReflection({ run: run(), origin: "http://x", cookie: "", settings, emit: async () => undefined }, { request, refund: async () => undefined, loadImage: async () => "data:image/jpeg;base64,AAAA", visionSupported: true });
         expect(result?.message).toBe("做好了。");
         expect(keys[0]).toContain("agent-reflection");
         expect(keys[1]).toContain("agent-reflection-text-only");
@@ -120,5 +132,34 @@ describe("执行后复盘发言", () => {
         vi.stubEnv("AGENT_REFLECTION", "0");
         expect(await runAgentReflection({ run: run(), origin: "", cookie: "", settings, emit: async () => undefined }, { request })).toBeUndefined();
         expect(request).not.toHaveBeenCalled();
+    });
+
+    it("看图门控：模型不能看图（如 deepseek）时不取图、不附图，系统提示禁止评价画面", async () => {
+        const request = vi.fn(async () => okResponse(JSON.stringify({ message: "按你的要求画了猫并配了文案。", suggestions: ["再来一版"] })));
+        const loadImage = vi.fn(async () => "data:image/jpeg;base64,AAAA");
+        await runAgentReflection({ run: run(), origin: "http://x", cookie: "", settings, emit: async () => undefined }, { request, refund: async () => undefined, loadImage });
+        expect(loadImage).not.toHaveBeenCalled();
+        const call = (request.mock.calls[0] as unknown as [StructuredTextRequest])[0];
+        expect(call.messages.some((message) => message.images?.length)).toBe(false);
+        expect(call.messages[0]!.content).toContain("你当前看不到任何图片或视频画面");
+        // 看不到图时只能说「提示词里要求了…」，不能对成图下断言
+        expect(call.messages[0]!.content).toContain("我在提示词里要求了");
+        expect(call.messages[1]!.content).toContain("（未附图）生成提示：霓虹灯下的猫");
+    });
+
+    it("视频附首 / 中 / 尾关键帧；自检没通过的镜头写进输入并放在建议最前", async () => {
+        const video = run({
+            tasks: [
+                { id: "v1", title: "镜头1", type: "video", status: "completed", prompt: "女孩回头", seconds: 5, result: { url: "http://127.0.0.1:4010/v1.mp4", coverUrl: "http://127.0.0.1:4010/v1.png" }, dependencies: [], attempts: 1, count: 1, selfCheck: { status: "failed", issues: ["服装颜色与参考不一致"], correction: "改回红裙", round: 1 } },
+            ],
+        } as unknown as Partial<AgentRun>);
+        const loadVideoFrames = vi.fn(async () => ["data:image/jpeg;base64,F1", "data:image/jpeg;base64,F2", "data:image/jpeg;base64,F3"]);
+        const { text, images } = await reflectionInput(video, "http://x", "", undefined, { loadVideoFrames });
+        expect(images).toHaveLength(3);
+        expect(text).toContain("对应附图第 1–3 张（视频关键帧，按时间顺序）");
+        expect(text).toContain("服装颜色与参考不一致");
+        const request = vi.fn(async () => okResponse(JSON.stringify({ message: "做好了。", suggestions: ["加一段配乐"] })));
+        const result = await runAgentReflection({ run: video, origin: "http://x", cookie: "", settings, emit: async () => undefined }, { request, refund: async () => undefined, loadVideoFrames, visionSupported: true });
+        expect(result?.suggestions).toEqual(["重画「镜头1」：改回红裙", "加一段配乐"]);
     });
 });

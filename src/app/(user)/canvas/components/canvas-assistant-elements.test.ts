@@ -105,7 +105,9 @@ describe("Canvas Agent current-turn references", () => {
         expect(controlsSource).toContain('compact ? "max-w-[280px]"');
         expect(controlsSource).toContain('compact ? "max-h-40"');
         expect(toolbar.indexOf("{left}")).toBeLessThan(toolbar.indexOf('"发送"'));
-        expect(assistantSource.indexOf("middle={<CanvasAgentGenerationSettings")).toBeGreaterThan(assistantSource.indexOf("<CreativeAgentControls"));
+        expect(assistantSource.indexOf("<CanvasAgentGenerationSettings")).toBeGreaterThan(assistantSource.indexOf("<CreativeAgentControls"));
+        // 「自动执行」紧跟在生成参数之后（同在 middle 槽里）
+        expect(assistantSource.indexOf("<CanvasAgentAutoExecute")).toBeGreaterThan(assistantSource.indexOf("<CanvasAgentGenerationSettings"));
         expect(controls.indexOf("skillOpen")).toBeLessThan(controls.indexOf("smartPlanning"));
         expect(controls.indexOf("smartPlanning")).toBeLessThan(controls.indexOf("modelOpen"));
         expect(controls.indexOf("modelOpen")).toBeLessThan(controls.indexOf("{middle}"));
@@ -172,7 +174,8 @@ describe("Canvas Agent current-turn references", () => {
         const small = compactMetadata(CanvasNodeType.Image, { content: "data:image/png;base64,short", prompt: "保留人物并改成夜景", status: "success", model: "image-model" });
 
         expect(large).toEqual(small);
-        expect(large).toEqual({ content: "保留人物并改成夜景", size: undefined, naturalWidth: undefined, naturalHeight: undefined, url: undefined });
+        // 有提示词 = 生成出来的媒体：带 generated 标记，Agent 重画时原位替换并保留旧版本
+        expect(large).toEqual({ content: "保留人物并改成夜景", size: undefined, naturalWidth: undefined, naturalHeight: undefined, url: undefined, generated: true });
         expect(JSON.stringify(large)).not.toContain("canvas-binary-marker");
         expect(compactMetadata(CanvasNodeType.Video, { content: "blob:http://localhost/video", prompt: "镜头缓慢推进" })).toMatchObject({ content: "镜头缓慢推进", url: undefined });
     });

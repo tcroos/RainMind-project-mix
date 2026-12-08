@@ -127,6 +127,22 @@ export function canvasReferenceSupportsTask(referenceType: AgentRunReference["ty
     return false;
 }
 
+/**
+ * 重画判定：任务改的是画布上已有的同类媒体节点（图片改图片 / 视频改视频）、只出一份、且该节点是生成出来的
+ * （带 Agent run、生成任务或提示词——用户直接上传的素材不原位覆盖），返回要原位替换的节点 id。
+ */
+export function canvasRedrawReplaceNodeId(snapshot: unknown, task: Pick<AgentRunTask, "type" | "count" | "targetNodeId">) {
+    if ((task.type !== "image" && task.type !== "video") || !task.targetNodeId || (task.count || 1) > 1) return undefined;
+    const nodes = snapshot && typeof snapshot === "object" && Array.isArray((snapshot as { nodes?: unknown }).nodes) ? (snapshot as { nodes: Array<Record<string, unknown>> }).nodes : [];
+    const node = nodes.find((item) => item.id === task.targetNodeId);
+    if (!node) return undefined;
+    const nodeType = node.type === "panorama" ? "image" : node.type;
+    if (nodeType !== task.type) return undefined;
+    const metadata = node.metadata && typeof node.metadata === "object" ? (node.metadata as Record<string, unknown>) : {};
+    const generated = Boolean(metadata.generated === true || metadata.agentRunId || metadata.imageTask || metadata.videoTask || metadata.agentTaskId || (typeof metadata.prompt === "string" && metadata.prompt.trim()) || (Array.isArray(metadata.versions) && metadata.versions.length));
+    return generated ? task.targetNodeId : undefined;
+}
+
 export function resolveCanvasTaskTargetNodeId(plannedTargetNodeId: string | undefined, taskType: AgentRunTask["type"], selectedNodeIds: Set<string>, nodes: Map<string, CanvasTaskReferenceNode>) {
     const planned = plannedTargetNodeId?.trim();
     if (selectedNodeIds.size) {

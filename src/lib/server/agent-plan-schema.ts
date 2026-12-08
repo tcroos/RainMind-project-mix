@@ -84,7 +84,7 @@ const canvasActionSchema = strictObject("一个画布结构操作。多个操作
         type: "string",
         enum: [...AGENT_CANVAS_ACTIONS],
         description:
-            "read_nodes=读取节点完整内容后在回复里说明；create_node=新建文本/空白节点；update_node=修改节点标题或文本内容；delete_nodes=删除节点（服务端强制用户二次确认）；move_nodes=移动节点到坐标；connect_nodes=从 fromNodeId 连线到 toNodeId；group_nodes=把 nodeIds 编成一组；arrange_nodes=整理排版（服务端按节点尺寸与连线自动算坐标，nodeIds 为空或 null=整理画布全部节点）；image_tool=对图片节点调用画布已有图像工具",
+            "read_nodes=读取节点完整内容后在回复里说明；create_node=新建文本/空白节点；update_node=修改节点标题或文本内容；delete_nodes=删除节点（服务端强制用户二次确认；删除后用户可用「撤销本次」恢复，回复里不要说删除不可撤销）；move_nodes=移动节点到坐标；connect_nodes=从 fromNodeId 连线到 toNodeId；group_nodes=把 nodeIds 编成一组；arrange_nodes=整理排版（服务端按节点尺寸与连线自动算坐标，nodeIds 为空或 null=整理画布全部节点）；image_tool=对图片节点调用画布已有图像工具",
     },
     nodeIds: optStrArray("操作对象节点短 ID 列表（read_nodes/update_node/delete_nodes/move_nodes/group_nodes/image_tool 必填，update_node 与 image_tool 只能 1 个）", "节点短 ID，如 n2"),
     nodeType: optEnum([...AGENT_CANVAS_NODE_TYPES], "create_node 的节点类型；其他操作为 null"),
@@ -230,4 +230,40 @@ export class AgentPlanValidationError extends Error {
 
 export function formatAgentPlanIssues(issues: AgentPlanSchemaIssue[]) {
     return issues.map((issue, index) => `${index + 1}. [${issue.code}] ${issue.path}：${issue.message}`).join("\n");
+}
+
+/** 只用于配音任务的 deliverable 字段（全部可空）：本轮不涉及配音时不发给模型，校验时缺失按 null 处理。 */
+const AUDIO_ONLY_DELIVERABLE_FIELDS = ["script", "voiceStyle", "voice", "format", "speed"] as const;
+
+export type AgentPlanToolScope = {
+    /** 走视频引导工作流：保留 videoWorkflow 字段。 */
+    videoGuided: boolean;
+    /** 本轮可能涉及配音：保留配音专用字段。 */
+    audio: boolean;
+    /** 聊天入口：保留 projectHandoff（其他入口必须为 null，不发给模型）。 */
+    projectHandoff: boolean;
+};
+
+/**
+ * 按本轮请求裁剪 create_agent_plan 的工具定义（规划提示词里体积最大的一块）：只删可空字段，删掉的字段同时从
+ * required 里去掉，仍满足 strict 约束；服务端校验沿用完整 schema（缺失的可空字段等同 null），解析不受影响。
+ */
+export function agentPlanToolFor(scope: AgentPlanToolScope) {
+    const parameters = structuredClone(agentPlanToolV2.parameters) as JsonSchema & { properties: Record<string, JsonSchema>; required: string[] };
+    const drop = (schema: { properties: Record<string, JsonSchema>; required: string[] }, key: string) => {
+        delete schema.properties[key];
+        schema.required = schema.required.filter((item) => item !== key);
+    };
+    if (!scope.videoGuided) drop(parameters, "videoWorkflow");
+    if (!scope.projectHandoff) drop(parameters, "projectHandoff");
+    if (!scope.audio) {
+        const deliverable = (parameters.properties.deliverables as { items: { properties: Record<string, JsonSchema>; required: string[] } }).items;
+        for (const key of AUDIO_ONLY_DELIVERABLE_FIELDS) drop(deliverable, key);
+    }
+    return { ...agentPlanToolV2, parameters } as unknown as typeof agentPlanToolV2;
+}
+
+/** 本轮是否可能涉及配音 / 音频产物（按用户原话与本轮选择的产物类型判断）。 */
+export function agentPlanMentionsAudio(prompt: string, generationMode?: string) {
+    return generationMode === "audio" || /配音|旁白|解说|音频|语音|朗读|念|播报|音乐|配乐|音效|声音|歌|tts|podcast|播客|audio|voice|narrat/iu.test(prompt);
 }

@@ -220,6 +220,11 @@ describe("Agent 输入框", () => {
         expect(canvasAgentComposerPlaceholder({ running: true, canSteer: true })).toContain("补充要求");
         expect(canvasAgentComposerPlaceholder({ running: true })).toContain("停止");
         expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true })).toContain("报价");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, destructive: true })).toContain("删除或覆盖");
+        // 预算确认卡不是报价卡：占位不能再说「确认上面的报价」；与删除同时待确认时预算卡在前。
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true })).toContain("本次预算");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true })).not.toContain("报价");
+        expect(canvasAgentComposerPlaceholder({ running: true, awaitingConfirmation: true, budget: true, destructive: true })).toContain("本次预算");
     });
 });
 
@@ -237,3 +242,37 @@ describe("视频工作流自动续跑消息", () => {
     });
 });
 
+
+describe("阶段分隔线去重", () => {
+    it("重画后再次进入同一阶段不重复画分隔线；换阶段照常显示", async () => {
+        const { dropRepeatedStageDividers } = await import("./canvas-agent-chat-ui");
+        const messages = [
+            { id: "1", role: "user", text: "继续视频创作：进入「场景」" },
+            { id: "2", role: "assistant", text: "角色图还满意吗" },
+            { id: "3", role: "user", text: "继续视频创作：进入「场景」" },
+            { id: "4", role: "assistant", text: "开始做场景" },
+            { id: "5", role: "user", text: "继续视频创作：进入「分镜表」" },
+            { id: "6", role: "user", text: "我自己说的：进入「分镜表」" },
+        ];
+        expect(dropRepeatedStageDividers(messages).map((item) => item.id)).toEqual(["1", "2", "4", "5", "6"]);
+    });
+});
+
+describe("失败只显示一次", () => {
+    it("失败说明已在时间线（任务卡原因 / 回复句）里时不再另起红字；时间线没有时照常显示", () => {
+        const process = {
+            thinking: "",
+            planItems: [],
+            steps: [],
+            timeline: [
+                { kind: "text" as const, key: "t1", text: "好的，开始做海报。", source: "reply" as const },
+                { kind: "task" as const, key: "k1", taskId: "a", title: "海报", status: "failed" as const, nodeIds: [], error: "上游模型超时，请稍后重试" },
+            ],
+        };
+        const shown = renderToStaticMarkup(<AgentChatMessage item={{ id: "e1", role: "error", title: "Agent 执行失败", text: "上游模型超时，请稍后重试。", process } as never} theme={canvasThemes.light} user={null} />);
+        expect(shown.match(/上游模型超时/gu)?.length).toBe(1);
+        expect(shown).not.toContain('data-agent-extra="error"');
+        const fresh = renderToStaticMarkup(<AgentChatMessage item={{ id: "e2", role: "error", title: "Agent 执行失败", text: "计划格式不对，已停止", process } as never} theme={canvasThemes.light} user={null} />);
+        expect(fresh).toContain('data-agent-extra="error"');
+    });
+});

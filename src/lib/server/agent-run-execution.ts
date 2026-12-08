@@ -25,18 +25,26 @@ import { linkStoredGenerationTask } from "@/lib/server/generation-task-store";
 import { maintenanceWorkerContextHeaders } from "@/lib/server/maintenance-auth";
 import { videoFrameAssetIds, type VideoReferenceRole } from "@/lib/video-reference-contract";
 import type { AgentFunctionCallResult } from "./agent-function-call";
-import { agentSurfaceImageSize, canvasReferenceContext, canvasTargetEditContext, mediaPromptAssetContext, canvasReferenceSupportsTask, canvasSnapshotNodes, isMediaReferenceType, resolveAgentTaskRatio, resolveCanvasTaskTargetNodeId, selectedCanvasReferenceNodes } from "./agent-run-task-input";
+import { agentSurfaceImageSize, canvasRedrawReplaceNodeId, canvasReferenceContext, canvasTargetEditContext, mediaPromptAssetContext, canvasReferenceSupportsTask, canvasSnapshotNodes, isMediaReferenceType, resolveAgentTaskRatio, resolveCanvasTaskTargetNodeId, selectedCanvasReferenceNodes } from "./agent-run-task-input";
 import { hasSystemAiCharge, readSystemAiBilling, systemAiBillingHeaders } from "./system-ai-billing";
 import { acceptsMediaReference, agentTaskExecutionAttempt, agentTaskHasResumableSubmission, mergeTaskReferences, taskImageUrls, taskReferences, textConstraintInstruction } from "./agent-run-execution-helpers";
-import { agentRunVideoQuoteDigest, quoteAgentVideoTasks } from "./agent-run-video-quotes";
+import { agentRunVideoQuoteDigest, agentRunVideoQuoteTotalPoints, quoteAgentVideoTasks } from "./agent-run-video-quotes";
+import { costlyAutoApproved } from "./agent-tool-risk";
 import { ModelUnavailableError } from "@/lib/model-availability";
 
 export { planToOps, taskResultOps } from "./agent-run-canvas-ops";
 import { planReviewCorrection } from "./agent-run-review-correction";
+import { canRetryLane, isLaneTask, joinLaneResults, laneFanout, laneRetryTask, laneState, refineLanePrompt, runLanePool, type LaneResult } from "./agent-run-lanes";
+import { runTaskSelfCheck, SELF_CHECK_MAX_ROUNDS, selfCheckRedoTask, selfCheckWorkflowIssues, shouldRedoAfterSelfCheck } from "./agent-run-self-check";
+import { agentModelSupportsVision, extractVideoKeyframes, loadVisionImage, posterUrls, preferredMediaUrl } from "./agent-vision";
 import { refundReflectionCall, runAgentReflection } from "./agent-run-reflection";
+import { callTokenUsage, createAgentRunUsageMeter, summarizeAgentRunUsage } from "./agent-run-usage";
 export { acceptsMediaReference, mergeTaskReferences, requestedTextLimit, reviewCorrection, taskImageUrls, taskReferences, taskResultItems, textConstraintInstruction } from "./agent-run-execution-helpers";
+import { taskResultItems } from "./agent-run-execution-helpers";
 
 class AgentChildTaskTerminalError extends Error {}
+export const AGENT_TASK_QUEUED_MESSAGE = "排队中：同时生成的任务已达上限，前面的完成后自动开始";
+
 class AgentChildTaskDeferredError extends Error {
     constructor(
         message: string,
@@ -183,7 +191,16 @@ export function normalizeTasks(
         };
     });
     tasks.forEach((task) => assertAgentTaskCapabilities(settings, task));
-    return tasks;
+    // 重画 / 重新生成已有的同类媒体节点：结果原位替换该节点（旧内容进节点版本，可切回），不再在旁边新建。
+    // 同一节点只给第一个任务原位替换，其余照常新建，避免两份结果争同一个节点。
+    if (surface !== "canvas") return tasks;
+    const claimed = new Set<string>();
+    return tasks.map((task) => {
+        const replaceNodeId = canvasRedrawReplaceNodeId(snapshot, task);
+        if (!replaceNodeId || claimed.has(replaceNodeId)) return task;
+        claimed.add(replaceNodeId);
+        return { ...task, replaceNodeId, count: 1 };
+    });
 }
 
 export function agentModelOptions(settings: Awaited<ReturnType<typeof getAuthSettings>>) {
@@ -406,6 +423,12 @@ export async function executeTasks(runId: string, origin: string, cookie: string
             if (quotePlan.videoQuoteDigest) {
                 const tasks = run.tasks.map((task) => (task.id === executable.id ? quotePlan.tasks[0] || task : task));
                 const videoQuoteDigest = agentRunVideoQuoteDigest(tasks);
+                // 会话打开「自动执行」且这条视频的报价不超过阈值：记下报价直接继续，不停下来等确认。
+                if (costlyAutoApproved(run.riskPolicy, agentRunVideoQuoteTotalPoints(quotePlan.tasks), false)) {
+                    const approved = await updateAgentRunById(runId, { tasks, videoQuoteDigest }, { type: "run.quote.auto_approved", data: { taskId: executable.id, points: agentRunVideoQuoteTotalPoints(quotePlan.tasks), maxAutoPoints: run.riskPolicy?.maxAutoPoints ?? 0 } }, ["running"], executionId);
+                    if (!approved) return;
+                    continue;
+                }
                 const awaiting = await updateAgentRunById(runId, { status: "awaiting_confirmation", executionId: undefined, tasks, videoQuoteDigest }, { type: "run.quote_confirmation_required", data: { quoteDigest: videoQuoteDigest, taskId: executable.id } }, ["running"], executionId);
                 if (awaiting) await scheduleGenerationTask("agent", runId, { executionPhase: "completed", nextPollAt: undefined, lastUpstreamStatus: "awaiting_confirmation" });
                 return;
@@ -416,7 +439,9 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                 if (!run.reviewed && shouldBlockOnReview(run)) {
                     const review = await reviewCompletedTasks(run, origin, cookie);
                     // 执行阶段自纠偏：复盘要求重做的任务带上修正要求重新执行一次，之后再复盘；超过轮数上限就照常完成并展示建议。
-                    const correction = planReviewCorrection(run, review);
+                    // 分路自检已经重画过的任务不再因复盘重做第二次（避免同一张图连续重画）。
+                    const redone = new Set(run.tasks.filter((task) => (task.selfCheck?.round || 0) >= SELF_CHECK_MAX_ROUNDS).map((task) => task.id));
+                    const correction = planReviewCorrection(run, { ...review, retryTaskIds: review.retryTaskIds.filter((id) => !redone.has(id)) });
                     if (correction) {
                         const correcting = await updateAgentRunById(
                             runId,
@@ -437,6 +462,13 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                     );
                 }
                 let completedRun = (await getAgentRun(runId)) || run;
+                // 视频工作流：自检没通过的镜头记进工作流状态，下一轮确认本阶段产物时推荐「重画这些镜头」（原有重画路径）。
+                const workflowIssues = completedRun.videoWorkflow ? selfCheckWorkflowIssues(completedRun) : [];
+                if (completedRun.videoWorkflow && (workflowIssues.length || completedRun.videoWorkflow.selfCheckIssues?.length)) {
+                    const noted = await updateAgentRunById(runId, { videoWorkflow: { ...completedRun.videoWorkflow, selfCheckIssues: workflowIssues.length ? workflowIssues : undefined } }, undefined, ["running"], executionId);
+                    if (!noted) return;
+                    completedRun = noted;
+                }
                 const projectHandoff = await buildAgentProjectHandoff(completedRun);
                 if (projectHandoff && !completedRun.projectHandoffEmitted) {
                     const emitted = await updateAgentRunById(runId, { projectHandoffEmitted: true }, { type: "project.handoff", data: projectHandoff }, ["running"], executionId);
@@ -445,6 +477,14 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                 }
                 // 复盘发言：模型看到真实产物后流式说一段收尾话 + 下一步建议；失败或关闭时用原有完成文案。
                 const reflection = completedRun.surface === "canvas" && shouldReflectVideoWorkflow(completedRun) ? await runAgentReflection({ run: completedRun, origin, cookie, settings, emit: (event) => updateAgentRunById(runId, {}, event, ["running"], executionId) }) : undefined;
+                // 复盘发言的 token 与积分记进本 run 用量（发言没能落库时会退费，下面不再计入）。
+                const reflectionUsage = reflection ? createAgentRunUsageMeter(completedRun.usage) : undefined;
+                if (reflection && reflectionUsage) {
+                    reflectionUsage.addTokens(callTokenUsage(reflection.call.usage, [], reflection.call.arguments));
+                    reflectionUsage.addPoints(reflection.call.pointsCost);
+                }
+                const finalUsage = reflectionUsage ? reflectionUsage.snapshot() : completedRun.usage;
+                const usageSummary = await summarizeAgentRunUsage({ ...completedRun, usage: finalUsage });
                 const reply = `${reflection?.message || agentRunCompletionReply(completedRun)}${projectHandoff ? `\n\n已创建${projectHandoff.surface === "canvas" ? "画布" : "短剧"}项目「${projectHandoff.title}」，可以从当前对话直接打开。` : ""}`;
                 const backgroundReview = !shouldBlockOnReview(completedRun) && !completedRun.reviewed;
                 const finished = await updateAgentRunById(
@@ -452,10 +492,11 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                     {
                         status: "completed",
                         executionId: undefined,
+                        ...(finalUsage ? { usage: finalUsage } : {}),
                         ...(backgroundReview ? { reviewStatus: "review_pending" as const, reviewAttempts: completedRun.reviewAttempts || 0 } : {}),
                         timings: { ...(completedRun.timings || { requestAcceptedAt: completedRun.createdAt }), allResultsReadyAt: completedRun.timings?.allResultsReadyAt || Date.now(), runCompletedAt: Date.now() },
                     },
-                    { type: "run.completed", data: { completed: completedRun.tasks.length, assetIds: completedRun.assetIds, projectHandoff, reply: videoWorkflowStageReply(completedRun, reply), ...(reflection ? { reflection: { suggestions: reflection.suggestions } } : {}), ...videoWorkflowCompletionData(completedRun) } },
+                    { type: "run.completed", data: { completed: completedRun.tasks.length, assetIds: completedRun.assetIds, projectHandoff, reply: videoWorkflowStageReply(completedRun, reply), ...(reflection ? { reflection: { suggestions: reflection.suggestions } } : {}), ...videoWorkflowCompletionData(completedRun), usage: usageSummary } },
                     ["running"],
                     executionId,
                 );
@@ -476,17 +517,21 @@ export async function executeTasks(runId: string, origin: string, cookie: string
                         tasks: terminalTasks,
                         timings: { ...(run.timings || { requestAcceptedAt: run.createdAt }), allResultsReadyAt: run.timings?.allResultsReadyAt || Date.now(), runCompletedAt: Date.now() },
                     },
-                    { type: "run.completed", data: { completed: terminalTasks.filter((task) => task.status === "completed").length, partial: true, assetIds: run.assetIds, reply: agentRunFailureMessage(terminalTasks) } },
+                    { type: "run.completed", data: { completed: terminalTasks.filter((task) => task.status === "completed").length, partial: true, assetIds: run.assetIds, reply: agentRunFailureMessage(terminalTasks), usage: await summarizeAgentRunUsage(run) } },
                     ["running"],
                     executionId,
                 );
                 return;
             }
             const failure = agentRunFailureMessage(terminalTasks);
-            await updateAgentRunById(runId, { status: "failed", executionId: undefined, tasks: terminalTasks, failure, failureStage: "task_execution" }, { type: "run.failed", data: { message: failure } }, ["running"], executionId);
+            await updateAgentRunById(runId, { status: "failed", executionId: undefined, tasks: terminalTasks, failure, failureStage: "task_execution" }, { type: "run.failed", data: { message: failure, usage: await summarizeAgentRunUsage(run) } }, ["running"], executionId);
             return;
         }
-        const results = await Promise.all(ready.map((task) => runTaskWithRetry(runId, task, origin, cookie, executionId, settings)));
+        // 并行分路：一路做完立刻拉起下一个就绪任务（不再整批等齐）；每路独立重试 / 自检，结果按计划顺序合流。
+        const results = await runTaskLanes(runId, ready, origin, cookie, executionId, settings);
+        // 运行中的花费：每批任务结束后汇总一次「已花 / 预计」，面板据此更新进度行。
+        const usageRun = await getAgentRun(runId);
+        if (usageRun) await updateAgentRunById(runId, {}, { type: "run.usage", data: await summarizeAgentRunUsage(usageRun) }, ["running"], executionId);
         if (results.some((result) => result === "needs_review")) {
             const latest = await getAgentRun(runId);
             if (latest?.status === "running") {
@@ -541,8 +586,127 @@ async function reviewCompletedTasks(run: AgentRun, origin: string, cookie: strin
         userId: run.userId,
         billingId: run.id,
         foundation,
-        tasks: run.tasks.map((task) => ({ id: task.id, title: task.title, type: task.type, prompt: task.prompt, resultSummary: resultSummary(task.result), imageUrls: task.type === "image" ? taskImageUrls(task.result) : [] })),
+        tasks: await reviewTaskInputs(run, origin, cookie),
     });
+}
+
+/**
+ * 复盘（整套一致性检查）的输入：模型能看图时，图片任务取回内联（本地 / 测试桩地址上游访问不到），视频任务附首 / 尾关键帧，
+ * 用于检查多镜头之间的角色一致性；模型不能看图时一张都不附（复盘按文本模式进行，不评价画面）。
+ */
+async function reviewTaskInputs(run: AgentRun, origin: string, cookie: string) {
+    const settings = await getAuthSettings().catch(() => undefined);
+    const model = settings?.defaultModels.textModel;
+    const candidate = settings && model ? resolveLogicalModelCandidates(settings, "text", model)[0] : undefined;
+    const visionSupported = candidate ? agentModelSupportsVision(candidate) : true;
+    return Promise.all(
+        run.tasks.map(async (task) => {
+            const base = { id: task.id, title: task.title, type: task.type, prompt: task.prompt, resultSummary: resultSummary(task.result) };
+            if (!visionSupported || task.status !== "completed") return { ...base, imageUrls: [] };
+            if (task.type === "image") {
+                const urls = taskImageUrls(task.result).slice(0, 2);
+                // 公网 https 原样交给复盘服务；其余（http / 内网）在这里取回内联，避免复盘「看不到图」却按视觉模式评价。
+                const loaded = await Promise.all(urls.map((url) => (/^https:\/\//iu.test(url) || url.startsWith("/api/") || url.startsWith("data:") ? Promise.resolve(url) : loadVisionImage(url, origin, cookie).catch(() => ""))));
+                return { ...base, imageUrls: loaded.filter(Boolean) };
+            }
+            if (task.type === "video") {
+                const item = taskResultItems(task.result)[0];
+                const frames = item ? await extractVideoKeyframes({ videoUrl: preferredMediaUrl(item), posterUrls: posterUrls(item), origin, cookie, count: 2, fallbackSeconds: task.seconds }).catch(() => ({ frames: [] as string[] })) : { frames: [] as string[] };
+                return { ...base, imageUrls: frames.frames };
+            }
+            return { ...base, imageUrls: [] };
+        }),
+    );
+}
+
+/**
+ * 分路同时跑的路数：不超过 Agent 并发，也不超过这批视觉任务各自类型的用户并发（如视频 2 路），
+ * 否则多出来的一路提交时会被「当前用户视频任务已达到并发上限」拒掉。
+ */
+export function laneConcurrency(limits: { agent?: number; image?: number; video?: number; audio?: number; text?: number }, tasks: Array<Pick<AgentRunTask, "type">>) {
+    const types = Array.from(new Set(tasks.map((task) => task.type).filter((type) => type === "image" || type === "video")));
+    const typeLimit = types.length ? Math.min(...types.map((type) => limits[type] || 1)) : Infinity;
+    return Math.max(1, Math.min(limits.agent || 1, typeLimit));
+}
+
+/**
+ * 并行分路执行一批就绪任务：最多 generationConcurrency.agent 路同时跑，一路空出来就拉起下一个刚满足依赖的任务。
+ * 未报价的依赖视频不在这里领取（交回外层先报价确认）。任何一路需要人工确认（needs_review）或等待（deferred）后不再领新任务。
+ */
+async function runTaskLanes(runId: string, initial: AgentRunTask[], origin: string, cookie: string, executionId: string, settings: Awaited<ReturnType<typeof getAuthSettings>>): Promise<LaneResult[]> {
+    const concurrency = laneConcurrency(settings.generationConcurrency, initial);
+    const seen = new Set<string>();
+    const queue = [...initial];
+    const next = async (): Promise<AgentRunTask | undefined> => {
+        while (queue.length) {
+            const task = queue.shift()!;
+            if (!seen.has(task.id)) {
+                seen.add(task.id);
+                return task;
+            }
+        }
+        const run = await getAgentRun(runId);
+        if (!run || run.executionId !== executionId) return undefined;
+        const completed = new Set(run.tasks.filter((task) => task.status === "completed").map((task) => task.id));
+        const task = run.tasks.find((item) => !seen.has(item.id) && item.status === "ready" && item.dependencies.every((id) => completed.has(id)) && !(item.type === "video" && item.dependencies.length > 0 && !item.videoQuotes?.length));
+        if (task) seen.add(task.id);
+        return task;
+    };
+    const results = await runLanePool<AgentRunTask, LaneResult>({
+        concurrency,
+        next,
+        work: (task) => runLaneTask(runId, task, origin, cookie, executionId, settings, concurrency),
+        stop: (result) => result === "needs_review" || result === "deferred",
+    });
+    const run = await getAgentRun(runId);
+    return joinLaneResults(run?.tasks || initial, results).map((item) => item.result);
+}
+
+/**
+ * 一路：整理提示词 → 生成 → 失败时本路重试 → 看图自检（没通过的图片在本路内按修正要求重画 1 轮）。
+ * 非分路模式（少于 2 个视觉任务）或非视觉任务直接生成，行为与原来一致。
+ */
+async function runLaneTask(runId: string, task: AgentRunTask, origin: string, cookie: string, executionId: string, settings: Awaited<ReturnType<typeof getAuthSettings>>, concurrency: number): Promise<LaneResult> {
+    const run = await getAgentRun(runId);
+    if (!run || !laneFanout(run) || !isLaneTask(task)) return runTaskWithRetry(runId, task, origin, cookie, executionId, settings);
+    const setLane = async (current: AgentRunTask, phase: NonNullable<AgentRunTask["lane"]>["phase"], patch: Partial<AgentRunTask> = {}, retries?: number) => {
+        const lane = laneState(run, current, concurrency, phase, retries ?? current.lane?.retries ?? 0);
+        const updated = await patchTask(runId, current.id, { ...patch, lane }, "task.lane", executionId);
+        return updated?.tasks.find((item) => item.id === current.id) || { ...current, ...patch, lane };
+    };
+    let current = task;
+    // 已提交过的任务（恢复执行）不再整理提示词，直接接着等结果。
+    if (!agentTaskHasResumableSubmission(task)) {
+        const refined = refineLanePrompt(run, task);
+        current = await setLane(current, "refine", refined ? { prompt: refined } : {});
+    }
+    current = await setLane(current, "generate");
+    let result: LaneResult = await runTaskWithRetry(runId, current, origin, cookie, executionId, settings);
+    const latest = async () => (await getAgentRun(runId))?.tasks.find((item) => item.id === task.id);
+    // 本路失败重试：不影响其他路。
+    for (;;) {
+        if (result !== "failed" || !(await canContinue(runId, executionId))) break;
+        const failed = await latest();
+        if (!failed || !canRetryLane(failed)) break;
+        current = await setLane(failed, "retry", laneRetryTask(failed), (failed.lane?.retries || 0) + 1);
+        result = await runTaskWithRetry(runId, current, origin, cookie, executionId, settings);
+    }
+    // 看图自检：多镜头 / 批量图片的每一路生成完各自检查；没通过的图片在本路内重画一轮后再检。
+    for (let round = 1; result === "completed" && round <= SELF_CHECK_MAX_ROUNDS; round += 1) {
+        const done = await latest();
+        const freshRun = await getAgentRun(runId);
+        if (!done || !freshRun || !(await canContinue(runId, executionId))) break;
+        await setLane(done, "check");
+        const check = await runTaskSelfCheck({ run: freshRun, task: done, taskIndex: freshRun.tasks.findIndex((item) => item.id === done.id), round, origin, cookie, settings });
+        if (!check) break;
+        const checked = await patchTask(runId, done.id, { selfCheck: check }, "task.self_check", executionId);
+        if (!checked || !shouldRedoAfterSelfCheck(done, check)) break;
+        current = await setLane(done, "retry", selfCheckRedoTask(done, check), (done.lane?.retries || 0) + 1);
+        result = await runTaskWithRetry(runId, current, origin, cookie, executionId, settings);
+    }
+    const final = await latest();
+    if (final && (await canContinue(runId, executionId))) await setLane(final, result === "completed" ? "done" : result === "failed" ? "failed" : final.lane?.phase || "generate");
+    return result;
 }
 
 export async function requestFunctionCall(
@@ -558,7 +722,7 @@ export async function requestFunctionCall(
     allowNaturalLanguage = false,
     pointsIdempotencyKey?: string,
     stream = false,
-    onStreamStart?: () => Promise<void> | void,
+    onStreamStart?: (headers?: Headers) => Promise<void> | void,
     hooks: { onReasoningDelta?: (delta: string) => void; onArgumentsDelta?: (delta: string) => void } = {},
 ) {
     const requestHeaders = runtimeRequestHeaders(cookie, {
@@ -580,7 +744,7 @@ export async function requestFunctionCall(
         ...hooks,
         onInvalidResponse: (headers) => refundTextResponse(userId, billingModel, headers),
     });
-    return readFunctionCallResult(call.arguments, call.headers, call.protocol, call.elapsedMs, call.transport, call.fallbackReason);
+    return readFunctionCallResult(call.arguments, call.headers, call.protocol, call.elapsedMs, call.transport, call.fallbackReason, call.usage);
 }
 
 /**
@@ -601,6 +765,8 @@ export async function requestPlanningStepCall(input: {
     pointsIdempotencyKey: string;
     stream?: boolean;
     onStreamStart?: () => Promise<void> | void;
+    /** 上游开始返回时交回这一步的计费信息（中途被插话打断时据此退费）。 */
+    onCharged?: (billing: AgentFunctionCallResult) => void;
     onReasoningDelta?: (delta: string) => void;
     onToolArgumentsDelta?: (callKey: string, name: string, delta: string) => void;
     onContentDelta?: (delta: string) => void;
@@ -622,13 +788,16 @@ export async function requestPlanningStepCall(input: {
         headers,
         signal: input.signal,
         stream: input.stream,
-        onStreamStart: input.onStreamStart,
+        onStreamStart: (responseHeaders) => {
+            if (responseHeaders) input.onCharged?.(readFunctionCallResult("", responseHeaders));
+            return input.onStreamStart?.();
+        },
         onReasoningDelta: input.onReasoningDelta,
         onToolArgumentsDelta: input.onToolArgumentsDelta,
         onContentDelta: input.onContentDelta,
         onInvalidResponse: (responseHeaders) => refundTextResponse(input.userId, input.billingModel, responseHeaders),
     });
-    return { calls: step.calls, billing: readFunctionCallResult(JSON.stringify(step.calls), step.headers, step.protocol, step.elapsedMs, step.transport, step.fallbackReason), ...(step.content ? { content: step.content } : {}) };
+    return { calls: step.calls, billing: readFunctionCallResult(JSON.stringify(step.calls), step.headers, step.protocol, step.elapsedMs, step.transport, step.fallbackReason, step.usage), ...(step.content ? { content: step.content } : {}) };
 }
 
 export function responseOutputText(payload: { output_text?: string; output?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }> }) {
@@ -642,9 +811,10 @@ export function responseOutputText(payload: { output_text?: string; output?: Arr
     );
 }
 
-export function readFunctionCallResult(argumentsText: string, headers: Headers, protocol?: AgentFunctionCallResult["protocol"], elapsedMs?: number, transport?: AgentFunctionCallResult["transport"], fallbackReason?: string): AgentFunctionCallResult {
+export function readFunctionCallResult(argumentsText: string, headers: Headers, protocol?: AgentFunctionCallResult["protocol"], elapsedMs?: number, transport?: AgentFunctionCallResult["transport"], fallbackReason?: string, usage?: AgentFunctionCallResult["usage"]): AgentFunctionCallResult {
     const pointsRemaining = Number(headers.get("x-vozeb-pro-points-remaining"));
     return {
+        ...(usage ? { usage } : {}),
         arguments: argumentsText,
         protocol,
         elapsedMs,
@@ -835,6 +1005,8 @@ export async function dispatchTask(task: AgentRunTask, origin: string, cookie: s
                 context: { ...context, clientRequestId: `${run.clientRequestId}:${task.id}:${attempt}:${index + 1}` },
             };
             const response = await fetchInternalApi(`${origin}${path}`, { method: "POST", headers: runtimeRequestHeaders(cookie, { "Content-Type": "application/json" }), body: JSON.stringify(bodyForCopy), cache: "no-store" });
+            // 用户同类任务已到并发上限（429）：不算失败，本路先排队，执行循环稍后再提交。
+            if (response.status === 429) throw new AgentChildTaskDeferredError(AGENT_TASK_QUEUED_MESSAGE);
             if (!response.ok) throw new Error((await response.text()) || "生成任务创建失败");
             const payload = (await response.json()) as { task?: { id?: string } };
             const createdTaskId = payload.task?.id;
@@ -910,9 +1082,15 @@ export function linkAgentChildTask(run: AgentRun, task: AgentRunTask, taskId: st
     });
 }
 
+const CANVAS_TEXT_REWRITE_INTENT = /改写|重写|扩写|缩写|续写|仿写|润色|翻译|译成|译为|精简|简化|优化|改得|改成更|写得更|变得更|更(?:活泼|正式|简洁|生动|口语|专业|有趣|幽默|温柔|有力|吸引)|风格|语气|口吻|版本|总结|概括|提炼|生成|创作|起草|拟一|想一|编一|列出|扩展|丰富/u;
+
 export function directCanvasTextContent(task: AgentRunTask) {
     if (task.type !== "text") return null;
-    const prompt = task.prompt.split(/\n\n(?:严格输出要求|基于画布已有节点|请保持与以下已完成产物一致)：/u)[0]?.trim() || "";
+    // 截掉执行器追加的内部上下文段（标记后面可能还有修饰语，如「基于画布已有节点进行局部修改：」）。
+    const prompt = task.prompt.split(/\n\n(?:严格输出要求|基于画布已有节点|请保持与以下已完成产物一致|统一创作约束|执行以下已选 Skill 约束|使用本轮画布引用|使用已引用创作资产|以下为内部执行上下文)[^：\n]{0,24}：/u)[0]?.trim() || "";
+    // 改写 / 扩写 / 润色 / 翻译 / 续写等是「让模型写」，不是「把内容设成某句话」，交给文本模型。
+    // 引号里的是用户要放进节点的原话（可能恰好含「版本」「生成」），不参与意图判断。
+    if (CANVAS_TEXT_REWRITE_INTENT.test(prompt.replace(/[“"「『'`][^”"」』'`]{0,500}[”"」』'`]/gu, ""))) return null;
     if (!/(?:文字|文本|内容|文案|标题).{0,16}(?:节点|卡片|便签)|(?:节点|卡片|便签).{0,16}(?:文字|文本|内容|文案|标题)|画布/u.test(prompt)) return null;
     const quoted = prompt.match(/(?:内容|文字|文本|文案|标题)[^“"「『'`]{0,18}(?:写(?:着|成)?|写为|为|是|设置为|设为|改为|改成|填(?:写)?为)[:：\s]*[“"「『'`]([^”"」』'`]{1,500})[”"」』'`]/u);
     if (quoted?.[1]?.trim()) return quoted[1].trim();

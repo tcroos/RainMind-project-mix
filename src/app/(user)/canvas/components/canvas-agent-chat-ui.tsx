@@ -58,6 +58,8 @@ export type CanvasAgentChatMessage = {
     processLive?: boolean;
     /** 规划模型写给用户的回复 */
     reply?: string;
+    /** 这条消息对应的 Agent run（分路卡单独重试用） */
+    runId?: string;
 };
 
 export type CanvasAgentResultMedia = { url: string; type: "image" | "video"; title?: string };
@@ -75,6 +77,35 @@ export function canvasAgentCompletionCount(text: string) {
 const WORKFLOW_CONTINUE = /^继续视频创作：进入「([^」]{1,20})」$/u;
 export function canvasAgentWorkflowContinueStage(text: string) {
     return WORKFLOW_CONTINUE.exec(text.trim())?.[1];
+}
+
+/**
+ * 同一阶段的分隔线只显示一次：重画某张图、阶段内先反问再继续时，续跑消息会再发一次「进入「X」」，
+ * 和上一条分隔线是同一阶段，再画一条只会让人以为又换了阶段。
+ */
+/** 失败说明是否已在时间线里出现过（回复/复盘句、失败任务卡的原因、失败工具卡的结果，互相包含即算）：出现过就不再另起一段红字，失败只显示一次。 */
+export function canvasAgentFailureShownInTimeline(message: string, process: Pick<CanvasAgentProcess, "timeline" | "steps">) {
+    const compact = (value: string) => value.replace(/[\s。.！!]+/gu, "");
+    const target = compact(message);
+    if (!target) return false;
+    const shown = [
+        ...(process.timeline || []).flatMap((entry) => (entry.kind === "text" ? [entry.text] : entry.kind === "task" && entry.status === "failed" && entry.error ? [entry.error] : [])),
+        ...(process.steps || []).flatMap((step) => (step.status === "failed" ? [step.result || "", step.summary || ""] : [])),
+    ]
+        .map(compact)
+        .filter((value) => value.length >= 6);
+    return shown.some((value) => value.includes(target) || target.includes(value));
+}
+
+export function dropRepeatedStageDividers<T extends { role: string; text: string }>(messages: T[]) {
+    let lastStage = "";
+    return messages.filter((message) => {
+        const stage = message.role === "user" ? canvasAgentWorkflowContinueStage(message.text) : undefined;
+        if (!stage) return true;
+        if (stage === lastStage) return false;
+        lastStage = stage;
+        return true;
+    });
 }
 
 export function AgentStageDivider({ label, theme }: { label: string; theme: (typeof canvasThemes)[keyof typeof canvasThemes] }) {
@@ -162,13 +193,22 @@ export function AgentChatMessage({
         const hasTasks = item.process.timeline.some((entry) => entry.kind === "task");
         const extra = item.text.trim();
         const isError = item.role === "error";
+
         /* 运行中正文会被逐条进度句覆盖（任务卡已表达），只在结束后或出错时补显示 */
-        const showExtra = Boolean(extra) && (isError || !item.processLive) && !timelineTexts.some((entry) => compact(entry) === compact(extra)) && !(hasTasks && canvasAgentCompletionCount(extra) !== undefined) && compact(extra) !== compact(item.reply || "");
+        const showExtra = Boolean(extra) && (isError || !item.processLive) && !timelineTexts.some((entry) => compact(entry) === compact(extra)) && !(hasTasks && canvasAgentCompletionCount(extra) !== undefined) && compact(extra) !== compact(item.reply || "") && !(isError && canvasAgentFailureShownInTimeline(extra, item.process));
         const retryRunId = messageRetryRunId(item.detail);
         return (
             <div className="canvas-agent-message group/message flex min-w-0 items-start justify-start">
                 <div className="min-w-0 w-full max-w-[96%] text-left text-[14.5px] leading-6" style={{ color }}>
-                    <AgentTimeline process={item.process} live={Boolean(item.processLive)} theme={theme} resolveResultCard={resolveResultCard} onLocateNode={onLocateNode} onSuggestion={onSuggestion} />
+                    <AgentTimeline
+                        process={item.process}
+                        live={Boolean(item.processLive)}
+                        theme={theme}
+                        resolveResultCard={resolveResultCard}
+                        onLocateNode={onLocateNode}
+                        onSuggestion={onSuggestion}
+                        onRetryTask={onRetryTask && (item.runId || retryRunId) ? (taskId) => onRetryTask(String(item.runId || retryRunId), taskId) : undefined}
+                    />
                     {showExtra ? (
                         <div className="mt-2 min-w-0" style={{ color: isError ? color : theme.node.text }} data-agent-extra={isError ? "error" : "text"}>
                             {isError && item.title ? <div className="text-[13px] font-medium">{item.title}</div> : null}
@@ -859,8 +899,26 @@ export function AgentChatComposer({
 const BRAND_COLOR = "#e2671f";
 
 /** 输入框占位文字随场景变化：新需求 / 回答提问 / 规划中补充要求 / 生成中只能停止 / 等确认。 */
-export function canvasAgentComposerPlaceholder({ running, canSteer, answering, awaitingConfirmation }: { running?: boolean; canSteer?: boolean; answering?: boolean; awaitingConfirmation?: boolean }) {
+export function canvasAgentComposerPlaceholder({
+    running,
+    canSteer,
+    answering,
+    awaitingConfirmation,
+    destructive,
+    budget,
+}: {
+    running?: boolean;
+    canSteer?: boolean;
+    answering?: boolean;
+    awaitingConfirmation?: boolean;
+    /** 等待确认的是删除 / 覆盖节点，而不是报价 */
+    destructive?: boolean;
+    /** 等待确认的是「超出本次预算」（预算卡先于删除卡出现） */
+    budget?: boolean;
+}) {
     if (!running) return "描述你想在画布上做什么，Shift+Enter 换行";
+    if (awaitingConfirmation && budget) return "预计花费超出本次预算：在上面选继续或取消，也可以点停止";
+    if (awaitingConfirmation && destructive) return "先确认上面要删除或覆盖的节点，或点停止取消这一轮";
     if (awaitingConfirmation) return "先确认上面的报价，或点停止取消这一轮";
     if (answering) return "直接写下你的回答，或补充要求";
     if (canSteer) return "补充要求，Agent 会在下一步读到";

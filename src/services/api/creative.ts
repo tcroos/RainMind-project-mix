@@ -48,7 +48,8 @@ export type CreativeAgentRun = {
     generationPreferences?: CreativeGenerationPreferences;
     videoQuoteDigest?: string;
     /** 规划里含删除节点：服务端要求二次确认（写明节点名），确认前不会动画布。 */
-    deleteConfirmation?: { digest: string; message: string; nodes: Array<{ title: string; type: string; ref?: string }> };
+    /** 破坏性操作确认：删除节点，或覆盖用户自己的节点内容（action=overwrite；缺省为删除）。 */
+    deleteConfirmation?: { digest: string; message: string; nodes: Array<{ title: string; type: string; ref?: string; action?: "overwrite" }> };
     videoQuoteTotalPoints?: number;
     videoQuotes?: Array<{ targetId: string; taskId: string; copyIndex: number; title: string; model: string; outputSeconds: number; referenceSeconds: number; totalSeconds: number; points: number }>;
     createdAt?: number;
@@ -95,6 +96,30 @@ export type CreativeAgentRun = {
     pendingQuestion?: CreativeAgentQuestion;
     /** 视频引导创作的阶段进度（链式 run）。 */
     videoWorkflow?: CreativeAgentVideoWorkflow;
+    /** 本次预算（积分）：会话里设置的上限，规划后预计花费超出时停下确认。 */
+    budget?: { limitPoints: number; source: "conversation" | "default" };
+    /** 预计花费超出本次预算：确认时带回 digest。 */
+    budgetConfirmation?: CreativeAgentBudgetConfirmation;
+    /** 本 run 的用量：文本 token、文本积分；GET 详情还会带任务积分汇总。 */
+    usage?: CreativeAgentRunUsage;
+    /** 画布：服务端记下的本次改动节点数（撤销本次用）。 */
+    canvasJournalNodeCount?: number;
+    /** 画布：「撤销本次」的结果。 */
+    canvasUndo?: { at: number; mode: "client" | "server"; revertedCount: number; conflicts: Array<{ title: string; reason: string }> };
+};
+
+export type CreativeAgentBudgetConfirmation = { digest: string; estimatedPoints: number; limitPoints: number; spentPoints: number };
+export type CreativeAgentRunUsage = {
+    inputTokens: number;
+    outputTokens: number;
+    /** token 有估算成分（上游没返回 usage） */
+    estimatedTokens?: boolean;
+    textPoints: number;
+    taskPoints?: number;
+    pendingTaskPoints?: number;
+    spentPoints: number;
+    estimatedPoints?: number;
+    budgetPoints?: number;
 };
 
 type ApiResponse<T> = { code: number; data: T; msg: string };
@@ -167,11 +192,11 @@ export function answerCreativeAgentRunQuestion(runId: string, questionId: string
     }).then((data) => data.run);
 }
 
-export function confirmCreativeAgentRun(runId: string, digest: string | undefined, expectedConversationId?: string, deleteDigest?: string) {
+export function confirmCreativeAgentRun(runId: string, digest: string | undefined, expectedConversationId?: string, deleteDigest?: string, budgetDigest?: string) {
     return request<{ run: CreativeAgentRun }>(`/api/agent/runs/${encodeURIComponent(runId)}/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(digest ? { quoteDigest: digest } : {}), ...(deleteDigest ? { deleteDigest } : {}), ...(expectedConversationId ? { conversationId: expectedConversationId } : {}) }),
+        body: JSON.stringify({ ...(digest ? { quoteDigest: digest } : {}), ...(deleteDigest ? { deleteDigest } : {}), ...(budgetDigest ? { budgetDigest } : {}), ...(expectedConversationId ? { conversationId: expectedConversationId } : {}) }),
     }).then((data) => data.run);
 }
 
@@ -205,6 +230,16 @@ export function reportCreativeAgentLiveCanvas(runId: string, snapshot: unknown) 
 /** 浏览器已把 run 的最终结果应用到画布：服务端据此跳过画布写回。 */
 export function reportCreativeAgentCanvasApplied(runId: string) {
     return request<{ accepted: boolean }>(`/api/agent/runs/${encodeURIComponent(runId)}/canvas-applied`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+}
+
+/** 画布 Agent：上报本 run 在浏览器里对画布的改动日志（「撤销本次」用）。 */
+export function reportCreativeAgentCanvasJournal(runId: string, journal: unknown) {
+    return request<{ accepted: boolean; nodeCount?: number }>(`/api/agent/runs/${encodeURIComponent(runId)}/canvas-journal`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ journal }) });
+}
+
+/** 画布 Agent「撤销本次」：plan 取服务端合并后的日志；client 回报浏览器本地回退的结果；server 由服务端直接回退数据库里的画布。 */
+export function undoCreativeAgentRunCanvas(runId: string, input: { phase: "plan" } | { phase: "client"; result: { revertedNodeIds: string[]; conflicts: Array<{ id: string; title: string; reason: string }> } } | { phase: "server" }) {
+    return request<{ journal?: unknown; run?: CreativeAgentRun; undo?: unknown }>(`/api/agent/runs/${encodeURIComponent(runId)}/undo`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
 }
 
 export function getCreativeAgentRun(runId: string) {

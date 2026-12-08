@@ -204,6 +204,11 @@ export type CanvasNodeMetadata = {
     groupId?: string;
     /* 组的显示名（用户双击组标题改的名）：写在每个成员上，组解散时一起清掉；缺省显示「组 N」 */
     groupName?: string;
+    /* 节点版本：Agent 重画已有节点时原位替换，旧内容留在这里（含当前一版），versionIndex 指向当前展示的一版（见 utils/canvas-node-versions.ts） */
+    versions?: import("./utils/canvas-node-versions").CanvasNodeVersion[];
+    versionIndex?: number;
+    /* Agent 重画进行中：哪个 run 在替换这个节点（完成或撤销后清掉），用于服务端写回判定可写 */
+    agentRedrawRunId?: string;
     /* 用户手动改过节点名：重新生成时保留 title，不再用提示词覆盖 */
     titleCustom?: boolean;
     primaryImageId?: string;
@@ -291,6 +296,8 @@ export type CanvasAssistantMessage = {
     process?: CanvasAgentProcess;
     /** 规划模型写给用户的回复（打算怎么做、为什么），计划到达时显示，结果出来后保留 */
     reply?: string;
+    /** 「撤销本次」的结果：回退了几个节点、哪些因用户之后改过而跳过 */
+    canvasUndo?: { revertedCount: number; conflicts: Array<{ title: string; reason: string }> };
 };
 
 export type CanvasAssistantDecision = { label: string; value: string; reason?: string };
@@ -300,9 +307,13 @@ export type CanvasAssistantSession = {
     id: string;
     conversationId?: string;
     title: string;
+    /** 本对话的 Agent 预算（积分）：数字=本对话预算；null=明确不限；不设=跟随默认（见 components/canvas-agent-budget.ts） */
+    budgetPoints?: number | null;
     messages: CanvasAssistantMessage[];
     createdAt: string;
     updatedAt: string;
+    /** 本对话的「自动执行」：计价生成合计不超过阈值时直接开始（破坏性操作始终确认）。 */
+    riskPolicy?: { autoExecuteCostly: boolean; maxAutoPoints: number };
 };
 
 export type ConnectionHandle = {

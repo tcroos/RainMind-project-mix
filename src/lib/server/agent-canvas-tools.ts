@@ -7,9 +7,10 @@
 import { createHash } from "node:crypto";
 
 import { agentRunCanvasSnapshot, type AgentRunCanvasSnapshotNode } from "./agent-run-canvas-snapshot";
-import { AGENT_ARRANGE_LAYOUTS, arrangeCanvasNodes, type AgentArrangeLayout } from "./agent-canvas-arrange";
+import { AGENT_ARRANGE_LAYOUTS, arrangeCanvasNodes, arrangeNodeSize, type AgentArrangeLayout } from "./agent-canvas-arrange";
 import type { AgentCanvasActionName, AgentImageToolName, AgentPlanSchemaIssue } from "./agent-plan-schema";
 import { cleanCanvasNodePrompt } from "./agent-run-task-input";
+import { destructiveConfirmationText, updateNodeRisk } from "./agent-tool-risk";
 
 export type AgentCanvasAction = {
     action: AgentCanvasActionName;
@@ -26,7 +27,8 @@ export type AgentCanvasAction = {
     layout?: AgentArrangeLayout;
 };
 
-export type AgentCanvasDeleteConfirmation = { digest: string; nodes: Array<{ id: string; ref?: string; title: string; type: string }> };
+/** 破坏性操作确认（删除 / 覆盖用户自己的节点）。nodes[].action 缺省为 delete（旧数据）。 */
+export type AgentCanvasDeleteConfirmation = { digest: string; nodes: Array<{ id: string; ref?: string; title: string; type: string; action?: "delete" | "overwrite" }> };
 
 export type AgentCanvasActionPlan = {
     ops: Array<Record<string, unknown>>;
@@ -115,8 +117,11 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
     const plan: AgentCanvasActionPlan = { ops: [], readSummaries: [], imageTools: [] };
     if (!actions?.length) return { issues, plan };
     const refs = canvasNodeRefs(snapshot);
+    const selected = new Set(agentRunCanvasSnapshot(snapshot).selectedNodeIds);
     const createdIds = new Map<number, string>();
     const deleteNodes: AgentCanvasDeleteConfirmation["nodes"] = [];
+    // 已有节点占的位置：模型给的 create_node 坐标压在已有节点上时（实测分镜表落在 (0,300) 压住创意简报）往下挪到空处。
+    const occupied = Array.from(refs.nodes.values()).flatMap((node) => (Number.isFinite(node.x) && Number.isFinite(node.y) ? [{ x: node.x!, y: node.y!, ...arrangeNodeSize(node) }] : []));
     const issue = (index: number, field: string, code: AgentPlanSchemaIssue["code"], message: string) => issues.push({ path: `$.canvasActions[${index}]${field ? `.${field}` : ""}`, code, message });
     const resolveList = (index: number, field: "nodeIds", values: string[] | undefined, min: number, max = Infinity) => {
         const list = values || [];
@@ -160,7 +165,7 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
                     id,
                     nodeType: action.nodeType || "text",
                     title: action.title?.trim() || undefined,
-                    ...(action.position ? { position: { x: Math.round(action.position.x), y: Math.round(action.position.y) } } : {}),
+                    ...(action.position ? { position: freeCreatePosition(action.position, action.nodeType || "text", occupied) } : {}),
                     metadata: { agentRunId: runId, agentCreated: true, ...(action.content ? { content: action.content, prompt: action.content } : {}) },
                 });
                 break;
@@ -171,6 +176,9 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
                 const node = id ? refs.nodes.get(id) : undefined;
                 if (node && action.content !== undefined && node.type !== "text") issue(index, "content", "invalid", `节点 ${node.ref} 是 ${node.type}，只有文本节点可以改 content；改图请用 deliverables 或 image_tool`);
                 if (id) plan.ops.push({ type: "update_node", id, ...(action.title?.trim() ? { patch: { title: action.title.trim() } } : {}), ...(action.content !== undefined ? { metadata: { content: action.content, prompt: action.content } } : {}) });
+                // 覆盖用户自己的、本轮没选中的节点正文：破坏性，和删除一样先请用户确认。
+                if (id && node && !deleteNodes.some((item) => item.id === id) && updateNodeRisk({ node, changesContent: action.content !== undefined, selected: selected.has(id) }) === "destructive")
+                    deleteNodes.push({ id, ref: node.ref, title: node.title || node.label || node.ref || id, type: node.type, action: "overwrite" });
                 break;
             }
             case "delete_nodes": {
@@ -182,7 +190,7 @@ export function planCanvasActions(actions: AgentCanvasAction[] | undefined, snap
                     if (!node) return;
                     const expected = node.title || node.label || node.ref || id;
                     if (titles[itemIndex] !== undefined && titles[itemIndex]!.trim() !== expected) issues.push({ path: `$.canvasActions[${index}].confirmNodeTitles[${itemIndex}]`, code: "invalid", message: `节点 ${node.ref} 在画布上的名称是「${expected}」，不是「${titles[itemIndex]}」；请核对后再删除` });
-                    deleteNodes.push({ id, ref: node.ref, title: expected, type: node.type });
+                    deleteNodes.push({ id, ref: node.ref, title: expected, type: node.type, action: "delete" });
                 });
                 if (ids.length) plan.ops.push({ type: "delete_node", ids });
                 break;
@@ -264,13 +272,16 @@ function readSummary(node: AgentRunCanvasSnapshotNode) {
 }
 
 export function deleteConfirmationDigest(runId: string, nodes: AgentCanvasDeleteConfirmation["nodes"]) {
+    // 只有删除时摘要与旧版一致；含覆盖时把操作类型一并绑定。
+    const overwrite = nodes.some((node) => node.action === "overwrite");
     return createHash("sha256")
-        .update(JSON.stringify([runId, nodes.map((node) => [node.id, node.title])]))
+        .update(JSON.stringify([runId, nodes.map((node) => (overwrite ? [node.id, node.title, node.action || "delete"] : [node.id, node.title]))]))
         .digest("hex")
         .slice(0, 32);
 }
 
 export function deleteConfirmationText(confirmation: AgentCanvasDeleteConfirmation) {
+    if (confirmation.nodes.some((node) => node.action === "overwrite")) return destructiveConfirmationText(confirmation.nodes.map((node) => ({ title: node.title, action: node.action || "delete" })));
     return `将删除 ${confirmation.nodes.length} 个节点：${confirmation.nodes.map((node) => `「${node.title}」`).join("、")}。删除后可用撤销恢复，确认后才会执行。`;
 }
 
@@ -282,3 +293,18 @@ export const IMAGE_TOOL_LABELS: Record<AgentImageToolName, string> = {
     split_layers: "智能分层",
     reverse_prompt: "反推提示词",
 };
+
+const CREATE_NODE_GAP = 48;
+
+/** create_node 的落点：与已有节点（及本批先建的节点）重叠时沿纵向往下挪到第一个空处；不重叠原样返回。会把结果记进 occupied。 */
+export function freeCreatePosition(position: { x: number; y: number }, nodeType: string, occupied: Array<{ x: number; y: number; width: number; height: number }>) {
+    const size = arrangeNodeSize({ id: "", type: nodeType });
+    const rect = { x: Math.round(position.x), y: Math.round(position.y), ...size };
+    for (let guard = 0; guard < 200; guard += 1) {
+        const hit = occupied.find((item) => rect.x < item.x + item.width && rect.x + rect.width > item.x && rect.y < item.y + item.height && rect.y + rect.height > item.y);
+        if (!hit) break;
+        rect.y = Math.round(hit.y + hit.height + CREATE_NODE_GAP);
+    }
+    occupied.push(rect);
+    return { x: rect.x, y: rect.y };
+}

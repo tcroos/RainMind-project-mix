@@ -1,10 +1,11 @@
 import { normalizeCreativeFoundation, normalizeCreativeReview, type CreativeReview } from "@/lib/creative-agent-contract";
 import type { CreativeGenerationMode } from "@/lib/creative-runtime-contract";
 import type { TextPlanningProtocol } from "./text-planning-runtime";
+import type { TokenUsage } from "./agent-token-usage";
 import { validateAgentPlan, validateAgentPlanGenerationMode, type AgentPlan } from "./agent-run-validation";
 import { stripNullFields } from "./agent-plan-schema";
 
-export type AgentFunctionCallResult = { arguments: string; protocol?: TextPlanningProtocol; elapsedMs?: number; pointsCost?: number; pointsRemaining?: number; pointsRecordId?: string; transport?: "stream" | "complete"; fallbackReason?: string };
+export type AgentFunctionCallResult = { arguments: string; protocol?: TextPlanningProtocol; elapsedMs?: number; pointsCost?: number; pointsRemaining?: number; pointsRecordId?: string; transport?: "stream" | "complete"; fallbackReason?: string; /** 上游返回的 token 用量（没有时缺省，由调用方估算） */ usage?: TokenUsage };
 
 /**
  * The planner model answered, but its plan failed validation. Carries whether the planning charge was refunded so the
@@ -50,9 +51,16 @@ export async function parseAgentPlanCall(
     try {
         const raw = parsePlanArguments(call.arguments, conversationFallback);
         const conversation = Boolean(conversationFallback) || raw.intent === "conversation";
-        const objective = conversationFallback?.objective || (typeof raw.objective === "string" && raw.objective.trim() ? raw.objective : "普通对话");
+        // 模型偶尔漏填 objective（严格 schema 下仍会发生）：生成计划用简报目标 / 回复首句兜底，不因此整轮作废。
+        const briefObjective = raw.foundation && typeof raw.foundation === "object" ? (raw.foundation as { brief?: { objective?: unknown } }).brief?.objective : undefined;
+        const fallbackObjective = typeof briefObjective === "string" && briefObjective.trim() ? briefObjective.trim() : typeof raw.reply === "string" && raw.reply.trim() ? raw.reply.trim().split(/[。！!\n]/u)[0]!.slice(0, 120) : "";
+        const objective = conversationFallback?.objective || (typeof raw.objective === "string" && raw.objective.trim() ? raw.objective : fallbackObjective || (conversation ? "普通对话" : ""));
+        // 决策摘要只是展示用：缺 label / value / reason 的条目直接丢掉，不因此让整轮计划作废（实测插话重规划时出现过空 value）。
+        const decisions = Array.isArray(raw.decisions) ? raw.decisions.filter((item) => { const entry = item as Record<string, unknown> | null; return Boolean(entry && [entry.label, entry.value, entry.reason].every((field) => typeof field === "string" && field.trim())); }) : raw.decisions;
         const plan: unknown = {
             ...raw,
+            ...(Array.isArray(raw.decisions) ? { decisions } : {}),
+            objective,
             ...(options?.allowProjectHandoff === false ? { projectHandoff: undefined } : {}),
             ...(conversation
                 ? {
