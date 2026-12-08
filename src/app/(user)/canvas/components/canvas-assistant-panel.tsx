@@ -439,6 +439,8 @@ export function CanvasAssistantPanel({
                 assetIds: [],
                 skillIds: skillId ? [skillId] : [],
                 modelIds: smartPlanning ? [] : selectedModelIds,
+                // 面板关掉「智能规划」并选了模型 = 用户显式要求直选，保持原有绕过规划语义（没选模型时不能绕过）。
+                ...(smartPlanning || !selectedModelIds.length ? {} : { bypassPlanning: true }),
                 preferences: generationPreferences.mode ? generationPreferences : undefined,
                 ...resolveCanvasAgentRunBudget(session.budgetPoints, defaultBudget),
                 riskPolicy: canvasAgentRunRiskPolicy(session.riskPolicy),

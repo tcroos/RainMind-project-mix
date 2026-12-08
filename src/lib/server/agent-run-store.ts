@@ -166,6 +166,10 @@ export type AgentRun = {
     referencedAssetIds: string[];
     selectedSkillIds?: string[];
     requestedModelIds?: string[];
+    /** 本轮指定的规划（对话）模型；不填用后台默认文本模型。只影响规划，不影响生成模型。 */
+    plannerModelId?: string;
+    /** 明确要求绕过智能规划、按原话直接用 requestedModelIds 生成（旧「直选模型」语义）。 */
+    bypassPlanning?: boolean;
     requestedImageSize?: string;
     generationPreferences?: CreativeGenerationPreferences;
     /** 会话级「自动执行」：计价任务合计不超过阈值时跳过报价确认（删除 / 覆盖等破坏性操作始终要确认）。 */
@@ -304,6 +308,8 @@ export async function createAgentRun(userId: string, input: CreativeRunRequest) 
         referencedAssetIds: input.assetIds,
         selectedSkillIds: input.skillIds,
         ...(input.modelIds.length ? { requestedModelIds: input.modelIds } : {}),
+        ...(input.plannerModelId ? { plannerModelId: input.plannerModelId } : {}),
+        ...(input.bypassPlanning ? { bypassPlanning: true } : {}),
         ...(input.preferences ? { generationPreferences: input.preferences } : {}),
         ...(input.budgetPoints ? { budget: { limitPoints: input.budgetPoints, source: input.budgetSource || "default" } } : {}),
         ...(input.riskPolicy ? { riskPolicy: input.riskPolicy } : {}),

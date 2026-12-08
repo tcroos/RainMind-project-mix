@@ -38,6 +38,8 @@ type PendingCreateSubmission = {
     assetIds: string[];
     skillIds: string[];
     modelIds: string[];
+    plannerModelId?: string;
+    bypassPlanning?: boolean;
     preferences?: CreativeGenerationPreferences;
     temporaryUserId: string;
     temporaryAssistantId: string;
@@ -48,6 +50,10 @@ type CreateSubmitOptions = {
     assetIds?: string[];
     skillIds?: string[];
     modelIds?: string[];
+    /** 本轮指定的规划（对话）模型；不传用后台默认文本模型。 */
+    plannerModelId?: string;
+    /** 明确要求绕过智能规划、按原话直接用 modelIds 生成。 */
+    bypassPlanning?: boolean;
     preferences?: CreativeGenerationPreferences;
 };
 
@@ -390,6 +396,8 @@ export function useCreateAgent() {
                     assetIds: snapshot.assetIds,
                     skillIds: snapshot.skillIds,
                     modelIds: snapshot.modelIds,
+                    ...(snapshot.plannerModelId ? { plannerModelId: snapshot.plannerModelId } : {}),
+                    ...(snapshot.bypassPlanning ? { bypassPlanning: true } : {}),
                     preferences: snapshot.preferences,
                 });
                 const run = created.run;
@@ -460,6 +468,8 @@ export function useCreateAgent() {
                 assetIds,
                 skillIds: options?.skillIds || [],
                 modelIds: options?.modelIds || [],
+                ...(options?.plannerModelId ? { plannerModelId: options.plannerModelId } : {}),
+                ...(options?.bypassPlanning ? { bypassPlanning: true } : {}),
                 preferences,
                 temporaryUserId,
                 temporaryAssistantId,

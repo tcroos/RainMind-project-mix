@@ -216,7 +216,7 @@ describe("executeAgentRun backend settings", () => {
     });
 
     it("runs an explicitly selected generation model without a default text model", async () => {
-        mocks.run = runFixture({ surface: "chat", projectId: undefined, prompt: "生成商品主图", requestedModelIds: ["image-model"] });
+        mocks.run = runFixture({ surface: "chat", projectId: undefined, prompt: "生成商品主图", requestedModelIds: ["image-model"], bypassPlanning: true });
         mocks.getCreativeConversationContext.mockResolvedValue({
             summary: "同一商品使用红色包装",
             summaryThroughSequence: 1,
@@ -248,7 +248,7 @@ describe("executeAgentRun backend settings", () => {
     });
 
     it("creates Canvas plan nodes when a generation model is selected explicitly", async () => {
-        mocks.run = runFixture({ surface: "canvas", prompt: "生成商品主图", requestedModelIds: ["image-model"] });
+        mocks.run = runFixture({ surface: "canvas", prompt: "生成商品主图", requestedModelIds: ["image-model"], bypassPlanning: true });
         mocks.getAuthSettings.mockResolvedValue(settings("image-model", "image-channel"));
 
         await executeAgentRun(mocks.run, "http://localhost", "session=test");
@@ -258,6 +258,56 @@ describe("executeAgentRun backend settings", () => {
             ops: expect.arrayContaining([expect.objectContaining({ type: "add_node", id: "task-agent-run-0", nodeType: "task" }), expect.objectContaining({ type: "add_node", id: "output-agent-run-0-0", nodeType: "image" })]),
         });
         expect(mocks.run?.status).toBe("completed");
+    });
+
+    it("keeps planning when a generation model is selected without an explicit bypass", async () => {
+        mocks.run = runFixture({ surface: "chat", projectId: undefined, prompt: "生成商品主图", requestedModelIds: ["image-model"] });
+        mocks.getAuthSettings.mockResolvedValue(settings("image-model", "image-channel"));
+        const plan = canvasPlan("image-model");
+        mocks.fetchInternalApi.mockImplementation(async (url: string, init?: RequestInit) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] });
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        // 选了生成模型但没有 bypassPlanning：必须真的调用规划模型，而不是走 directAgentPlan。
+        expect(mocks.fetchInternalApi.mock.calls.some(([url]) => String(url).endsWith("/chat/completions") || String(url).endsWith("/responses"))).toBe(true);
+        expect(mocks.run?.plannerAudit).toMatchObject({ mode: "model" });
+    });
+
+    it("uses the explicitly requested planner model instead of the default text model", async () => {
+        mocks.run = runFixture({ surface: "chat", projectId: undefined, prompt: "生成商品主图", plannerModelId: "planner-two" });
+        const nextSettings = settings("image-model", "image-channel") as unknown as {
+            systemChannels: Array<Record<string, unknown>>;
+            logicalModels: Array<Record<string, unknown>>;
+        };
+        nextSettings.systemChannels.push({ id: "planner-two-channel", name: "规划二", enabled: true, baseUrl: "https://api.example.com/v1", apiKey: "planner-two-secret", models: ["vendor/planner-two"] });
+        nextSettings.logicalModels.push({ id: "planner-two", name: "规划二", capability: "text", enabled: true, bindings: [{ id: "planner-two-binding", channelId: "planner-two-channel", upstreamModel: "vendor/planner-two", enabled: true, priority: 1 }] });
+        mocks.getAuthSettings.mockResolvedValue(nextSettings as never);
+        const plan = canvasPlan("image-model");
+        mocks.fetchInternalApi.mockImplementation(async (url: string) => {
+            if (url.endsWith("/responses")) return new Response("unsupported endpoint", { status: 404 });
+            if (url.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] });
+            throw new Error(`unexpected request: ${url}`);
+        });
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        const planningCall = mocks.fetchInternalApi.mock.calls.find(([url]) => String(url).endsWith("/chat/completions"));
+        expect(planningCall).toBeDefined();
+        expect(mocks.run?.plannerAudit).toMatchObject({ mode: "model", logicalModelId: "planner-two" });
+    });
+
+    it("fails clearly when the requested planner model has no usable channel", async () => {
+        mocks.run = runFixture({ surface: "chat", projectId: undefined, prompt: "生成商品主图", plannerModelId: "missing-planner" });
+        mocks.getAuthSettings.mockResolvedValue(settings("image-model", "image-channel"));
+
+        await executeAgentRun(mocks.run, "http://localhost", "session=test");
+
+        expect(mocks.fetchInternalApi.mock.calls.some(([url]) => String(url).endsWith("/chat/completions") || String(url).endsWith("/responses"))).toBe(false);
+        expect(mocks.run?.status).toBe("failed");
     });
 
     it("does not complete the run when it is paused during a parallel batch", async () => {
