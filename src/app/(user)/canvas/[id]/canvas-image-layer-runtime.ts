@@ -2,7 +2,7 @@ import { isGenerationTaskNeedsReviewError } from "@/services/api/generation-task
 import type { UploadedImage } from "@/services/image-storage";
 import type { ReferenceImage } from "@/types/image";
 import type { CanvasImageDecomposition, CanvasImageLayerCandidate } from "@/lib/canvas-image-decomposition";
-import { CanvasNodeType, type CanvasNodeData } from "../types";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "../types";
 import { findFreeNodePosition } from "../utils/canvas-agent-ops";
 import { NODE_STATUS_ERROR, NODE_STATUS_LOADING } from "./canvas-page-elements";
 import { pauseCanvasGenerationReview } from "./canvas-generation-review";
@@ -72,6 +72,19 @@ export function canvasEcommerceBackgroundPrompt(decomposition: CanvasImageDecomp
     const preserved = decomposition.backgroundPreservedVisuals.length ? `必须保留这些背景视觉：${decomposition.backgroundPreservedVisuals.join("、")}。` : "";
     const background = decomposition.backgroundDescription ? `背景应延续：${decomposition.backgroundDescription}。` : "";
     return `基于这张完整主图生成干净背景，移除这些独立前景元素：${elements}。自然补全所有被遮挡区域，保持原图背景、构图、光线、色彩和完整尺寸，不得把已移除元素重新画回。${preserved}${background}`;
+}
+
+/** 分层任务节点在 setNodes 之后、下一次渲染之前就要启动生成；提交守卫读的是 nodesRef，
+ * 不先同步写入的话守卫会判定「目标节点已删除」而静默放弃全部任务（节点永远停在「生成中」）。 */
+export function syncCanvasLayerTaskRefs(
+    refs: { nodesRef: { current: CanvasNodeData[] }; connectionsRef: { current: CanvasConnection[] } },
+    taskNodes: readonly CanvasNodeData[],
+    taskConnections: readonly CanvasConnection[],
+) {
+    const nodeIds = new Set(refs.nodesRef.current.map((item) => item.id));
+    const connectionIds = new Set(refs.connectionsRef.current.map((item) => item.id));
+    refs.nodesRef.current = [...refs.nodesRef.current, ...taskNodes.filter((item) => !nodeIds.has(item.id))];
+    refs.connectionsRef.current = [...refs.connectionsRef.current, ...taskConnections.filter((item) => !connectionIds.has(item.id))];
 }
 
 export async function runCanvasImageLayerTaskBatch<TPlan, TResult>(plans: readonly TPlan[], source: ReferenceImage, execute: (plan: TPlan, source: ReferenceImage) => Promise<TResult>) {
