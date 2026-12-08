@@ -198,11 +198,13 @@ test("creative workspaces remain usable without horizontal overflow in light and
             await page.getByRole("button", { name: "关闭提示词组装" }).click();
             await page.locator('[data-node-id="responsive-image"]').click({ position: { x: 32, y: 32 } });
             await page.getByRole("button", { name: "放大提示词输入" }).click();
-            const promptDialog = page.getByRole("dialog", { name: "编辑提示词" });
+            /* 放大编辑现为无标题 Modal（canvas-prompt-editor-modal），内嵌同一 CanvasNodePromptPanel：输入框「节点提示词」，收起键「收起提示词面板」 */
+            const promptDialog = page.getByRole("dialog").filter({ has: page.locator('[data-canvas-prompt-editor="expanded"]') });
             await expect(promptDialog).toBeVisible();
             await expectDialogWithinViewport(promptDialog);
-            await expect.poll(() => promptDialog.getByRole("textbox", { name: "提示词编辑器" }).evaluate((element) => document.activeElement === element)).toBe(true);
-            await promptDialog.getByRole("button", { name: "收起提示词输入" }).click();
+            await expect.poll(() => promptDialog.getByRole("textbox", { name: "节点提示词" }).evaluate((element) => document.activeElement === element)).toBe(true);
+            await promptDialog.getByRole("button", { name: "收起提示词面板" }).click();
+            await expect(promptDialog).toBeHidden();
             const interactionMode = page.locator("[data-canvas-surface]");
             if ((await interactionMode.getAttribute("data-canvas-interaction-mode")) === "pan") {
                 await page.getByRole("button", { name: "切换到框选模式" }).click();
