@@ -13,7 +13,14 @@ import type { CreativeReview } from "@/lib/creative-agent-contract";
 import type { AgentRun, AgentRunTask } from "./agent-run-store";
 import { reviewCorrection } from "./agent-run-execution-helpers";
 
-export const MAX_REVIEW_CORRECTION_ROUNDS = 1;
+/** 复盘自纠偏轮数上限：默认 1（第二次仍不通过就照常完成并展示建议）；可用环境变量放宽。 */
+function boundedCorrectionRounds(value: string | undefined) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return 1;
+    return Math.min(3, Math.max(0, Math.floor(parsed)));
+}
+
+export const MAX_REVIEW_CORRECTION_ROUNDS = boundedCorrectionRounds(process.env.VOZEB_PRO_AGENT_REVIEW_CORRECTION_ROUNDS);
 /** 拼在执行提示词后的复盘修正段落标记；publicPromptFromExecutionPrompt 以它为边界，不把修正要求当成用户可见提示词。 */
 export const REVIEW_CORRECTION_MARKER = "\n\n复盘修正要求：";
 
