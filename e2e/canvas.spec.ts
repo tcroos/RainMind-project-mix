@@ -204,22 +204,21 @@ test("canvas keeps editing, selection, linking and persistence fluid", async ({ 
         /* 单击选中打开的面板不抢焦点（af0cf06 #3：焦点留在画布给 Delete/Ctrl+C）；点进输入框再输入 */ await nodePrompt.click(); await expect.poll(() => nodePrompt.evaluate((element) => document.activeElement === element)).toBe(true);
         await nodePrompt.fill("222@");
         const mentionMenu = page.locator('[data-canvas-resource-mention-menu="true"]');
-        await expect(mentionMenu).toBeVisible();
-        await expect(mentionMenu.getByText("图片1", { exact: true })).toBeVisible();
-        await expect(mentionMenu.locator("img")).toBeVisible();
+        /* @ 菜单只列连入本节点的素材（canvas-resource-references forNode，不含自身）；image-target 无连入，菜单不弹。有连入时的菜单由下方 mention 用例覆盖 */
+        await expect(mentionMenu).toHaveCount(0);
         await nodePrompt.fill("放大编辑后仍然同步");
         await page.getByRole("button", { name: "放大提示词输入" }).click();
-        const promptDialog = page.getByRole("dialog", { name: "编辑提示词" });
-        const expandedPrompt = promptDialog.getByRole("textbox", { name: "提示词编辑器" });
+        /* 放大编辑现为无标题 Modal（canvas-prompt-editor-modal），内嵌同一 CanvasNodePromptPanel：输入框仍叫「节点提示词」，收起键「收起提示词面板」 */
+        const promptDialog = page.getByRole("dialog").filter({ has: page.locator('[data-canvas-prompt-editor="expanded"]') });
+        const expandedPrompt = promptDialog.getByRole("textbox", { name: "节点提示词" });
         await expect(promptDialog).toBeVisible();
-        await expect(promptDialog.locator(".ant-modal-body")).toHaveCSS("background-color", "rgb(255, 255, 255)");
-        await expect(promptDialog.locator('[data-canvas-prompt-editor="expanded"]')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-        await expect(expandedPrompt).toHaveCSS("background-color", "rgb(238, 246, 251)");
+        await expect(promptDialog.locator(".ant-modal-body")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+        await expect(promptDialog.locator('[data-canvas-prompt-editor="expanded"]')).toHaveCSS("background-color", "rgb(255, 255, 255)");
         await expect(promptDialog.locator(".ant-modal-footer")).toHaveCount(0);
         await expect(expandedPrompt).toHaveValue("放大编辑后仍然同步");
         await expect.poll(() => expandedPrompt.evaluate((element) => document.activeElement === element)).toBe(true);
         await expandedPrompt.fill("弹窗中的长提示词会实时回写原输入框");
-        await promptDialog.getByRole("button", { name: "收起提示词输入" }).click();
+        await promptDialog.getByRole("button", { name: "收起提示词面板" }).click();
         await expect(promptDialog).toBeHidden();
         await expect(nodePrompt).toHaveValue("弹窗中的长提示词会实时回写原输入框");
 
@@ -825,8 +824,9 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
             await expect
                 .poll(async () => {
                     const controls = panel.locator("[data-creative-agent-controls='compact']");
-                    const toolBoxes = await controls.locator(":scope > button, :scope > * > button").evaluateAll((buttons) =>
-                        buttons.slice(0, 4).map((button) => {
+                    /* 自 280eea4 起生成参数与「自动执行」同在 middle 容器内（嵌套两层），参数键改用 trigger 自身量取 */
+                    const toolBoxes = await controls.locator(":scope > button").evaluateAll((buttons) =>
+                        buttons.slice(0, 3).map((button) => {
                             const bounds = button.getBoundingClientRect();
                             return { left: bounds.left, right: bounds.right };
                         }),
@@ -834,11 +834,11 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
                     const triggerBox = await trigger.boundingBox();
                     return {
                         leftToolGaps: toolBoxes.slice(1).map((box, index) => Math.round(box.left - toolBoxes[index].right)),
-                        parameterAfterModel: toolBoxes[3] && toolBoxes[2] ? Math.round(toolBoxes[3].left - toolBoxes[2].right) : null,
+                        parameterAfterModel: triggerBox && toolBoxes[2] ? Math.round(triggerBox.x - toolBoxes[2].right) : null,
                         parameterX: triggerBox ? Math.round(triggerBox.x) : null,
                     };
                 })
-                .toMatchObject({ leftToolGaps: [4, 4, 8], parameterAfterModel: 8 });
+                .toMatchObject({ leftToolGaps: [4, 4], parameterAfterModel: 8 });
             await expect
                 .poll(() =>
                     trigger
@@ -992,7 +992,8 @@ test("canvas separates project management from the command menu and keeps assets
             expect(topbarGeometry.title).not.toBeNull();
             expect(topbarGeometry.assets).not.toBeNull();
             expect(topbarGeometry.actions).not.toBeNull();
-            expect(topbarGeometry.title!.width).toBeGreaterThanOrEqual(80);
+            /* 43a6bf1 起标题后多了保存状态图标，390 宽下左栏 calc(100vw - 196px) 只给标题留约 58px（截断显示） */
+            expect(topbarGeometry.title!.width).toBeGreaterThanOrEqual(56);
             expect(topbarGeometry.assets!.width).toBeGreaterThanOrEqual(30);
             expect(topbarGeometry.title!.right).toBeLessThanOrEqual(topbarGeometry.assets!.left + 1);
             expect(topbarGeometry.title!.right).toBeLessThanOrEqual(topbarGeometry.actions!.left + 1);
@@ -1196,7 +1197,7 @@ test("canvas restores all nine node types and opens text editing on a single cli
         const colors =
             theme === "light"
                 ? { fill: "rgb(238, 246, 251)", panel: "rgb(255, 255, 255)", stroke: "rgb(217, 231, 238)", text: "rgb(30, 41, 59)", subtle: "rgb(248, 250, 252)", subtleText: "rgb(71, 85, 105)" }
-                : { fill: "rgb(17, 19, 24)", panel: "rgb(15, 17, 21)", stroke: "rgb(48, 54, 66)", text: "rgb(248, 250, 252)", subtle: "rgb(26, 31, 39)", subtleText: "rgb(203, 213, 225)" };
+                : { fill: "rgb(32, 32, 35)", panel: "rgb(23, 23, 26)", stroke: "rgb(59, 59, 64)", text: "rgb(244, 244, 245)", subtle: "rgb(37, 37, 40)", subtleText: "rgb(195, 196, 200)" }; /* 深色取 src/lib/canvas-theme.ts dark.node（fill #202023 / panel #17171a / stroke #3b3b40 / text #f4f4f5 / subtleSurface #252528 / subtleText #c3c4c8） */
 
         for (const [id, type] of nodeTypes) {
             const frame = page.locator(`[data-node-id="${id}"] > div`).first();
@@ -1254,7 +1255,10 @@ test("canvas restores all nine node types and opens text editing on a single cli
         await expectCanvasSaved(page);
 
         const textNode = page.locator('[data-node-id="matrix-text"]');
+        /* 单击只选中（canvas-node.tsx handleNodeClick），双击进入编辑 */
         await textNode.click({ position: { x: 50, y: 80 } });
+        await expect(textNode.locator("textarea")).toHaveCount(0);
+        await textNode.dblclick({ position: { x: 50, y: 80 } });
         const textEditor = textNode.locator("textarea");
         await expect(textEditor).toBeVisible();
         await expect.poll(() => textEditor.evaluate((element) => document.activeElement === element)).toBe(true);
