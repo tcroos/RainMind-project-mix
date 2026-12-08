@@ -651,6 +651,7 @@ ALTER TABLE point_records ADD COLUMN IF NOT EXISTS permanent_balance_after numer
 ALTER TABLE point_records ADD COLUMN IF NOT EXISTS daily_balance_after numeric(18, 2) NOT NULL DEFAULT 0;
 ALTER TABLE point_records ADD COLUMN IF NOT EXISTS idempotency_key text;
 ALTER TABLE point_records ADD COLUMN IF NOT EXISTS request_fingerprint text;
+ALTER TABLE point_records ADD COLUMN IF NOT EXISTS internal_charge_context text;
 ALTER TABLE point_records ADD COLUMN IF NOT EXISTS source_record_id text;
 ALTER TABLE point_records ADD COLUMN IF NOT EXISTS source_date date;
 UPDATE point_records

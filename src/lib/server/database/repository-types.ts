@@ -170,6 +170,7 @@ export type PointRecord = {
     model?: string;
     idempotencyKey?: string;
     requestFingerprint?: string;
+    internalChargeContext?: string;
     sourceRecordId?: string;
     sourceDate?: string;
     createdAt: string;

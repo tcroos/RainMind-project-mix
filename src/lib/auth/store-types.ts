@@ -495,6 +495,7 @@ export type PublicPointRecord = {
 
 export type StoredPointRecord = PublicPointRecord & {
     requestFingerprint?: string;
+    internalChargeContext?: string;
 };
 
 export type StoredDailyPlanPointWallet = {

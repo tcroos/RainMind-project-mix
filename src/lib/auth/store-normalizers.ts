@@ -901,6 +901,7 @@ export function normalizePointRecord(value: Partial<StoredPointRecord>): StoredP
         model: typeof value.model === "string" ? value.model.slice(0, 160) : undefined,
         idempotencyKey: normalizeOptionalText(value.idempotencyKey, 200),
         requestFingerprint: typeof value.requestFingerprint === "string" && /^[a-f0-9]{64}$/i.test(value.requestFingerprint.trim()) ? value.requestFingerprint.trim().toLowerCase() : undefined,
+        ...(value.internalChargeContext ? { internalChargeContext: value.internalChargeContext } : {}),
         sourceRecordId: normalizeOptionalText(value.sourceRecordId, 120),
         sourceDate: normalizeDate(value.sourceDate) || undefined,
         createdAt: value.createdAt || new Date().toISOString(),

@@ -2,15 +2,147 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { emptyDb } from "@/lib/auth/store-normalizers";
 import { readAuthDb, writeAuthDb } from "@/lib/auth/store-repository";
 import type { AuthDatabase, EntitlementPlan, StoredUser } from "@/lib/auth/store-types";
 
-import { consumePoints, creditPermanentPoints, getPointsWalletSnapshot, refundPoints } from "./points-wallet-service";
+import { chargeInternalPoints, consumePoints, creditPermanentPoints, getPointsWalletSnapshot, PointsWalletConflictError, refundInternalPoints, refundPoints } from "./points-wallet-service";
 import { consumeUserPoints, refundUserPoints } from "@/lib/auth/store-actions";
+import { GET as balance } from "@/app/api/internal/billing/balance/route";
+import { POST as charge } from "@/app/api/internal/billing/charge/route";
+import { POST as terminalRefund } from "@/app/api/internal/billing/refund/route";
 import { writeJsonDataFile } from "./data-adapter";
+
+const billingSecret = "test-secret-for-billing-32-bytes-long";
+function requestFor(operation: string, body?: object, secret = billingSecret) {
+    return new Request(`http://localhost/api/internal/billing/${operation}`, {
+        method: body ? "POST" : "GET",
+        body: body && JSON.stringify(body),
+        headers: { "x-internal-billing-secret": secret },
+    });
+}
+
+describe("internal terminal settlement", () => {
+    const request = { userId: "user-one", model: "studio-video", usageKind: "video" as const, description: "studio", idempotencyKey: "charge", now: at("2026-07-22T15:59:00Z") };
+    const refund = { ...request, idempotencyKey: "refund", sourceIdempotencyKey: "charge" };
+
+    it.each([
+        [10, 0, 4, 4, 0], [0, 10, 6, 0, 6], [4, 6, 4, 4, 0], [4, 6, 6, 4, 2], [4, 6, 10, 4, 6],
+        [4.09, 5.91, 6.21, 4.09, 2.12],
+    ])("splits permanent %s and daily %s for a refund of %s", async (permanentPoints, dailyPoints, amount, permanentRefunded, dailyRefunded) => {
+        await seedWallet({ permanentPoints, dailyPoints });
+        await chargeInternalPoints({ ...request, amount: 10 });
+        expect(await refundInternalPoints({ ...refund, amount })).toMatchObject({ requestedAmount: amount, refundedAmount: amount, permanentRefunded, dailyRefunded, expiredDailyAmount: 0 });
+        expect(await getPointsWalletSnapshot(request.userId, request)).toMatchObject({ permanentPoints: permanentRefunded, dailyPoints: dailyRefunded });
+    });
+
+    it("replays the original cross-day result and distinguishes mismatched keys and requests", async () => {
+        await seedWallet({ permanentPoints: 4, dailyPoints: 6 });
+        await chargeInternalPoints({ ...request, amount: 10 });
+        const input = { ...refund, amount: 6, now: at("2026-07-22T16:01:00Z") };
+        const first = await refundInternalPoints(input);
+        expect(first).toEqual({ requestedAmount: 6, refundedAmount: 4, permanentRefunded: 4, dailyRefunded: 0, expiredDailyAmount: 2, recordId: expect.any(String) });
+        expect(await refundInternalPoints({ ...input, now: at("2026-07-24T16:01:00Z") })).toEqual(first);
+        for (const different of [{ amount: 4 }, { userId: "unknown" }, { sourceIdempotencyKey: "unknown" }, { idempotencyKey: "different" }]) {
+            await expect(refundInternalPoints({ ...input, ...different })).rejects.toBeInstanceOf(PointsWalletConflictError);
+        }
+        expect((await readAuthDb()).pointRecords.filter((row) => row.type === "refund")).toHaveLength(1);
+    });
+
+    it("does not refund into a replacement wallet that has space", async () => {
+        await seedWallet({ permanentPoints: 4, dailyPoints: 6, freeDailyPoints: 6 });
+        await chargeInternalPoints({ ...request, amount: 10 });
+        const db = await readAuthDb();
+        db.users[0].planId = "free";
+        await writeAuthDb(db);
+        await chargeInternalPoints({ ...request, idempotencyKey: "replacement", amount: 3 });
+        expect(await refundInternalPoints({ ...refund, amount: 6 })).toMatchObject({ permanentRefunded: 4, dailyRefunded: 0, expiredDailyAmount: 2 });
+        expect((await getPointsWalletSnapshot(request.userId, request)).dailyPoints).toBe(3);
+    });
+
+    it("restores only the remaining capacity of the original grant", async () => {
+        await seedWallet({ permanentPoints: 4, dailyPoints: 6 });
+        await chargeInternalPoints({ ...request, amount: 10 });
+        const db = await readAuthDb();
+        db.settings.entitlements.plans.find((item) => item.id === "pro")!.dailyPoints = 1;
+        await writeAuthDb(db);
+        expect(await refundInternalPoints({ ...refund, amount: 6 })).toMatchObject({ refundedAmount: 5, permanentRefunded: 4, dailyRefunded: 1, expiredDailyAmount: 1 });
+    });
+
+    it("does not restore into a new grant after switching away and back on the same day", async () => {
+        await seedWallet({ permanentPoints: 4, dailyPoints: 6, freeDailyPoints: 6 });
+        await chargeInternalPoints({ ...request, now: at("2026-07-22T08:00:00Z"), amount: 10 });
+        for (const [planId, hour] of [["free", "09"], ["pro", "10"]] as const) {
+            const db = await readAuthDb();
+            db.users[0].planId = planId;
+            await writeAuthDb(db);
+            await chargeInternalPoints({ ...request, now: at(`2026-07-22T${hour}:00:00Z`), amount: 3, idempotencyKey: `swap-${planId}` });
+        }
+        expect(await refundInternalPoints({ ...refund, amount: 6 })).toMatchObject({ refundedAmount: 4, dailyRefunded: 0, expiredDailyAmount: 2 });
+    });
+
+    it("makes a zero-credit cross-day refund terminal and replayable", async () => {
+        await seedWallet({ permanentPoints: 0, dailyPoints: 10 });
+        await chargeInternalPoints({ ...request, amount: 10 });
+        const input = { ...refund, amount: 5, now: at("2026-07-22T16:01:00Z") };
+        const first = await refundInternalPoints(input);
+        expect(first).toMatchObject({ refundedAmount: 0, expiredDailyAmount: 5, recordId: expect.any(String) });
+        expect(await refundInternalPoints(input)).toEqual(first);
+        await expect(refundInternalPoints({ ...input, idempotencyKey: "other-refund" })).rejects.toBeInstanceOf(PointsWalletConflictError);
+    });
+
+    it("fails closed before parsing any of the three requests", async () => {
+        for (const [configured, sent, status] of [[undefined, billingSecret, 404], ["short", "short", 404], [billingSecret, "", 401], [billingSecret, "x".repeat(billingSecret.length), 401]] as const) {
+            vi.stubEnv("INTERNAL_BILLING_SECRET", configured);
+            expect((await balance(requestFor("balance", undefined, sent))).status).toBe(status);
+            expect((await charge(requestFor("charge", {}, sent))).status).toBe(status);
+            expect((await terminalRefund(requestFor("refund", {}, sent))).status).toBe(status);
+        }
+    });
+
+    it("maps invalid input, insufficient balance, not found, and idempotency at the API boundary", async () => {
+        vi.stubEnv("INTERNAL_BILLING_SECRET", billingSecret);
+        vi.stubEnv("VOZEB_PRO_TIME_ZONE", "Asia/Shanghai");
+        vi.setSystemTime(request.now);
+        await seedWallet({ permanentPoints: 4, dailyPoints: 6 });
+        const available = await balance(requestFor("balance?userId=user-one"));
+        expect(available.headers.get("Cache-Control")).toBe("no-store");
+        expect(await available.json()).toEqual({ userId: "user-one", balance: 10, permanentBalance: 4, dailyBalance: 6, dailyExpiresAt: "2026-07-22T15:59:59.999Z" });
+        expect((await balance(requestFor("balance?userId=unknown"))).status).toBe(404);
+        for (const amount of [undefined, 0, -1, "1", 0.001, 1_000_000.01, Infinity]) {
+            expect((await charge(requestFor("charge", { ...request, amount }))).status).toBe(400);
+        }
+        expect((await charge(requestFor("charge", { ...request, amount: 10, idempotencyKey: "x".repeat(201) }))).status).toBe(400);
+        expect((await charge(requestFor("charge", { ...request, amount: 10.01 }))).status).toBe(402);
+        const input = { ...request, amount: 10 };
+        const first = await charge(requestFor("charge", input));
+        expect(first.status).toBe(200);
+        const charged = await first.json();
+        expect(charged).toMatchObject({ chargedAmount: 10, permanentCharged: 4, dailyCharged: 6, balance: 0 });
+        expect((await charge(requestFor("charge", { ...input, amount: 9 }))).status).toBe(409);
+        expect((await charge(requestFor("charge", { ...input, userId: "unknown" }))).status).toBe(409);
+        expect((await terminalRefund(requestFor("refund", { ...refund, amount: 10.01 }))).status).toBe(400);
+        expect((await terminalRefund(requestFor("refund", { ...refund, amount: 6, userId: "unknown" }))).status).toBe(404);
+        expect((await terminalRefund(requestFor("refund", { ...refund, amount: 6, sourceIdempotencyKey: "missing" }))).status).toBe(404);
+
+        vi.setSystemTime(at("2026-07-22T16:01:00Z"));
+        const next = { ...refund, amount: 6 };
+        const applied = await terminalRefund(requestFor("refund", next));
+        expect(applied.status).toBe(200);
+        const original = await applied.json();
+        expect(original).toMatchObject({ refundedAmount: 4, requestedAmount: 6, expiredDailyAmount: 2 });
+        const repeated = await terminalRefund(requestFor("refund", next));
+        expect(repeated.status).toBe(200);
+        expect(await repeated.json()).toEqual(original);
+        expect((await terminalRefund(requestFor("refund", { ...next, amount: 4 }))).status).toBe(409);
+        expect((await terminalRefund(requestFor("refund", { ...next, idempotencyKey: "extra" }))).status).toBe(409);
+        const repeatedCharge = await charge(requestFor("charge", input));
+        expect(repeatedCharge.status).toBe(200);
+        expect(await repeatedCharge.json()).toEqual(charged);
+    });
+});
 
 const previousProvider = process.env.VOZEB_PRO_DATABASE_PROVIDER;
 const previousDataDir = process.env.VOZEB_PRO_DATA_DIR;
@@ -26,6 +158,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
     await rm(dataDir, { recursive: true, force: true });
 });
 

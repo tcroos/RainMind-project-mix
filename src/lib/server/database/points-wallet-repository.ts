@@ -36,10 +36,10 @@ export class PointsWalletRepository {
     async replaceDailyGrant(wallet: DailyPlanPointWalletRecord) {
         const result = await this.db.query(
             `UPDATE daily_plan_point_wallets
-             SET plan_id = $3, assignment_id = $4, granted_points = $5, remaining_points = $6
+             SET plan_id = $3, assignment_id = $4, granted_points = $5, remaining_points = $6, created_at = $7, updated_at = $8
              WHERE user_id = $1 AND date = $2
              RETURNING *`,
-            [wallet.userId, wallet.date, wallet.planId, wallet.assignmentId || null, wallet.grantedPoints, wallet.remainingPoints],
+            [wallet.userId, wallet.date, wallet.planId, wallet.assignmentId || null, wallet.grantedPoints, wallet.remainingPoints, wallet.createdAt, wallet.updatedAt],
         );
         return result.rows[0] ? mapDailyPlanPointWallet(result.rows[0]) : null;
     }

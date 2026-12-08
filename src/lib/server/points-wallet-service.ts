@@ -90,6 +90,10 @@ type ConsumePointsInput = WalletClockInput & {
     requestFingerprint?: string;
 };
 
+type InternalChargeInput = Omit<ConsumePointsInput, "units" | "requestFingerprint">;
+type InternalRefundInput = InternalChargeInput & { sourceIdempotencyKey: string };
+type PreparedCharge = ConsumePointsInput & { idempotencyKey: string; requestFingerprint: string; internal?: true };
+
 export type SubmissionRejection = { status: number; idempotencyKey: string; requestFingerprint: string };
 
 type RefundPointsInput = WalletClockInput & {
@@ -127,9 +131,11 @@ type PostgresWalletContext = {
     clock: WalletClock;
 };
 
-class PointsWalletConflictError extends AuthInputError {
+export class PointsWalletConflictError extends AuthInputError {
     status = 409;
 }
+
+export class InternalBillingNotFoundError extends AuthInputError {}
 
 export function walletClock(input: WalletClockInput = {}): WalletClock {
     const now = input.now || new Date();
@@ -211,6 +217,123 @@ export async function consumePoints(input: ConsumePointsInput): Promise<PointsWa
     if (amount < 0) throw new AuthInputError("本次积分消费不能小于零");
     if (isPostgresDatabaseEnabled()) return consumePostgresPoints({ ...input, amount, idempotencyKey, requestFingerprint });
     return mutateAuthDb((db) => consumeFilePoints(db, { ...input, amount, idempotencyKey, requestFingerprint }, walletClock(input)));
+}
+
+export async function chargeInternalPoints(input: InternalChargeInput) {
+    const amount = internalAmount(input.amount);
+    const idempotencyKey = internalKey(input.idempotencyKey);
+    const prepared: PreparedCharge = {
+        ...input, amount, idempotencyKey, units: 1, internal: true,
+        requestFingerprint: billingFingerprint(["internal-charge-v1", input.userId, amount, input.model.trim(), input.usageKind, input.description]),
+    };
+    const { record } = isPostgresDatabaseEnabled()
+        ? await mapPointConstraintConflict(consumePostgresPoints(prepared))
+        : await mutateAuthDb((db) => consumeFilePoints(db, prepared, walletClock(input)));
+    return {
+        userId: record.userId,
+        recordId: record.id,
+        chargedAmount: -record.amount,
+        permanentCharged: Math.abs(record.permanentAmount),
+        dailyCharged: Math.abs(record.dailyAmount),
+        balance: record.balanceAfter,
+    };
+}
+
+export async function refundInternalPoints(input: InternalRefundInput) {
+    const amount = internalAmount(input.amount);
+    const idempotencyKey = internalKey(input.idempotencyKey);
+    const sourceIdempotencyKey = internalKey(input.sourceIdempotencyKey);
+    const fingerprint = billingFingerprint(["internal-refund-v1", input.userId, sourceIdempotencyKey, amount]);
+    const result = (record: StoredPointRecord) => ({
+        requestedAmount: amount,
+        refundedAmount: record.amount,
+        permanentRefunded: record.permanentAmount,
+        dailyRefunded: record.dailyAmount,
+        expiredDailyAmount: (pointCents(amount) - pointCents(record.amount)) / 100,
+        recordId: record.id,
+    });
+    const replay = (record: StoredPointRecord) => {
+        assertMatchingRecord(record, input.userId, "refund");
+        if (record.requestFingerprint !== fingerprint) throw new PointsWalletConflictError("积分幂等键对应的退款参数不一致");
+        return result(record);
+    };
+    const clock = () => walletClock(input);
+    const resolve = (source: StoredPointRecord, user: { id: string; pointsBalance: number }, wallet: StoredDailyPlanPointWallet | null, time: WalletClock) => {
+        // Only the original grant may receive the daily portion, including same-day plan changes.
+        const remaining = pointCents(wallet?.remainingPoints ?? 0);
+        const capacity = wallet && source.sourceDate === time.date && source.internalChargeContext === chargeContext(input.usageKind, wallet)
+            ? Math.max(0, pointCents(wallet.grantedPoints) - remaining) : 0;
+        const requested = pointCents(amount);
+        const permanent = Math.min(requested, Math.abs(pointCents(source.permanentAmount)));
+        const daily = Math.min(requested - permanent, capacity);
+        const nextPermanent = pointCents(user.pointsBalance) + permanent;
+        // The existing File wallet normalizer caps the permanent bucket. Never silently burn a refund at the cap.
+        if (permanent && nextPermanent > pointCents(normalizePointAmount(nextPermanent / 100, 0))) throw new PointsWalletConflictError("永久积分钱包没有足够的退款空间");
+        const record: StoredPointRecord = {
+            id: randomUUID(), userId: user.id, type: "refund", amount: (permanent + daily) / 100,
+            permanentAmount: permanent / 100, dailyAmount: daily / 100,
+            permanentBalanceAfter: nextPermanent / 100, dailyBalanceAfter: (remaining + daily) / 100,
+            balanceAfter: normalizePointAmount((nextPermanent + remaining + daily) / 100, 0),
+            idempotencyKey, requestFingerprint: fingerprint, sourceRecordId: source.id,
+            sourceDate: source.sourceDate, model: input.model, description: input.description, createdAt: time.now.toISOString(),
+        };
+        return record;
+    };
+    const ownedSource = (source: StoredPointRecord | null | undefined) => {
+        // Native generation charges keep their existing task settlement/fencing contract.
+        if (!source || source.type !== "consume" || source.userId !== input.userId || !source.internalChargeContext) throw new InternalBillingNotFoundError("原消费记录不存在");
+        return source;
+    };
+    const validate = (source: StoredPointRecord, previous: StoredPointRecord | null | undefined) => {
+        if (previous) throw new PointsWalletConflictError("原消费记录已经退款");
+        if (pointCents(amount) > -pointCents(source.amount)) throw new AuthInputError("退款金额超过原消费金额");
+        if (input.usageKind !== chargeContextUsage(source.internalChargeContext!)) throw new AuthInputError("退款用量类型与原消费不一致");
+    };
+    const units = (source: StoredPointRecord) => pointCents(amount) === -pointCents(source.amount) ? 1 : 0;
+
+    if (isPostgresDatabaseEnabled()) {
+        await ensurePostgresSchema();
+        return mapPointConstraintConflict(withPostgresTransaction(async (client) => {
+            const repos = createPostgresRepositories(client);
+            await lockInternalBillingKey(client, idempotencyKey);
+            const existing = await repos.points.getRecordByIdempotencyKey(idempotencyKey);
+            if (existing) return replay(existing);
+            const user = await repos.users.getById(input.userId, "no-key-update");
+            if (!user) throw new InternalBillingNotFoundError("原消费记录不存在");
+            await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`generation-settlement:${user.id}`]);
+            const source = ownedSource(await repos.points.getRecordByIdempotencyKey(sourceIdempotencyKey));
+            validate(source, await repos.points.getRefundRecordBySourceRecordId(source.id));
+            const context = await settlePostgresWallet(client, user, clock());
+            const record = resolve(source, user, context.wallet, context.clock);
+            if (record.dailyAmount && !await repos.pointsWallet.updateRemaining(user.id, context.clock.date, record.dailyBalanceAfter)) throw new Error("恢复今日套餐积分失败");
+            if (record.permanentAmount && !await repos.users.update(user.id, { pointsBalance: record.permanentBalanceAfter })) throw new Error("恢复永久积分失败");
+            await updatePostgresQuota(client, context.settings, source.sourceDate || context.clock.date, user.id, input.usageKind, -units(source), -amount, record.createdAt);
+            return result(await repos.points.addRecord(record));
+        }));
+    }
+
+    return mutateAuthDb((db) => {
+        const existing = db.pointRecords.find((record) => record.idempotencyKey === idempotencyKey);
+        if (existing) return replay(existing);
+        const source = ownedSource(db.pointRecords.find((record) => record.idempotencyKey === sourceIdempotencyKey));
+        const user = db.users.find((item) => item.id === input.userId);
+        if (!user) throw new InternalBillingNotFoundError("原消费记录不存在");
+        validate(source, db.pointRecords.find((record) => record.type === "refund" && record.sourceRecordId === source.id));
+        const time = clock();
+        const wallet = settleFileDailyWallet(db, user, time);
+        const record = resolve(source, user, wallet, time);
+        if (wallet && record.dailyAmount) {
+            wallet.remainingPoints = record.dailyBalanceAfter;
+            wallet.updatedAt = record.createdAt;
+        }
+        if (record.permanentAmount) {
+            user.pointsBalance = record.permanentBalanceAfter;
+            user.updatedAt = record.createdAt;
+        }
+        reverseFileQuota(db, source.sourceDate || time.date, user.id, input.usageKind, units(source), amount, record.createdAt);
+        db.pointRecords.push(record);
+        return result(record);
+    });
 }
 
 export async function refundPoints(input: RefundPointsInput): Promise<PointsWalletRefundResult> {
@@ -324,13 +447,20 @@ async function creditPostgresPoints(input: CreditPermanentPointsInput & { amount
     });
 }
 
-async function consumePostgresPoints(input: ConsumePointsInput & { amount: number; idempotencyKey: string; requestFingerprint: string }) {
+async function consumePostgresPoints(input: PreparedCharge) {
     await ensurePostgresSchema();
     return withPostgresTransaction(async (client) => {
         const repos = createPostgresRepositories(client);
+        if (input.internal) {
+            await lockInternalBillingKey(client, input.idempotencyKey);
+            const record = await repos.points.getRecordByIdempotencyKey(input.idempotencyKey);
+            if (record) return replayInternalCharge(record, input);
+        }
         const user = await repos.users.getById(input.userId, "no-key-update");
+        if (input.internal && !user) throw new InternalBillingNotFoundError("用户不存在");
         if (!user || user.status !== "active") throw new AuthInputError("用户不可用");
         const existing = await repos.points.getRecordByIdempotencyKey(input.idempotencyKey);
+        if (input.internal && existing) return replayInternalCharge(existing, input);
         const context = await settlePostgresWallet(client, user, walletClock(input));
         if (existing) {
             assertMatchingConsumption(existing, input);
@@ -365,6 +495,7 @@ async function consumePostgresPoints(input: ConsumePointsInput & { amount: numbe
             model: input.model.trim(),
             idempotencyKey: input.idempotencyKey,
             requestFingerprint: input.requestFingerprint,
+            ...(input.internal ? { internalChargeContext: chargeContext(input.usageKind, context.wallet) } : {}),
             sourceDate: context.clock.date,
             createdAt: context.clock.now.toISOString(),
         });
@@ -484,7 +615,7 @@ async function settlePostgresWallet(client: QueryExecutor, user: UserRecord, clo
                 assignmentId: assignment?.id,
                 grantedPoints: dailyPoints,
                 remainingPoints: Math.max(0, normalizePointAmount(dailyPoints - consumed, 0)),
-                createdAt: wallet.createdAt,
+                createdAt: sameEntitlement ? wallet.createdAt : clock.now.toISOString(),
                 updatedAt: clock.now.toISOString(),
             });
         }
@@ -526,6 +657,7 @@ function settleFileDailyWallet(db: AuthDatabase, user: StoredUser, clock: Wallet
         const consumed = sameEntitlement ? Math.max(0, wallet.grantedPoints - wallet.remainingPoints) : 0;
         wallet.planId = plan.id;
         wallet.assignmentId = assignmentId;
+        if (!sameEntitlement) wallet.createdAt = clock.now.toISOString();
         wallet.grantedPoints = dailyPoints;
         wallet.remainingPoints = Math.max(0, normalizePointAmount(dailyPoints - consumed, 0));
         wallet.updatedAt = clock.now.toISOString();
@@ -562,10 +694,12 @@ function creditFilePoints(db: AuthDatabase, input: CreditPermanentPointsInput & 
     return { snapshot, record, applied: true };
 }
 
-function consumeFilePoints(db: AuthDatabase, input: ConsumePointsInput & { amount: number; idempotencyKey: string; requestFingerprint: string }, clock: WalletClock): PointsWalletMutationResult {
-    const user = db.users.find((item) => item.id === input.userId);
-    if (!user || user.status !== "active") throw new AuthInputError("用户不可用");
+function consumeFilePoints(db: AuthDatabase, input: PreparedCharge, clock: WalletClock): PointsWalletMutationResult {
     const existing = db.pointRecords.find((record) => record.idempotencyKey === input.idempotencyKey);
+    if (input.internal && existing) return replayInternalCharge(existing, input);
+    const user = db.users.find((item) => item.id === input.userId);
+    if (input.internal && !user) throw new InternalBillingNotFoundError("用户不存在");
+    if (!user || user.status !== "active") throw new AuthInputError("用户不可用");
     const snapshotBefore = snapshotFileWallet(db, user.id, clock);
     if (existing) {
         assertMatchingConsumption(existing, input);
@@ -597,6 +731,7 @@ function consumeFilePoints(db: AuthDatabase, input: ConsumePointsInput & { amoun
         model: input.model.trim(),
         idempotencyKey: input.idempotencyKey,
         requestFingerprint: input.requestFingerprint,
+        ...(input.internal ? { internalChargeContext: chargeContext(input.usageKind, wallet) } : {}),
         sourceDate: clock.date,
         createdAt: clock.now.toISOString(),
     };
@@ -739,6 +874,64 @@ function assertMatchingConsumption(record: StoredPointRecord, input: ConsumePoin
     assertMatchingRecord(record, input.userId, "consume");
     if (normalizePointAmount(-record.amount, 0) !== input.amount || (record.model || "").trim() !== input.model.trim() || record.requestFingerprint !== input.requestFingerprint) {
         throw new PointsWalletConflictError("积分幂等键对应的消费参数不一致");
+    }
+}
+
+function replayInternalCharge(record: StoredPointRecord, input: PreparedCharge): PointsWalletMutationResult {
+    assertMatchingConsumption(record, input);
+    if (!record.internalChargeContext) throw new PointsWalletConflictError("积分幂等键已被其他业务使用");
+    return { applied: false, record, snapshot: {
+        permanentPoints: record.permanentBalanceAfter,
+        dailyPoints: record.dailyBalanceAfter,
+        totalPoints: record.balanceAfter,
+        dailyDate: record.sourceDate || "",
+        dailyExpiresAt: walletClock({ ...input, now: new Date(record.createdAt) }).expiresAt,
+    } };
+}
+
+function pointCents(amount: number) {
+    return Math.round(amount * 100);
+}
+
+function internalAmount(amount: number) {
+    const cents = pointCents(amount);
+    if (typeof amount !== "number" || !Number.isSafeInteger(cents) || cents <= 0 || cents / 100 !== amount || normalizePointAmount(amount, -1) !== amount) {
+        throw new AuthInputError("积分金额必须为正数、精确到分且不超过钱包金额上限");
+    }
+    return amount;
+}
+
+function internalKey(key: string) {
+    const trimmed = key.trim();
+    if (!trimmed || trimmed.length > 200 || trimmed.includes("\0")) throw new AuthInputError("积分幂等键无效");
+    return trimmed;
+}
+
+function billingFingerprint(parts: (string | number)[]) {
+    return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+function chargeContext(usageKind: PointUsageKind, wallet: StoredDailyPlanPointWallet | null) {
+    return `${usageKind}:${billingFingerprint([wallet?.planId || "", wallet?.assignmentId || "", wallet?.createdAt || ""])}`;
+}
+
+function chargeContextUsage(context: string) {
+    return context.split(":", 1)[0];
+}
+
+function lockInternalBillingKey(client: QueryExecutor, key: string) {
+    return client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`internal-billing:${key}`]);
+}
+
+async function mapPointConstraintConflict<T>(mutation: Promise<T>) {
+    try {
+        return await mutation;
+    } catch (error) {
+        const pg = error as { code?: string; constraint?: string };
+        if (pg?.code === "23505" && /^(vozeb_pro_)?point_records_(idempotency|refund_source)_idx$/.test(pg.constraint || "")) {
+            throw new PointsWalletConflictError("积分操作与已有流水冲突");
+        }
+        throw error;
     }
 }
 
