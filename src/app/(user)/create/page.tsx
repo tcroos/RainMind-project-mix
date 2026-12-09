@@ -615,6 +615,13 @@ export default function CreatePage() {
             if (capability === "video" || !current.video) return next;
             return { ...next, video: { ...current.video, referenceMode: "reference", firstFrameAssetId: undefined, lastFrameAssetId: undefined } };
         });
+        /* Agent 工具栏切换图片/视频：丢掉与目标能力不符的已选模型，避免把图片模型带到视频请求里；
+         * 清空后回到「自动选择」，由规划模型按需求决定。 */
+        setSelectedModelIds((current) => {
+            if (!current.length) return current;
+            const kept = modelOptions.filter((model) => current.includes(model.id) && model.capability === capability).map((model) => model.id);
+            return kept.length === current.length ? current : kept;
+        });
     };
 
     const changeGenerationPreference = (capability: "image" | "video" | "audio", patch: Record<string, string | number | boolean>) => {

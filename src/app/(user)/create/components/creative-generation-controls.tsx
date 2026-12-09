@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 
 import { creativeComposerPopoverOverflow, type CreativeComposerPopoverPlacement } from "@/components/creative-composer-popover";
 import { creativeComposerToolButtonClass } from "@/components/creative-composer-styles";
-import { CreativeGenerationPreferences as GenerationPreferencesControl, generationCountSelectionOptions, generationDurationRange, mediaCapabilityLabel, RatioPreviewGlyph, videoReferenceModeOptions, type MediaCapability } from "@/components/create-generation-preferences";
+import { CreativeGenerationPreferences as GenerationPreferencesControl, CreativeModeIcon, generationCountSelectionOptions, generationDurationRange, mediaCapabilityLabel, RatioPreviewGlyph, videoReferenceModeOptions, type MediaCapability } from "@/components/create-generation-preferences";
 import { creativeSelectedModelProfile, type CreativeModelCapabilityOption } from "@/lib/creative-model-capabilities";
 
 export const OPEN_MODEL_PICKER_EVENT = "creative:open-model-picker";
@@ -200,14 +200,42 @@ export function CreativeGenerationControls({
                     <div className="hide-scrollbar min-w-0 max-h-[calc(100vh-96px)] w-[480px] max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain">
                         {creationMode === "agent" ? <p className="mb-2 px-1 text-[11px] leading-4 text-[#8b949f] dark:text-[#7f8996]">Agent 仍会先规划再生成；这里选的模型只决定用什么生成。</p> : null}
                         <div ref={tierStripRef} className="hide-scrollbar mb-2.5 flex flex-nowrap gap-2 overflow-x-auto">
-                            {modelCapabilities.length > 1
+                            {modelCapabilities.length === 2 ? (
+                                /* 两档能力（图片/视频）：与首页「生成/Agent」一致的胶囊滑块 */
+                                <div role="radiogroup" aria-label="生成类型" data-testid="creative-capability-segmented" className="relative inline-grid h-8 shrink-0 grid-cols-2 items-center rounded-full bg-[var(--surface-soft)] p-0">
+                                    <span
+                                        aria-hidden
+                                        className="pointer-events-none absolute inset-y-[2px] w-[calc(50%-4px)] rounded-full bg-white shadow-sm transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)] dark:bg-[#3b3b3c]"
+                                        style={{ left: activeCapability === modelCapabilities[1] ? "calc(50% + 2px)" : "2px" }}
+                                    />
+                                    {modelCapabilities.map((capability) => {
+                                        const selected = activeCapability === capability;
+                                        return (
+                                            <button
+                                                key={capability}
+                                                type="button"
+                                                role="radio"
+                                                aria-checked={selected}
+                                                onClick={() => setPreferredCapability(capability)}
+                                                className={cn(
+                                                    "relative z-10 inline-flex h-8 items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors",
+                                                    selected ? "text-[var(--ink-1)]" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]",
+                                                )}
+                                            >
+                                                <CreativeModeIcon mode={capability} />
+                                                {mediaCapabilityLabel(capability)}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            ) : modelCapabilities.length > 1
                                 ? modelCapabilities.map((capability) => (
                                       <button
                                           key={capability}
                                           type="button"
                                           className={cn(
                                               "h-8 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition",
-                                              activeCapability === capability ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                              activeCapability === capability ? "bg-[var(--surface-soft)] text-[var(--ink-1)] dark:bg-[#3b3b3c]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                           )}
                                           onClick={() => setPreferredCapability(capability)}
                                           aria-pressed={activeCapability === capability}
@@ -224,7 +252,7 @@ export function CreativeGenerationControls({
                                           aria-pressed={tier.id === activeImageTierId}
                                           className={cn(
                                               "h-8 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition",
-                                              tier.id === activeImageTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                              tier.id === activeImageTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)] dark:bg-[#3b3b3c]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                           )}
                                           onClick={() => {
                                               setSelectedImageTier(tier.id);
@@ -247,7 +275,7 @@ export function CreativeGenerationControls({
                                           aria-pressed={tier.id === activeVideoTierId}
                                           className={cn(
                                               "h-8 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-medium transition",
-                                              tier.id === activeVideoTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                              tier.id === activeVideoTierId ? "bg-[var(--surface-soft)] text-[var(--ink-1)] dark:bg-[#3b3b3c]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                           )}
                                           onClick={() => {
                                               setSelectedVideoTier(tier.id);
@@ -279,7 +307,7 @@ export function CreativeGenerationControls({
                                         key={model.id}
                                         className={cn(
                                             "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition",
-                                            selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                            selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)] dark:bg-[#3b3b3c]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                         )}
                                         onClick={() => setModelPickerOpen(false)}
                                     >
@@ -336,7 +364,7 @@ export function CreativeGenerationControls({
                                     aria-checked={!selectedPlannerModelId}
                                     className={cn(
                                         "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition",
-                                        !selectedPlannerModelId ? "bg-[#eef1f4] text-[#20242a] dark:bg-[#292f37] dark:text-white" : "text-[#4d5662] hover:bg-[#f4f6f8] dark:text-[#c2c9d1] dark:hover:bg-[#242930]",
+                                        !selectedPlannerModelId ? "bg-[var(--surface-soft)] text-[var(--ink-1)] dark:bg-[#3b3b3c]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                     )}
                                     onClick={() => {
                                         onSelectPlannerModel(undefined);
@@ -360,7 +388,7 @@ export function CreativeGenerationControls({
                                             aria-checked={selected}
                                             className={cn(
                                                 "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left transition",
-                                                selected ? "bg-[#eef1f4] text-[#20242a] dark:bg-[#292f37] dark:text-white" : "text-[#4d5662] hover:bg-[#f4f6f8] dark:text-[#c2c9d1] dark:hover:bg-[#242930]",
+                                                selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)] dark:bg-[#3b3b3c]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                             )}
                                             onClick={() => {
                                                 onSelectPlannerModel(model.id);

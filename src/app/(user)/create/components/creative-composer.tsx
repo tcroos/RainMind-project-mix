@@ -620,11 +620,11 @@ export function CreativeComposer({
                     <div className="hide-scrollbar scroll-fade-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
                         {visibleModeOptions.length === 2 && modeOptions && !modeOptions.includes("agent") ? (
                             /* 首页「生成」只有图片 / 视频两种：直接给分段切换，少点一次弹窗 */
-                            <div role="radiogroup" aria-label="创作类型" data-testid="creative-mode-segmented" className="relative inline-grid h-8 shrink-0 grid-cols-2 items-center rounded-full bg-black/[0.06] p-0 backdrop-blur-xl dark:bg-white/20">
-                                {/* 选中态滑块：圆头胶囊，四周 2px 内边距，悬在轨道里 */}
+                            <div role="radiogroup" aria-label="创作类型" data-testid="creative-mode-segmented" className="relative inline-grid h-8 shrink-0 grid-cols-2 items-center rounded-full bg-[var(--surface-soft)] p-0">
+                                {/* 选中态滑块：圆头胶囊，四周 2px 内边距，悬在轨道里；与「选择生成数量」滑块配色一致（浅色纯白、深色 #3b3b3c） */}
                                 <span
                                     aria-hidden
-                                    className="pointer-events-none absolute inset-y-[2px] w-[calc(50%-4px)] rounded-full bg-white transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)]"
+                                    className="pointer-events-none absolute inset-y-[2px] w-[calc(50%-4px)] rounded-full bg-white shadow-sm transition-[left] duration-300 ease-[cubic-bezier(.22,.61,.36,1)] dark:bg-[#3b3b3c]"
                                     style={{ left: visibleModeOptions.findIndex((option) => option.value === creationMode) === 1 ? "calc(50% + 2px)" : "2px" }}
                                 />
                                 {visibleModeOptions.map((option) => {
@@ -637,10 +637,10 @@ export function CreativeComposer({
                                             aria-checked={selected}
                                             onClick={() => onChangeCreationMode(option.value)}
                                             /* 全局 .workspace-shell button 的文字色带 !important，选中态反色只能写行内 */
-                                            style={selected ? { color: "#18181b" } : undefined}
+                                            style={selected ? { color: "var(--ink-1)" } : undefined}
                                             className={cn(
-                                                "relative z-10 inline-flex h-7 items-center justify-center gap-1.5 rounded-[8px] px-2.5 text-[13px] font-medium transition-colors duration-300",
-                                                selected ? "" : "text-[var(--ink-1)] opacity-80 hover:opacity-100",
+                                                "relative z-10 inline-flex h-8 items-center justify-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium transition-colors duration-300",
+                                                selected ? "" : "text-[var(--ink-3)] hover:text-[var(--ink-1)]",
                                             )}
                                         >
                                             <CreativeModeIcon mode={option.value} />
@@ -671,7 +671,7 @@ export function CreativeComposer({
                                                     type="button"
                                                     className={cn(
                                                         "flex w-full items-center gap-2.5 rounded-lg px-2 py-2 text-left transition",
-                                                        selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
+                                                        selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)] dark:bg-[#3b3b3c]" : "text-[var(--ink-2)] hover:bg-[var(--surface-soft)]/60",
                                                     )}
                                                     onClick={() => {
                                                         onChangeCreationMode(option.value);
