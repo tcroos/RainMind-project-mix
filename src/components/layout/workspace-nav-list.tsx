@@ -84,7 +84,7 @@ export function WorkspaceNavList({ variant, activeToolSlug, expanded = true, rai
     return (
         <nav className={styles.nav(expanded)} aria-label="工作空间导航">
             <div className={styles.items}>
-                {FLAT_TOOLS.filter((tool) => tool.slug !== "marketing" || studioOrigin()).map((tool) => {
+                {FLAT_TOOLS.filter((tool) => tool.slug !== "marketing" && tool.slug !== "drama").map((tool) => {
                     const Icon = tool.icon;
                     const active = tool.slug === activeToolSlug;
                     const external = isExternalTool(tool);
