@@ -5,7 +5,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Modal } from "antd";
-import { LoaderCircle, RotateCcw, Sparkles } from "lucide-react";
+import { LoaderCircle, RotateCcw } from "lucide-react";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { takeCanvasAgentSeed } from "@/lib/canvas-agent-seed";
 import { canvasAgentImageToolOps, type CanvasAgentOp } from "../utils/canvas-agent-ops";
@@ -926,16 +926,6 @@ function VozebProCanvasPage() {
         );
     return (
         <main className="canvas-page flex h-full min-h-0 w-full min-w-0 max-w-full overflow-hidden" style={{ ...paletteStyle, background: theme.canvas.backdrop, color: theme.node.text }}>
-            {/* 双画布切换：右上角悬浮，全屏切入连镜专业画布（StudioFrame 常驻，返回秒切） */}
-            <button
-                type="button"
-                onClick={() => router.push("/studio/canvases")}
-                className="fixed right-4 top-4 z-[1400] flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-4 py-2 text-[13px] font-medium text-white/90 shadow-lg backdrop-blur transition hover:bg-black/65 hover:text-white"
-                title="切换到专业画布（连镜）"
-            >
-                <Sparkles className="size-4" />
-                专业画布
-            </button>
             {!entryReady ? (
                 <div role="status" aria-label="项目正在加载中" className="fixed inset-0 z-[1500] flex flex-col items-center justify-center gap-4" style={{ background: theme.canvas.backdrop, color: theme.node.text }}>
                     <LoaderCircle className="size-8 animate-spin" />
