@@ -66,6 +66,14 @@ export function StudioFrame({ origin, visible }: { origin: string; visible: bool
                     window.history.replaceState(null, "", route.host);
                 }
             }
+            if (msg.type === "REQUEST_ROUTE") {
+                // 双画布切换：连镜侧请求跳回宿主路由（如经典画布 /canvas）。
+                // 仅接受站内路径，防 open-redirect。
+                if (typeof msg.path === "string" && /^\/[a-z][a-z0-9/_-]*$/i.test(msg.path) && !msg.path.startsWith("//")) {
+                    current.current.router.push(msg.path);
+                }
+                return;
+            }
             if (msg.type === "CREDITS_CHANGED") {
                 if (creditsRefreshing) return;
                 creditsRefreshing = true;

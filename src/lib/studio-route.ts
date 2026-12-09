@@ -8,5 +8,7 @@ export function studioRoute(path: string) {
 }
 
 export function studioHostRoute(path: string): ReturnType<typeof studioRoute> {
-    return path.startsWith("/studio/") || ["/canvas", "/drama", "/assets"].includes(path) ? studioRoute(path) : null;
+    // 双画布阶段：/canvas 系恢复原生（经典画布）；/studio/* 深链保留嵌入
+    if (!path.startsWith("/studio/")) return null;
+    return studioRoute(path);
 }
