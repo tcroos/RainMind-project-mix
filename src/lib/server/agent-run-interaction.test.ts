@@ -151,3 +151,150 @@ describe("重新规划时的交互上下文", () => {
         expect(await agentRunInteractionContext("agent-1", "exec-1")).toBeUndefined();
     });
 });
+
+describe("结构化提问（模型现场生成候选）", () => {
+    it("候选支持 { label, description, recommended }，按 label 去重、只保留一个推荐，去掉界面自带的「你来定」", () => {
+        const questions = normalizeAskUserArguments(
+            JSON.stringify({
+                questions: [
+                    {
+                        question: "想做哪种视频？",
+                        options: [
+                            { label: "旅行 vlog", description: "记录周末去海边的一天", recommended: true },
+                            { label: "产品短片", description: null, recommended: true },
+                            { label: "旅行 vlog", description: "重复", recommended: null },
+                            { label: "你来定", description: null, recommended: null },
+                        ],
+                        multiSelect: null,
+                        stage: "direction",
+                        shots: null,
+                    },
+                ],
+            }),
+        );
+        expect(questions).toEqual([
+            {
+                id: "q1",
+                question: "想做哪种视频？",
+                options: ["旅行 vlog", "产品短片"],
+                choices: [{ label: "旅行 vlog", description: "记录周末去海边的一天", recommended: true }, { label: "产品短片" }],
+                stage: "direction",
+            },
+        ]);
+    });
+
+    it("旧的纯字符串候选保持旧形态；多选、分镜、非法阶段", () => {
+        const questions = normalizeAskUserArguments(
+            JSON.stringify({
+                questions: [
+                    { question: "要几张？", options: ["1 张", "4 张"], multiSelect: true, stage: "nope", shots: null },
+                    { question: "分镜如下，可以改时长", options: null, multiSelect: null, stage: "storyboard", shots: [{ title: "开场", content: "清晨街角", shotSize: "全景", camera: "推", seconds: 4, dialogue: null }] },
+                ],
+            }),
+        );
+        expect(questions).toEqual([
+            { id: "q1", question: "要几张？", options: ["1 张", "4 张"], multiSelect: true },
+            { id: "q2", question: "分镜如下，可以改时长", stage: "storyboard", shots: [{ title: "开场", content: "清晨街角", shotSize: "全景", camera: "推", seconds: 4 }] },
+        ]);
+    });
+
+    it("回答：你来定 / 剩下的你定 带 mode；分镜题交回编辑后的分镜；未知题目忽略", async () => {
+        state.run = run({
+            questions: [{ id: "ask-1", askedAt: 1, expiresAt: Date.now() + 60_000, questions: [{ id: "q1", question: "类型？", options: ["a", "b"] }, { id: "q2", question: "分镜", shots: [{ title: "开场", content: "街角", seconds: 4 }] }] }],
+        });
+        const result = await answerAgentRunQuestion(
+            "agent-1",
+            "ask-1",
+            [
+                { id: "q1", answer: "", mode: "delegate" },
+                { id: "q2", answer: "", shots: [{ title: "开场", content: "街角", seconds: 6 }, { title: "结尾", content: "夕阳", seconds: 3 }] },
+                { id: "q9", answer: "x" },
+            ],
+            false,
+        );
+        expect(result.error).toBeUndefined();
+        expect(state.run?.questions?.[0]?.answers).toEqual([
+            { id: "q1", answer: "你来定", mode: "delegate" },
+            { id: "q2", answer: "确认分镜", shots: [{ title: "开场", content: "街角", seconds: 6 }, { title: "结尾", content: "夕阳", seconds: 3 }] },
+        ]);
+    });
+
+    it("等到「剩下的你定」：工具结果告诉模型打开 autopilot、不再提问；分镜回答以编辑后的为准", async () => {
+        const args = JSON.stringify({ questions: [{ question: "分镜如下", options: null, multiSelect: null, stage: "storyboard", shots: [{ title: "开场", content: "街角", shotSize: null, camera: null, seconds: 4, dialogue: null }] }] });
+        let polls = 0;
+        const outcome = await askAgentRunUser("agent-1", "exec-1", args, {
+            pollMs: 1,
+            maxPerRun: 4,
+            sleep: async () => {
+                polls += 1;
+                if (polls === 1) {
+                    const id = state.run!.questions![0]!.id;
+                    await answerAgentRunQuestion("agent-1", id, [{ id: "q1", answer: "", mode: "autopilot", shots: [{ title: "开场", content: "街角", seconds: 8 }] }], false);
+                }
+            },
+        });
+        expect(outcome.status).toBe("answered");
+        const content = JSON.parse(outcome.content);
+        expect(content.answers[0]).toMatchObject({ answer: expect.stringContaining("剩下的你定"), shots: [{ title: "开场", content: "街角", seconds: 8 }], totalSeconds: 8 });
+        expect(content.note).toContain("autopilot=true");
+        expect(content.note).toContain("最终分镜");
+        expect(outcome.summary).toContain("1 镜，8 秒");
+    });
+
+    it("视频工作流：确认上一阶段与下一阶段的问题合在一起时拆开，只发确认问题，其余退回给模型", async () => {
+        const args = JSON.stringify({
+            questions: [
+                { question: "角色设定图满意吗？", options: [{ label: "满意，继续场景", description: null, recommended: true }, { label: "重画角色·小林", description: null, recommended: null }], multiSelect: null, stage: "characters", shots: null },
+                { question: "主要场景是哪里？", options: [{ label: "海边", description: null, recommended: true }, { label: "城市屋顶", description: null, recommended: null }], multiSelect: null, stage: "scenes", shots: null },
+            ],
+        });
+        let polls = 0;
+        const outcome = await askAgentRunUser("agent-1", "exec-1", args, {
+            pollMs: 1,
+            maxPerRun: 4,
+            videoGuided: true,
+            confirmStage: "characters",
+            sleep: async () => {
+                polls += 1;
+                if (polls === 1) await answerAgentRunQuestion("agent-1", state.run!.questions![0]!.id, [{ id: "q1", answer: "重画角色·小林" }], false);
+            },
+        });
+        expect(state.run?.questions?.[0]?.questions).toEqual([expect.objectContaining({ id: "q1", question: "角色设定图满意吗？", stage: "characters" })]);
+        expect(state.events[0]).toMatchObject({ type: "run.planning.question", data: { questions: [expect.objectContaining({ question: "角色设定图满意吗？" })] } });
+        const content = JSON.parse(outcome.content);
+        expect(content.deferredQuestions).toEqual(["主要场景是哪里？"]);
+        expect(content.deferredNote).toContain("单独提问");
+    });
+
+    it("非视频工作流不拆分；没有确认问题时原样发出", async () => {
+        const args = JSON.stringify({ questions: [{ question: "要几张？", options: ["1 张", "4 张"] }, { question: "什么风格？", options: null }] });
+        let polls = 0;
+        await askAgentRunUser("agent-1", "exec-1", args, {
+            pollMs: 1,
+            videoGuided: true,
+            confirmStage: "characters",
+            sleep: async () => {
+                polls += 1;
+                if (polls === 1) await answerAgentRunQuestion("agent-1", state.run!.questions![0]!.id, [], true);
+            },
+        });
+        expect(state.run?.questions?.[0]?.questions).toHaveLength(2);
+    });
+
+    it("没拆开的合并问题（旧数据 / 识别漏网）：确认题选了重画又答了别的题，告诉模型只规划重画、其他回答已保存", async () => {
+        const args = JSON.stringify({ questions: [{ question: "角色满意吗？", options: ["满意，继续", "重画小林"] }, { question: "主要场景？", options: ["海边", "屋顶"] }] });
+        let polls = 0;
+        const outcome = await askAgentRunUser("agent-1", "exec-1", args, {
+            pollMs: 1,
+            maxPerRun: 4,
+            sleep: async () => {
+                polls += 1;
+                if (polls === 1) await answerAgentRunQuestion("agent-1", state.run!.questions![0]!.id, [{ id: "q1", answer: "重画小林" }, { id: "q2", answer: "海边" }], false);
+            },
+        });
+        const content = JSON.parse(outcome.content);
+        expect(content.note).toContain("只规划重画");
+        expect(content.answers).toEqual([expect.objectContaining({ answer: "重画小林" }), expect.objectContaining({ answer: "海边" })]);
+    });
+});
+

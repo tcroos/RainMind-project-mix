@@ -36,6 +36,21 @@ export function creativeAgentModelsFromConfig(config: AiConfig, capabilities: Cr
     });
 }
 
+/**
+ * Agent 规划（对话）模型候选：只有文本能力，所以不走 CreativeMediaCapability 类型。
+ * 选择器只需要 id / name。
+ */
+export type CreativePlannerModelOption = { id: string; name: string; capability: "text" };
+
+export function creativePlannerModelsFromConfig(config: AiConfig): CreativePlannerModelOption[] {
+    return selectableModelsByCapability(config, "text").map((id) => ({ id, name: modelOptionLabel(config, id), capability: "text" as const }));
+}
+
+export function useCreativePlannerModels() {
+    const config = useConfigStore((state) => state.config);
+    return useMemo(() => creativePlannerModelsFromConfig(config), [config]);
+}
+
 export function useCreativeAgentOptions(workspace: AgentSkillWorkspace, capabilities: CreativeAgentModelOption["capability"][] = ["image", "video", "audio"]) {
     const [skills, setSkills] = useState<AgentSkillSummary[]>([]);
     const [skillsLoading, setSkillsLoading] = useState(true);

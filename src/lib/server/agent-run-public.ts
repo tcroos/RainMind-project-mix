@@ -1,3 +1,4 @@
+import { isVideoWorkflowStage, normalizeVideoWorkflowShots, publicVideoWorkflow, VIDEO_WORKFLOW_STAGE_LABELS } from "./agent-video-workflow";
 import type { CreativeRunEvent } from "@/lib/creative-runtime-contract";
 import { toSafeGenerationErrorMessage } from "./generation-errors";
 import type { AgentRun, AgentRunTask } from "./agent-run-store";
@@ -17,7 +18,7 @@ export function publicAgentRun(run: AgentRun) {
         requestedModelIds: run.requestedModelIds,
         generationPreferences: run.generationPreferences,
         videoQuoteDigest: run.videoQuoteDigest,
-        deleteConfirmation: run.deleteConfirmation ? { digest: run.deleteConfirmation.digest, message: run.deleteConfirmation.message, nodes: run.deleteConfirmation.nodes.map(({ title, type, ref }) => ({ title, type, ...(ref ? { ref } : {}) })) } : undefined,
+        deleteConfirmation: run.deleteConfirmation ? { digest: run.deleteConfirmation.digest, message: run.deleteConfirmation.message, nodes: run.deleteConfirmation.nodes.map(({ title, type, ref, action }) => ({ title, type, ...(ref ? { ref } : {}), ...(action === "overwrite" ? { action } : {}) })) } : undefined,
         videoQuoteTotalPoints: Number((run.tasks || []).flatMap((task) => task.videoQuotes || []).reduce((sum, item) => sum + item.quote.points, 0).toFixed(2)),
         videoQuotes: (run.tasks || []).flatMap((task) => (task.videoQuotes || []).map(({ copyIndex, quote }) => ({
             targetId: quote.targetId || "",
@@ -39,9 +40,29 @@ export function publicAgentRun(run: AgentRun) {
             : {}),
         ...(run.correctionRound ? { correctionRound: run.correctionRound } : {}),
         ...(publicPendingQuestion(run) ? { pendingQuestion: publicPendingQuestion(run) } : {}),
+        ...(run.videoWorkflow ? { videoWorkflow: publicVideoWorkflow(run.videoWorkflow, run.status === "completed" ? (run.videoWorkflow.nextStage ?? null) : run.videoWorkflow.stage) } : {}),
+        ...(run.budget ? { budget: { limitPoints: run.budget.limitPoints, source: run.budget.source } } : {}),
+        ...(run.budgetConfirmation ? { budgetConfirmation: { ...run.budgetConfirmation } } : {}),
+        ...(run.usage ? { usage: publicAgentRunUsage(run) } : {}),
+        ...(run.surface === "canvas" ? { canvasJournalNodeCount: run.canvasJournal?.nodes.length || 0 } : {}),
+        ...(run.canvasUndo ? { canvasUndo: { at: run.canvasUndo.at, mode: run.canvasUndo.mode, revertedCount: run.canvasUndo.revertedNodeIds.length, conflicts: run.canvasUndo.conflicts.slice(0, 20).map(({ title, reason }) => ({ title, reason })) } } : {}),
         timings: run.timings,
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,
+    };
+}
+
+/** 用量的同步部分（文本 token 与积分、规划时的预计）；生成任务积分由 GET 详情接口汇总后覆盖。 */
+export function publicAgentRunUsage(run: Pick<AgentRun, "usage" | "budget">) {
+    const usage = run.usage!;
+    return {
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        ...(usage.estimatedTokens ? { estimatedTokens: true } : {}),
+        textPoints: usage.textPoints,
+        spentPoints: usage.textPoints,
+        ...(usage.estimatedTaskPoints !== undefined ? { estimatedPoints: Number((usage.textPoints + usage.estimatedTaskPoints).toFixed(2)) } : {}),
+        ...(run.budget?.limitPoints ? { budgetPoints: run.budget.limitPoints } : {}),
     };
 }
 
@@ -58,13 +79,48 @@ function publicQuestionItems(value: unknown) {
         .slice(0, 3)
         .map((item) => {
             const options = arrayValue(item.options).map(textValue).filter(Boolean).slice(0, 6).map((option) => clip(option, 40));
-            return { id: clip(textValue(item.id), 24), question: clip(textValue(item.question), 200), ...(options.length ? { options } : {}) };
+            const choices = arrayValue(item.choices)
+                .map(recordValue)
+                .filter((choice) => textValue(choice.label))
+                .slice(0, 6)
+                .map((choice) => ({ label: clip(textValue(choice.label), 40), ...(textValue(choice.description) ? { description: clip(textValue(choice.description), 80) } : {}), ...(choice.recommended === true ? { recommended: true } : {}) }));
+            const shots = normalizeVideoWorkflowShots(item.shots);
+            return {
+                id: clip(textValue(item.id), 24),
+                question: clip(textValue(item.question), 200),
+                ...(options.length ? { options } : {}),
+                ...(choices.length ? { choices } : {}),
+                ...(item.multiSelect === true ? { multiSelect: true } : {}),
+                ...(isVideoWorkflowStage(item.stage) ? { stage: item.stage, stageLabel: VIDEO_WORKFLOW_STAGE_LABELS[item.stage] } : {}),
+                ...(shots.length ? { shots } : {}),
+            };
         });
+}
+
+/** 回答的公开形态：文字 + 回答方式（你来定 / 剩下的你定）+ 分镜镜数。 */
+function publicQuestionAnswers(value: unknown) {
+    return arrayValue(value)
+        .map(recordValue)
+        .filter((item) => textValue(item.id) && textValue(item.answer))
+        .slice(0, 3)
+        .map((item) => ({
+            id: clip(textValue(item.id), 24),
+            answer: clip(textValue(item.answer), 500),
+            ...(item.mode === "delegate" || item.mode === "autopilot" ? { mode: item.mode } : {}),
+            ...(arrayValue(item.shots).length ? { shotCount: arrayValue(item.shots).length } : {}),
+        }));
+}
+
+function publicAutoApproved(value: unknown) {
+    const data = recordValue(value);
+    const points = Number(data.points);
+    const maxAutoPoints = Number(data.maxAutoPoints);
+    return Number.isFinite(points) && Number.isFinite(maxAutoPoints) ? { points, maxAutoPoints } : undefined;
 }
 
 export function publicAgentRunSnapshot(run: AgentRun) {
     const value = publicAgentRun(run);
-    return { id: value.id, status: value.status, tasks: value.tasks, videoQuoteDigest: value.videoQuoteDigest, deleteConfirmation: value.deleteConfirmation, videoQuoteTotalPoints: value.videoQuoteTotalPoints, videoQuotes: value.videoQuotes, cancellation: value.cancellation, timings: value.timings, updatedAt: value.updatedAt };
+    return { id: value.id, status: value.status, tasks: value.tasks, videoQuoteDigest: value.videoQuoteDigest, deleteConfirmation: value.deleteConfirmation, ...(value.budgetConfirmation ? { budgetConfirmation: value.budgetConfirmation } : {}), videoQuoteTotalPoints: value.videoQuoteTotalPoints, videoQuotes: value.videoQuotes, cancellation: value.cancellation, timings: value.timings, updatedAt: value.updatedAt };
 }
 
 export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
@@ -88,7 +144,7 @@ export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
     if (event.type === "canvas.ops") {
         const data = recordValue(event.data);
         const decisions = publicAgentRunDecisions(arrayValue(data.decisions));
-        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
+        return { ...event, data: { ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}), ...(data.deleteConfirmed === true ? { deleteConfirmed: true } : {}), ...(data.quoteConfirmed === true ? { quoteConfirmed: true } : {}), ...(data.budgetConfirmed === true ? { budgetConfirmed: true } : {}), ...(publicAutoApproved(data.autoApproved) ? { autoApproved: publicAutoApproved(data.autoApproved) } : {}), ...(decisions.length ? { decisions } : {}), ops: publicCanvasOps(arrayValue(data.ops)) } };
     }
     if (event.type === "run.delete_confirmation_required") {
         const data = recordValue(event.data);
@@ -101,7 +157,7 @@ export function publicAgentRunEvent(event: CreativeRunEvent): CreativeRunEvent {
                 ...(textValue(data.reply) ? { reply: textValue(data.reply) } : {}),
                 nodes: arrayValue(data.nodes).map((node) => {
                     const item = recordValue(node);
-                    return { title: textValue(item.title), type: textValue(item.type), ...(textValue(item.ref) ? { ref: textValue(item.ref) } : {}) };
+                    return { title: textValue(item.title), type: textValue(item.type), ...(textValue(item.ref) ? { ref: textValue(item.ref) } : {}), ...(item.action === "overwrite" ? { action: "overwrite" } : {}) };
                 }),
             },
         };
@@ -142,6 +198,8 @@ function publicPromptFromExecutionPrompt(prompt: string | undefined) {
         "\n\n请保持与以下已完成产物一致，并将依赖媒体作为真实生成参考：",
         // 执行阶段自纠偏追加的修正段落（REVIEW_CORRECTION_MARKER）。
         "\n\n复盘修正要求：",
+        // 并行分路追加的一致性要求（LANE_CONSISTENCY_MARKER）。
+        "\n\n分路一致性要求：",
         // 历史记录兼容：直选模型模式在 2026-12-03 之前会拼该段内部上下文，新运行不再拼。
         "\n\n以下为内部执行上下文，只用于理解连续创作关系和指代；",
     ];
@@ -200,11 +258,7 @@ export function publicPlanningEventData(type: string, value: unknown) {
     }
     if (type === "run.planning.question") {
         const status = ["pending", "answered", "skipped", "timeout"].includes(textValue(data.status)) ? textValue(data.status) : "pending";
-        const answers = arrayValue(data.answers)
-            .map(recordValue)
-            .filter((item) => textValue(item.id) && textValue(item.answer))
-            .slice(0, 3)
-            .map((item) => ({ id: clip(textValue(item.id), 24), answer: clip(textValue(item.answer), 500) }));
+        const answers = publicQuestionAnswers(data.answers);
         return {
             id: clip(textValue(data.id), 40),
             status,
@@ -215,7 +269,7 @@ export function publicPlanningEventData(type: string, value: unknown) {
     }
     if (type === "run.planning.plan_item") return publicPlanDraftItem(data) ? { ...publicPlanDraftItem(data)!, ...round } : undefined;
     if (type === "run.planning.plan_draft_reset") {
-        const reason = ["observation", "repair", "failover", "final"].includes(textValue(data.reason)) ? textValue(data.reason) : "observation";
+        const reason = ["observation", "repair", "failover", "final", "steer"].includes(textValue(data.reason)) ? textValue(data.reason) : "observation";
         const items = Array.isArray(data.items) ? data.items.map(recordValue).map(publicPlanDraftItem).filter(Boolean).slice(0, 30) : undefined;
         return { reason, ...(items ? { items } : {}), ...round };
     }

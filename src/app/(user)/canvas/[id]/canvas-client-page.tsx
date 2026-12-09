@@ -9,6 +9,7 @@ import { LoaderCircle, RotateCcw } from "lucide-react";
 import { imagePreviewUrl } from "@/lib/media-image-url";
 import { takeCanvasAgentSeed } from "@/lib/canvas-agent-seed";
 import { canvasAgentImageToolOps, type CanvasAgentOp } from "../utils/canvas-agent-ops";
+import { switchCanvasNodeVersion } from "../utils/canvas-node-versions";
 import { replayFinishedCanvasAgentRuns } from "../components/canvas-agent-run-client";
 import { CanvasConfigComposer } from "../components/canvas-config-composer";
 import { CanvasConfigNodePanel } from "../components/canvas-config-node-panel";
@@ -238,6 +239,7 @@ function VozebProCanvasPage() {
         mentionReferencesByNodeId,
         agentSnapshot,
         applyAgentOps,
+        restoreAgentCanvas,
         createNode,
         deleteNodes,
         deleteConnection,
@@ -305,9 +307,9 @@ function VozebProCanvasPage() {
 
     /* Agent 工具 v2：run_image_tool 交给画布现有的图像工具处理函数（需要参数的打开对应弹窗，由用户确认后执行），其余 ops 走纯数据变更 */
     const applyAgentOpsWithImageTools = useCallback(
-        (ops?: CanvasAgentOp[]) => {
+        (ops?: CanvasAgentOp[], options?: { runId?: string }) => {
             const toolOps = canvasAgentImageToolOps(ops);
-            const result = applyAgentOps(toolOps.length ? (ops || []).filter((op) => op?.type !== "run_image_tool") : ops);
+            const result = applyAgentOps(toolOps.length ? (ops || []).filter((op) => op?.type !== "run_image_tool") : ops, options);
             if (toolOps.length)
                 queueMicrotask(() =>
                     toolOps.forEach((op) => {
@@ -387,7 +389,7 @@ function VozebProCanvasPage() {
         return () => document.removeEventListener("wheel", preventPageZoom, true);
     }, []);
     /* 从首页「Agent 画布」进来：画布加载完就展开 Agent 面板，并把首页写的需求自动发出去（只发一次） */
-    const [agentSeed, setAgentSeed] = useState<{ prompt: string; skillId?: string } | null>(null);
+    const [agentSeed, setAgentSeed] = useState<{ prompt: string; skillId?: string; plannerModelId?: string } | null>(null);
     useEffect(() => {
         if (!projectLoaded) return;
         const seed = takeCanvasAgentSeed(projectId);
@@ -408,7 +410,9 @@ function VozebProCanvasPage() {
             ]);
         }
         setAgentSeed(seed);
-        /* 不再自动展开 Agent：seed 只预填到空画布引导的输入框，用户主动点击才打开面板 */
+        /* 从首页「Agent 画布」带着需求进来：自动展开面板，让用户立刻看到自己的需求已在输入框里并开始规划。
+         * 面板挂载判断对 hasInitialPrompt 返回 keepOpen，不会因为上次手动收起而闪一下。 */
+        openAgent();
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在画布加载完成时读取一次
     }, [projectId, projectLoaded]);
     /* B1：关页期间结束的 Agent run，其结果 ops 只会在浏览器应用、没人补齐。画布加载后对仍在转圈的 Agent 节点做一次终态重放：
@@ -424,8 +428,8 @@ function VozebProCanvasPage() {
         void replayFinishedCanvasAgentRuns({
             nodes: nodesRef.current,
             signal: replayController.signal,
-            onApplyOps: (ops) => {
-                applyAgentOps(ops);
+            onApplyOps: (ops, runId) => {
+                applyAgentOps(ops, { runId });
             },
         }).catch(() => undefined);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- 每个项目只在加载完成时重放一次
@@ -578,6 +582,24 @@ function VozebProCanvasPage() {
             void flushProjectSave(projectId);
         },
         [projectId, setNodes, updateProject, flushProjectSave],
+    );
+
+    /* 节点版本切换（Agent 重画留下的旧版本）：换上该版本的媒体字段，进撤销栈并立即保存 */
+    const handleSwitchNodeVersion = useCallback(
+        (nodeId: string, index: number) => {
+            let changed = false;
+            const nextNodes = nodesRef.current.map((node) => {
+                if (node.id !== nodeId) return node;
+                const next = switchCanvasNodeVersion(node, index);
+                changed = next !== node;
+                return next;
+            });
+            if (!changed) return;
+            setNodes(nextNodes);
+            updateProject(projectId, { nodes: nextNodes });
+            void flushProjectSave(projectId);
+        },
+        [flushProjectSave, nodesRef, projectId, setNodes, updateProject],
     );
 
     /* 组改名（D3）：写到全部成员的 metadata.groupName；空名恢复「组 N」。一次 setNodes = 一步撤销 */
@@ -867,8 +889,9 @@ function VozebProCanvasPage() {
             onImageDimensions: handleImageDimensions,
             onViewImage: handleViewImage,
             onRename: handleRenameNode,
+            onSwitchVersion: handleSwitchNodeVersion,
         }),
-        [handleRenameNode, generateImageFromTextNode, handleHoverEnd, handleHoverStart, handleImageDimensions, handleNodeContentChange, handleNodeRetryAction, handleOpenPanel, handlePromptSuggestion, handleViewImage, setBatchPrimary, toggleBatchExpanded],
+        [handleRenameNode, handleSwitchNodeVersion, generateImageFromTextNode, handleHoverEnd, handleHoverStart, handleImageDimensions, handleNodeContentChange, handleNodeRetryAction, handleOpenPanel, handlePromptSuggestion, handleViewImage, setBatchPrimary, toggleBatchExpanded],
     );
     const getCanvasNodeViewProps = useCallback(
         (node: CanvasNodeData) => ({
@@ -1288,6 +1311,7 @@ function VozebProCanvasPage() {
                 <CanvasAssistantPanel
                     initialPrompt={agentSeed?.prompt}
                     initialSkillId={agentSeed?.skillId}
+                    initialPlannerModelId={agentSeed?.plannerModelId}
                     onInitialPromptSent={() => setAgentSeed(null)}
                     nodes={nodes}
                     selectedNodeIds={selectedNodeIds}
@@ -1297,6 +1321,7 @@ function VozebProCanvasPage() {
                     onSelectNodeIds={setSelectedNodeIds}
                     onSessionsChange={handleAssistantSessionsChange}
                     onApplyOps={applyAgentOpsWithImageTools}
+                    onRestoreCanvas={restoreAgentCanvas}
                     onLocateNode={locateCanvasNode}
                     onPasteImage={pasteAssistantImage}
                     closing={assistantClosing}

@@ -9,6 +9,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { formatBytes } from "@/lib/image-utils";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasResourceMentionTextarea } from "./canvas-resource-mention-textarea";
+import { CanvasNodeVersionSwitcher } from "./canvas-node-version-switcher";
 import { canvasNodeAccessibleLabel } from "../utils/canvas-keyboard-nav";
 import { CanvasNodeType, isCanvasImageNodeType, type CanvasNodeData, type Position } from "../types";
 import type { CanvasResourceReference } from "../utils/canvas-resource-references";
@@ -87,6 +88,8 @@ export type CanvasNodeProps = {
     onContextMenu: (event: React.MouseEvent, nodeId: string) => void;
     /** 改名提交（已去空白；空名不会调用）。页面层写回 title 并标记 titleCustom，进撤销栈 */
     onRename?: (nodeId: string, title: string) => void;
+    /** 切换节点版本（Agent 重画留下的旧版本） */
+    onSwitchVersion?: (nodeId: string, index: number) => void;
 };
 
 import {
@@ -111,6 +114,7 @@ import {
     ConnectionHandleDot,
 } from "./canvas-node-content";
 import type { NodeContentRendererProps } from "./canvas-node-content";
+import { computePromptPanelFrame } from "../utils/canvas-prompt-panel-frame";
 
 /** 节点数据除 position 外都相同：拖动时只有 position 在变，内容子树不需要跟着重渲染 */
 export function sameCanvasNodeIgnoringPosition(a: CanvasNodeData, b: CanvasNodeData) {
@@ -181,6 +185,7 @@ export const CanvasNode = React.memo(function CanvasNode({
     onViewImage,
     onContextMenu,
     onRename,
+    onSwitchVersion,
 }: CanvasNodeProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const [hovered, setHovered] = useState(false);
@@ -429,10 +434,19 @@ export const CanvasNode = React.memo(function CanvasNode({
         const nodeRect = nodeElement.getBoundingClientRect();
         const panelRect = panelElement.getBoundingClientRect();
         const surfaceRect = surfaceElement.getBoundingClientRect();
-        const nextLeft = nodeRect.left + nodeRect.width / 2 - panelRect.width / 2 - surfaceRect.left;
-        const nextTop = nodeRect.bottom + 12 - surfaceRect.top;
+        // 居中放节点下方，放不下时夹回可见画布内（屏幕坐标，已含缩放/平移）；scrollHeight 是不受 maxHeight 压缩的自然高度
+        const frame = computePromptPanelFrame({
+            surface: { width: surfaceRect.width, height: surfaceRect.height },
+            node: { left: nodeRect.left - surfaceRect.left, top: nodeRect.top - surfaceRect.top, right: nodeRect.right - surfaceRect.left, bottom: nodeRect.bottom - surfaceRect.top },
+            panel: { width: panelRect.width, height: Math.max(panelElement.scrollHeight, panelRect.height) },
+        });
         const style = panelElement.style;
-        style.transform = `translate3d(${Math.round(nextLeft)}px, ${Math.round(nextTop)}px, 0)`;
+        const maxHeightValue = `${frame.maxHeight}px`;
+        if (style.maxHeight !== maxHeightValue) style.maxHeight = maxHeightValue;
+        const minHeightValue = `${Math.min(238, frame.maxHeight)}px`;
+        if (style.minHeight !== minHeightValue) style.minHeight = minHeightValue;
+        const transform = `translate3d(${frame.left}px, ${frame.top}px, 0)`;
+        if (style.transform !== transform) style.transform = transform;
     }, [showPanel]);
 
     useLayoutEffect(() => {
@@ -571,6 +585,7 @@ export const CanvasNode = React.memo(function CanvasNode({
                 </div>
 
                 {showImageInfo && hasImageContent ? <ImageInfoBar node={data} /> : null}
+                <CanvasNodeVersionSwitcher node={data} visible={hovered || isSelected} onSwitch={onSwitchVersion} />
                 {resourceLabel ? <ResourceLabelBadge reference={resourceLabel} /> : null}
                 <CanvasNodeTitle
                     name={canvasNodeDisplayName(data)}

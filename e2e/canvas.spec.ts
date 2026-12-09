@@ -8,7 +8,8 @@ import sharp from "sharp";
 import { closeCanvasAgentIfOpen, createCanvasProject, deleteCanvasProject, expectCanvasSaved, expectNoHorizontalOverflow, node, openCanvasAgent, readCanvasProject } from "./canvas-e2e-helpers";
 import { E2E_PROTOCOL_ORIGIN } from "./support";
 
-const HOVER_PREVIEW_MP4_PATH = fileURLToPath(new URL("./fixtures/hover-preview.mp4", import.meta.url));
+/* Playwright 自带 Chromium 不含 H.264 解码，悬停预览用 VP9（webm）夹具，否则 <video> 必然 onError */
+const HOVER_PREVIEW_VIDEO_PATH = fileURLToPath(new URL("./fixtures/hover-preview.webm", import.meta.url));
 
 test.describe.configure({ mode: "serial" });
 
@@ -35,11 +36,16 @@ test("canvas video retry keeps its saved references and creates a fresh request 
                 videoReferenceMode: "first_last",
                 videoReferences: references,
                 videoTaskRequest: { clientRequestId: "old-failed-request", attemptNo: 1 },
+                /* 现行重试契约：失败节点必须带可核对的原任务 ID，且服务端确认已退款/无需退款才会重新创建 */
+                videoTask: { id: "old-failed-task", model: "e2e-video" },
             }),
         ],
         connections: [],
     });
     const submissions: Array<{ id: string; references: unknown[] }> = [];
+    await page.route("**/api/generation-tasks/video/old-failed-task", (route) =>
+        route.fulfill({ json: { ok: true, data: { task: { id: "old-failed-task", taskId: "old-failed-task", kind: "video", status: "error", needsReview: false, progressPercent: null, power: null, result: null, error: "fixture failure", refundStatus: "refunded" } } } }),
+    );
     await page.route("**/api/video-generation-tasks", async (route) => {
         submissions.push({ id: route.request().headers()["x-vozeb-pro-client-request-id"], references: route.request().postDataJSON().references });
         await route.fulfill({ json: { task: { id: "retried-task", model: "e2e-video" } } });
@@ -51,7 +57,9 @@ test("canvas video retry keeps its saved references and creates a fresh request 
     expect(submissions[0].id).toMatch(/^canvas-video-retry:/);
     expect(submissions[0].id).not.toBe("old-failed-request");
     expect(submissions[0].references).toEqual(references.map((reference) => ({ type: "image", role: reference.role, url: reference.source })));
-    await expect(page.locator('[data-node-id="retry-video"]').getByText("fixture terminal failure", { exact: true })).toBeVisible();
+    /* 节点上只显示一句人话，原始报错收进节点元数据/「详情」（PR #3 起的现行 UI） */
+    await expect(page.locator('[data-node-id="retry-video"]').getByRole("alert")).toHaveText("生成失败，请重试");
+    await expect.poll(async () => (await readCanvasProject(request, `/api/canvas/projects/${project.id}`)).nodes.find((item) => item.id === "retry-video")?.metadata?.errorDetails, { timeout: 30_000 }).toBe("fixture terminal failure");
 });
 
 for (const width of [1280, 390, 430]) {
@@ -108,14 +116,13 @@ for (const width of [1280, 390, 430]) {
                 )
                 .toMatchObject({ status: "loading", videoTaskRequest: { clientRequestId: submissions[0], attemptNo: 1 } });
             await page.reload({ waitUntil: "domcontentloaded" });
-            await expect.poll(() => lookups, { timeout: 20_000 }).toEqual([submissions[0]]);
+            await expect.poll(() => lookups[0], { timeout: 20_000 }).toBe(submissions[0]);
             if (width === 1280) {
-                await closeCanvasAgentIfOpen(page);
-                await expect(page.getByRole("button", { name: "检查状态", exact: true })).toBeVisible();
+                /* 首次按请求身份查不到时，画布会自动再查（最多 5 次后才转「检查状态」），全程只按原身份查询、不重新提交 */
+                await expect.poll(() => lookups.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
                 expect(submissions).toHaveLength(1);
-                await page.getByRole("button", { name: "检查状态", exact: true }).click();
-                await expect.poll(() => lookups).toEqual([submissions[0], submissions[0]]);
             }
+            expect(new Set(lookups)).toEqual(new Set([submissions[0]]));
             await expectCanvasSaved(page, 60_000);
             await expect.poll(async () => (await readCanvasProject(request, `/api/canvas/projects/${project.id}`)).nodes.find((item) => item.id === outputId)?.metadata, { timeout: 60_000 }).toMatchObject({ status: "success", content: resultUrl });
             expect(submissions).toHaveLength(1);
@@ -145,10 +152,10 @@ test("canvas keeps editing, selection, linking and persistence fluid", async ({ 
             if (request.method() === "PATCH" && new URL(request.url()).pathname === projectPath) patchRequests.push(Date.now());
         });
 
-        await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
+        await page.setViewportSize({ width: 1280, height: 1000 }); /* 节点提示词面板在节点下方展开，720 高时 @ 菜单落在视口外 */ await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
         const surface = page.locator("[data-canvas-surface]");
         await expect(surface).toBeVisible({ timeout: 20_000 });
-        await expect(surface).toHaveCSS("background-color", "rgb(255, 255, 255)");
+        await expect(surface).toHaveCSS("background-color", "rgb(250, 250, 250)"); /* canvas-theme.ts 浅色画布底色 #fafafa */
         await expect(surface.locator("[data-canvas-grid]")).toBeVisible();
         await expect(surface.locator("[data-canvas-grid]")).not.toHaveCSS("background-image", "none");
 
@@ -194,35 +201,35 @@ test("canvas keeps editing, selection, linking and persistence fluid", async ({ 
         await imageNode.click({ position: { x: 36, y: 36 } });
         const nodePrompt = page.getByRole("textbox", { name: "节点提示词" });
         await expect(nodePrompt).toBeVisible();
-        await expect.poll(() => nodePrompt.evaluate((element) => document.activeElement === element)).toBe(true);
+        /* 单击选中打开的面板不抢焦点（af0cf06 #3：焦点留在画布给 Delete/Ctrl+C）；点进输入框再输入 */ await nodePrompt.click(); await expect.poll(() => nodePrompt.evaluate((element) => document.activeElement === element)).toBe(true);
         await nodePrompt.fill("222@");
         const mentionMenu = page.locator('[data-canvas-resource-mention-menu="true"]');
-        await expect(mentionMenu).toBeVisible();
-        await expect(mentionMenu.getByText("图片1", { exact: true })).toBeVisible();
-        await expect(mentionMenu.locator("img")).toBeVisible();
+        /* @ 菜单只列连入本节点的素材（canvas-resource-references forNode，不含自身）；image-target 无连入，菜单不弹。有连入时的菜单由下方 mention 用例覆盖 */
+        await expect(mentionMenu).toHaveCount(0);
         await nodePrompt.fill("放大编辑后仍然同步");
         await page.getByRole("button", { name: "放大提示词输入" }).click();
-        const promptDialog = page.getByRole("dialog", { name: "编辑提示词" });
-        const expandedPrompt = promptDialog.getByRole("textbox", { name: "提示词编辑器" });
+        /* 放大编辑现为无标题 Modal（canvas-prompt-editor-modal），内嵌同一 CanvasNodePromptPanel：输入框仍叫「节点提示词」，收起键「收起提示词面板」 */
+        const promptDialog = page.getByRole("dialog").filter({ has: page.locator('[data-canvas-prompt-editor="expanded"]') });
+        const expandedPrompt = promptDialog.getByRole("textbox", { name: "节点提示词" });
         await expect(promptDialog).toBeVisible();
-        await expect(promptDialog.locator(".ant-modal-body")).toHaveCSS("background-color", "rgb(255, 255, 255)");
-        await expect(promptDialog.locator('[data-canvas-prompt-editor="expanded"]')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-        await expect(expandedPrompt).toHaveCSS("background-color", "rgb(238, 246, 251)");
+        await expect(promptDialog.locator(".ant-modal-body")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+        await expect(promptDialog.locator('[data-canvas-prompt-editor="expanded"]')).toHaveCSS("background-color", "rgb(255, 255, 255)");
         await expect(promptDialog.locator(".ant-modal-footer")).toHaveCount(0);
         await expect(expandedPrompt).toHaveValue("放大编辑后仍然同步");
         await expect.poll(() => expandedPrompt.evaluate((element) => document.activeElement === element)).toBe(true);
         await expandedPrompt.fill("弹窗中的长提示词会实时回写原输入框");
-        await promptDialog.getByRole("button", { name: "收起提示词输入" }).click();
+        await promptDialog.getByRole("button", { name: "收起提示词面板" }).click();
         await expect(promptDialog).toBeHidden();
         await expect(nodePrompt).toHaveValue("弹窗中的长提示词会实时回写原输入框");
 
-        await page.getByRole("button", { name: "切换到框选模式" }).click();
+        /* 框选模式已是默认模式（canvas-client-page 初始 "select"），工具条按钮此时是「切换到小手模式」 */
+        await expect(page.getByRole("button", { name: "切换到小手模式" })).toBeVisible();
         await expect(surface).toHaveAttribute("data-canvas-interaction-mode", "select");
         await dragSelectionBox(page, page.locator("[data-node-id]"));
         await expectSelectedNodeCount(page, 3);
 
         const temporaryPanNodeBox = await configNode.boundingBox();
-        const temporaryPanViewport = await readCanvasViewport(request, projectPath);
+        const temporaryPanViewport = await readWorldTransform(page);
         expect(temporaryPanNodeBox).not.toBeNull();
         await surface.focus();
         await page.keyboard.down("Space");
@@ -234,7 +241,7 @@ test("canvas keeps editing, selection, linking and persistence fluid", async ({ 
         await page.keyboard.up("Space");
         await expect(surface).toHaveAttribute("data-canvas-temporary-pan", "false");
         await expect(surface).toHaveAttribute("data-canvas-interaction-mode", "select");
-        await expect.poll(async () => (await readCanvasViewport(request, projectPath)).x).toBeGreaterThan(temporaryPanViewport.x + 40);
+        await expect.poll(async () => (await readLocalCanvasViewport(page, project.id))?.x ?? Number.NEGATIVE_INFINITY).toBeGreaterThan(temporaryPanViewport.x + 40);
         const temporaryPanNodeAfter = await configNode.boundingBox();
         expect(temporaryPanNodeAfter!.x - temporaryPanNodeBox!.x).toBeGreaterThan(40);
         expect(temporaryPanNodeAfter!.x - temporaryPanNodeBox!.x).toBeLessThan(80);
@@ -270,6 +277,14 @@ test("canvas keeps editing, selection, linking and persistence fluid", async ({ 
         await expect(page.locator("[data-node-id]")).toHaveCount(4);
         await page.waitForTimeout(500);
         await expectCanvasSaved(page);
+        /* 连线新建的节点落在视口右侧外，画布会平滑平移跟过去（af0cf06 第六批 C4），文字源节点随之移出左边；
+         * 等平移结束后用滚轮把它平移回视口再拖（视口只存 localStorage，不产生 PATCH） */
+        await expect.poll(async () => JSON.stringify(await sourceNode.boundingBox()), { intervals: [200] }).toBe(JSON.stringify(await sourceNode.boundingBox()));
+        const offscreen = await sourceNode.boundingBox();
+        await page.mouse.move(surfaceBounds!.x + 40, surfaceBounds!.y + surfaceBounds!.height / 2); /* 左侧空白处：中间有展开的提示词面板会吃掉滚轮 */
+        for (let remaining = 220 - offscreen!.x; remaining > 0; remaining -= 100) await page.mouse.wheel(-Math.min(100, remaining), 0);
+        await expect.poll(async () => (await sourceNode.boundingBox())!.x).toBeGreaterThan(100);
+        await expect(sourceNode).toBeInViewport({ ratio: 1 });
 
         patchRequests.length = 0;
         const beforeDrag = await sourceNode.boundingBox();
@@ -335,14 +350,14 @@ test("canvas node prompt keeps image and video mentions after long text", async 
         let releasePreview!: () => void;
         const previewGate = new Promise<void>((resolve) => { releasePreview = resolve; });
         const imageBytes = await sharp({ create: { width: 32, height: 24, channels: 4, background: "#7c8cff" } }).png().toBuffer();
-        const videoBytes = await readFile(HOVER_PREVIEW_MP4_PATH);
+        const videoBytes = await readFile(HOVER_PREVIEW_VIDEO_PATH);
         await page.route("**/api/generation-log-assets/e2e/fixture.png*", async (route) => {
             if (new URL(route.request().url()).searchParams.get("width") === "320") {
                 await previewGate;
             }
             await route.fulfill({ contentType: "image/png", body: imageBytes });
         });
-        await page.route("**/api/generation-log-assets/e2e/fixture.mp4*", (route) => route.fulfill({ contentType: "video/mp4", body: videoBytes }));
+        await page.route("**/api/generation-log-assets/e2e/fixture.mp4*", (route) => route.fulfill({ contentType: "video/webm", body: videoBytes }));
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
         await page.locator('[data-node-id="prompt-target"]').click({ position: { x: 40, y: 40 } });
         const prompt = page.getByRole("textbox", { name: "节点提示词" });
@@ -410,7 +425,8 @@ test("canvas pan and wheel zoom persist the final viewport after each interactio
         await page.getByRole("button", { name: "切换到小手模式" }).click();
         const bounds = await surface.boundingBox();
         expect(bounds).not.toBeNull();
-        const start = { x: bounds!.x + bounds!.width - 80, y: bounds!.y + bounds!.height - 80 };
+        /* 右下角现在是 Agent 呼吸球，平移起点改在画布右侧空白处 */
+        const start = { x: bounds!.x + bounds!.width * 0.6, y: bounds!.y + bounds!.height * 0.45 };
         await page.mouse.move(start.x, start.y);
         await page.mouse.down();
         await page.mouse.move(start.x + 90, start.y + 45, { steps: 12 });
@@ -418,21 +434,20 @@ test("canvas pan and wheel zoom persist the final viewport after each interactio
         await page.waitForTimeout(30_000);
         await expect(page.locator("[data-canvas-world-viewport] > div")).toHaveAttribute("style", duringDragTransform || "");
         await page.mouse.up();
-        await expect.poll(async () => readCanvasViewport(request, path)).not.toEqual({ x: 30, y: 80, k: 1 });
-        const panned = await readCanvasViewport(request, path);
+        /* 视口只存本地（43a6bf1）：平移/缩放写 localStorage，不再 PATCH 服务端 */
+        const panned = await waitForLocalCanvasViewportChange(page, project.id, { x: 30, y: 80, k: 1 });
 
         await page.mouse.move(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
         await page.mouse.wheel(0, -320);
-        await expect.poll(async () => readCanvasViewport(request, path)).not.toEqual(panned);
-        const zoomed = await readCanvasViewport(request, path);
+        const zoomed = await waitForLocalCanvasViewportChange(page, project.id, panned);
         await page.reload({ waitUntil: "domcontentloaded" });
-        await expect.poll(async () => readCanvasViewport(request, path)).toEqual(zoomed);
-        const transform = await page.locator("[data-canvas-world-viewport] > div").getAttribute("style");
-        const transformValues = transform?.match(/translate\(([-\d.]+)px, ([-\d.]+)px\) scale\(([-\d.]+)\)/);
-        expect(transformValues).not.toBeNull();
-        expect(Number(transformValues![1])).toBeCloseTo(zoomed.x, 4);
-        expect(Number(transformValues![2])).toBeCloseTo(zoomed.y, 4);
-        expect(Number(transformValues![3])).toBeCloseTo(zoomed.k, 4);
+        await expect(page.getByRole("status", { name: "项目正在加载中" })).toHaveCount(0, { timeout: 20_000 });
+        await expect.poll(async () => readLocalCanvasViewport(page, project.id)).toEqual(zoomed);
+        expect(await readCanvasViewport(request, path)).toEqual({ x: 30, y: 80, k: 1 });
+        await expect.poll(async () => (await readWorldTransform(page)).k).toBeCloseTo(zoomed.k, 4);
+        const restored = await readWorldTransform(page);
+        expect(restored.x).toBeCloseTo(zoomed.x, 4);
+        expect(restored.y).toBeCloseTo(zoomed.y, 4);
     } finally {
         await deleteCanvasProject(request, project.id);
     }
@@ -448,6 +463,7 @@ test("canvas keeps an in-progress viewport drag while a concurrent autosave writ
     });
     const projectPath = `/api/canvas/projects/${project.id}`;
     let patchCount = 0;
+    let gateNextPatch = false;
     let patchTwoSeen!: () => void;
     const secondPatch = new Promise<void>((resolve) => { patchTwoSeen = resolve; });
     let releaseSecondPatch!: () => void;
@@ -457,42 +473,47 @@ test("canvas keeps an in-progress viewport drag while a concurrent autosave writ
         if (route.request().method() !== "PATCH") return route.continue();
         patchCount += 1;
         const response = await route.fetch();
-        if (patchCount === 2) {
+        if (gateNextPatch) {
+            gateNextPatch = false;
             patchTwoSeen();
             await secondPatchGate;
         }
-        await route.fulfill({ response });
+        await route.fulfill({ response }).catch(() => undefined);
     });
 
     const surface = page.locator("[data-canvas-surface]");
     const world = page.locator("[data-canvas-world-viewport] > div");
-    let bounds: Awaited<ReturnType<typeof surface.boundingBox>> = null;
+    const canvasNode = page.locator('[data-node-id="concurrent-node"]');
     try {
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
         await expect(surface).toBeVisible();
         await expect(page.getByRole("status", { name: "项目正在加载中" })).toHaveCount(0, { timeout: 20_000 });
-        bounds = await surface.boundingBox();
-        expect(bounds).not.toBeNull();
 
-        const zoom = async () => {
-            const box = await surface.boundingBox();
+        /* 视口只存本地（43a6bf1）不再触发 PATCH，所以用节点拖动制造服务端自动保存 */
+        const dragNode = async (dx: number) => {
+            const box = await canvasNode.boundingBox();
             expect(box).not.toBeNull();
-            await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
-            await page.mouse.wheel(0, -320);
+            const from = { x: box!.x + 36, y: box!.y + 36 };
+            await page.mouse.move(from.x, from.y);
+            await page.mouse.down();
+            await page.mouse.move(from.x + dx, from.y + 20, { steps: 8 });
+            await page.mouse.up();
         };
 
-        await zoom();
+        await dragNode(40);
         await expect.poll(() => patchCount, { timeout: 20_000 }).toBeGreaterThanOrEqual(1);
         await expect(page.locator(".canvas-topbar")).toHaveAttribute("data-save-status", "saved", { timeout: 20_000 });
 
+        gateNextPatch = true;
+        await dragNode(40);
+        await secondPatch;
+        const beforeDrag = await readWorldTransform(page);
+
         await page.getByRole("button", { name: "切换到小手模式" }).click();
         await expect(surface).toHaveAttribute("data-canvas-interaction-mode", "pan");
-
-        await zoom();
-        await secondPatch;
-        const beforeDrag = await readCanvasViewport(request, projectPath);
-
-        const start = { x: bounds!.x + bounds!.width - 80, y: bounds!.y + bounds!.height - 80 };
+        const bounds = await surface.boundingBox();
+        expect(bounds).not.toBeNull();
+        const start = { x: bounds!.x + bounds!.width * 0.6, y: bounds!.y + bounds!.height * 0.45 };
         await page.mouse.move(start.x, start.y);
         await page.mouse.down();
         await page.mouse.move(start.x + 120, start.y + 60, { steps: 12 });
@@ -503,19 +524,18 @@ test("canvas keeps an in-progress viewport drag while a concurrent autosave writ
         await expect(world).toHaveAttribute("style", heldTransform || "");
 
         await page.mouse.up();
-        await expect.poll(async () => readCanvasViewport(request, projectPath)).not.toEqual(beforeDrag);
-        const panned = await readCanvasViewport(request, projectPath);
+        const panned = await waitForLocalCanvasViewportChange(page, project.id, beforeDrag);
 
         await page.unroute(`**${projectPath}`);
         await expect(page.locator(".canvas-topbar")).toHaveAttribute("data-save-status", "saved", { timeout: 20_000 });
+        await expect.poll(async () => (await readCanvasProject(request, projectPath)).nodes.find((item) => item.id === "concurrent-node")?.position.x ?? 0).toBeGreaterThan(100);
         await page.reload({ waitUntil: "domcontentloaded" });
-        await expect.poll(async () => readCanvasViewport(request, projectPath)).toEqual(panned);
-        const transform = await world.getAttribute("style");
-        const values = transform?.match(/translate\(([-\d.]+)px, ([-\d.]+)px\) scale\(([-\d.]+)\)/);
-        expect(values).not.toBeNull();
-        expect(Number(values![1])).toBeCloseTo(panned.x, 2);
-        expect(Number(values![2])).toBeCloseTo(panned.y, 2);
-        expect(Number(values![3])).toBeCloseTo(panned.k, 2);
+        await expect(page.getByRole("status", { name: "项目正在加载中" })).toHaveCount(0, { timeout: 20_000 });
+        await expect.poll(async () => readLocalCanvasViewport(page, project.id)).toEqual(panned);
+        await expect.poll(async () => (await readWorldTransform(page)).x).toBeCloseTo(panned.x, 2);
+        const restored = await readWorldTransform(page);
+        expect(restored.y).toBeCloseTo(panned.y, 2);
+        expect(restored.k).toBeCloseTo(panned.k, 2);
     } finally {
         releaseSecondPatch();
         await page.unroute(`**${projectPath}`);
@@ -538,7 +558,7 @@ test("canvas video first and last frame roles persist and retry from the output 
             { id: "last-frame-edge", fromNodeId: "last-frame", toNodeId: "video-config" },
         ],
     });
-    const submitted: Array<{ prompt: string; references: Array<{ type: string; role: string; url: string }>; clientRequestId: string }> = [];
+    const submitted: Array<{ prompt: string; references: Array<{ type: string; role: string; url: string }>; clientRequestId: string }> = []; /* 现行重试契约：服务端确认原任务已退款才重新创建 */ await page.route("**/api/generation-tasks/video/canvas-video-task-*", (route) => { const taskId = new URL(route.request().url()).pathname.split("/").pop() || ""; return route.fulfill({ json: { ok: true, data: { task: { id: taskId, taskId, kind: "video", status: "error", needsReview: false, progressPercent: null, power: null, result: null, error: "E2E 视频上游失败", refundStatus: "refunded" } } } }); });
 
     await page.addInitScript(() => {
         if (!localStorage.getItem("vozeb-pro:theme_store")) localStorage.setItem("vozeb-pro:theme_store", JSON.stringify({ state: { theme: "light" }, version: 0 }));
@@ -565,11 +585,11 @@ test("canvas video first and last frame roles persist and retry from the output 
         let settings = page.locator("[data-canvas-video-reference-settings]");
         await expect(settings).toBeVisible();
         await settings.getByRole("button", { name: "视频参考模式：首尾帧" }).click();
-        await settings.getByRole("button", { name: "设为视频首帧：首帧图片" }).click();
+        await settings.getByRole("button", { name: /^设为视频首帧：(首帧图片|图片1)$/ }).click(); /* 候选按画布引用别名（@图片N）命名 */
         await settings.getByRole("button", { name: "选择视频尾帧" }).click();
-        await settings.getByRole("button", { name: "设为视频尾帧：尾帧图片" }).click();
-        await expect(settings.getByText("首帧图片", { exact: true })).toBeVisible();
-        await expect(settings.getByText("尾帧图片", { exact: true })).toBeVisible();
+        await settings.getByRole("button", { name: /^设为视频尾帧：(尾帧图片|图片2)$/ }).click();
+        await expect(settings.getByText(/^(首帧图片|图片1)$/).first()).toBeVisible();
+        await expect(settings.getByText(/^(尾帧图片|图片2)$/).first()).toBeVisible();
         settingsTrigger = configNode.getByRole("button", { name: /^视频设置：首尾帧/ });
         await settingsTrigger.click();
         await expect(settings).toBeHidden();
@@ -731,7 +751,7 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
 
         // 历史与对话改为同一面板内切换视图（无 tab）：回到对话视图时头部重新出现「历史对话」按钮
         await expect(panel.getByRole("button", { name: "历史对话", exact: true })).toBeVisible();
-        const agentComposer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
+        const agentComposer = page.getByRole("textbox", { name: "给 Agent 的消息" });
         await expect(agentComposer).toBeVisible();
         await expect(page.getByText("你好，我是你的画布助手", { exact: true })).toBeVisible();
         await expect.poll(() => page.locator("[data-canvas-agent-scroll]").evaluate((element) => element.scrollTop)).toBe(0);
@@ -766,8 +786,8 @@ test("canvas opens the Agent rail at the intended width and keeps a fresh chat a
         const generationPreferencesTrigger = panel.getByRole("button", { name: /生成参数：/ });
         await expect
             .poll(() => panel.locator("[data-canvas-agent-toolbar] button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") || "")))
-            .toEqual([expect.stringMatching(/^(继续)?添加参考素材$/), expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
-        await expect.poll(async () => Math.round((await generationPreferencesTrigger.boundingBox())?.width || 0)).toBeLessThanOrEqual(116);
+            .toEqual([expect.stringMatching(/^(继续)?添加参考素材$/), expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), expect.stringMatching(/^自动执行/), "发送"]);
+        await expect.poll(async () => Math.round((await generationPreferencesTrigger.boundingBox())?.width || 0)).toBeLessThanOrEqual(128); /* 280eea4/049e4c6：工具行生成参数键上限 128px */
         await generationPreferencesTrigger.click();
         const generationPreferencesPanel = page.locator("[data-creative-generation-preferences]");
         await expect(generationPreferencesPanel).toBeVisible();
@@ -798,19 +818,24 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
             await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
             await openCanvasAgent(page);
             const panel = page.getByLabel("Canvas Agent 对话面板");
-            const textarea = panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" });
+            const textarea = panel.getByRole("textbox", { name: "给 Agent 的消息" });
             const trigger = panel.getByRole("button", { name: /生成参数：/ });
             await expect(panel).toBeVisible({ timeout: 20_000 });
-            await expect.poll(async () => Math.round((await textarea.boundingBox())?.height || 0)).toBeGreaterThanOrEqual(80);
-            await expect.poll(async () => Math.round((await trigger.boundingBox())?.width || 0)).toBeLessThanOrEqual(116);
+            /* 输入框自 280eea4 起自适应高度：空时单行（COMPOSER_MIN_HEIGHT 32），多行后长高 */
+            await expect.poll(async () => Math.round((await textarea.boundingBox())?.height || 0)).toBeGreaterThanOrEqual(32);
+            await textarea.fill("第一行\n第二行\n第三行");
+            await expect.poll(async () => Math.round((await textarea.boundingBox())?.height || 0)).toBeGreaterThan(40);
+            await textarea.fill("");
+            await expect.poll(async () => Math.round((await trigger.boundingBox())?.width || 0)).toBeLessThanOrEqual(128); /* 280eea4/049e4c6：工具行生成参数键上限 128px */
             await expect
                 .poll(() => panel.locator("[data-canvas-agent-toolbar] button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label") || "")))
-                .toEqual([expect.stringMatching(/^(继续)?添加参考素材$/), expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), "发送"]);
+                .toEqual([expect.stringMatching(/^(继续)?添加参考素材$/), expect.stringMatching(/^(选择创作 Skill|当前 Skill：)/), expect.stringMatching(/^智能规划.*点击/), expect.stringMatching(/^(选择生成模型|已选择 \d+ 个模型)$/), expect.stringMatching(/^生成参数：/), expect.stringMatching(/^自动执行/), "发送"]);
             await expect
                 .poll(async () => {
                     const controls = panel.locator("[data-creative-agent-controls='compact']");
-                    const toolBoxes = await controls.locator(":scope > button, :scope > * > button").evaluateAll((buttons) =>
-                        buttons.slice(0, 4).map((button) => {
+                    /* 自 280eea4 起生成参数与「自动执行」同在 middle 容器内（嵌套两层），参数键改用 trigger 自身量取 */
+                    const toolBoxes = await controls.locator(":scope > button").evaluateAll((buttons) =>
+                        buttons.slice(0, 3).map((button) => {
                             const bounds = button.getBoundingClientRect();
                             return { left: bounds.left, right: bounds.right };
                         }),
@@ -818,11 +843,11 @@ test("canvas Agent toolbar stays ordered and its generation settings fit narrow 
                     const triggerBox = await trigger.boundingBox();
                     return {
                         leftToolGaps: toolBoxes.slice(1).map((box, index) => Math.round(box.left - toolBoxes[index].right)),
-                        parameterAfterModel: toolBoxes[3] && toolBoxes[2] ? Math.round(toolBoxes[3].left - toolBoxes[2].right) : null,
+                        parameterAfterModel: triggerBox && toolBoxes[2] ? Math.round(triggerBox.x - toolBoxes[2].right) : null,
                         parameterX: triggerBox ? Math.round(triggerBox.x) : null,
                     };
                 })
-                .toMatchObject({ leftToolGaps: [4, 4, 8], parameterAfterModel: 8 });
+                .toMatchObject({ leftToolGaps: [4, 4], parameterAfterModel: 8 });
             await expect
                 .poll(() =>
                     trigger
@@ -888,12 +913,14 @@ test("canvas keeps project chat state isolated during client-side project naviga
 
     try {
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
+        await openCanvasAgent(page);
         await expect(page.getByText("这条消息不能进入新画布", { exact: true })).toBeVisible({ timeout: 20_000 });
         await page.getByRole("button", { name: "打开资产面板" }).click();
         await page.getByRole("button", { name: "新建画布" }).click();
         await expect.poll(() => new URL(page.url()).pathname.split("/").pop()).not.toBe(project.id);
         createdProjectId = new URL(page.url()).pathname.split("/").pop() || "";
 
+        await openCanvasAgent(page);
         await expect(page.getByText("你好，我是你的画布助手", { exact: true })).toBeVisible({ timeout: 20_000 });
         await expect(page.getByText("这条消息不能进入新画布", { exact: true })).toHaveCount(0);
         await expect.poll(async () => (await readCanvasProject(request, `/api/canvas/projects/${createdProjectId}`)).chatSessions).toEqual([]);
@@ -950,7 +977,7 @@ test("canvas separates project management from the command menu and keeps assets
         for (const width of [390, 430]) {
             await page.setViewportSize({ width, height: width === 390 ? 844 : 932 });
             await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
-            await expect(surface).toBeVisible({ timeout: 20_000 });
+            await expect(surface).toBeVisible({ timeout: 20_000 }); await expect(page.getByRole("status", { name: "项目正在加载中" })).toHaveCount(0, { timeout: 20_000 }); await expectCanvasSaved(page); /* 加载完成后再量顶栏 */
             const topbarGeometry = await page.locator(".canvas-topbar").evaluate((topbar) => {
                 const title = topbar.querySelector<HTMLElement>(".canvas-topbar-title");
                 const assets = topbar.querySelector<HTMLElement>('[aria-label="打开资产面板"], [aria-label="关闭资产面板"]');
@@ -974,7 +1001,8 @@ test("canvas separates project management from the command menu and keeps assets
             expect(topbarGeometry.title).not.toBeNull();
             expect(topbarGeometry.assets).not.toBeNull();
             expect(topbarGeometry.actions).not.toBeNull();
-            expect(topbarGeometry.title!.width).toBeGreaterThanOrEqual(80);
+            /* 43a6bf1 起标题后多了保存状态图标，390 宽下左栏 calc(100vw - 196px) 只给标题留约 58px（截断显示） */
+            expect(topbarGeometry.title!.width).toBeGreaterThanOrEqual(56);
             expect(topbarGeometry.assets!.width).toBeGreaterThanOrEqual(30);
             expect(topbarGeometry.title!.right).toBeLessThanOrEqual(topbarGeometry.assets!.left + 1);
             expect(topbarGeometry.title!.right).toBeLessThanOrEqual(topbarGeometry.actions!.left + 1);
@@ -1036,7 +1064,7 @@ test("canvas Agent keeps simultaneous runs bound to separate chats", async ({ pa
     try {
         await page.goto(`/canvas/${project.id}`, { waitUntil: "domcontentloaded" });
         await openCanvasAgent(page);
-        const composer = page.getByPlaceholder("描述你想让 Agent 如何操作画布");
+        const composer = page.getByRole("textbox", { name: "给 Agent 的消息" });
         await expect(composer).toBeVisible({ timeout: 20_000 });
         await composer.fill("第一条后台任务");
         await page.getByRole("button", { name: "发送" }).click();
@@ -1178,12 +1206,12 @@ test("canvas restores all nine node types and opens text editing on a single cli
         const colors =
             theme === "light"
                 ? { fill: "rgb(238, 246, 251)", panel: "rgb(255, 255, 255)", stroke: "rgb(217, 231, 238)", text: "rgb(30, 41, 59)", subtle: "rgb(248, 250, 252)", subtleText: "rgb(71, 85, 105)" }
-                : { fill: "rgb(17, 19, 24)", panel: "rgb(15, 17, 21)", stroke: "rgb(48, 54, 66)", text: "rgb(248, 250, 252)", subtle: "rgb(26, 31, 39)", subtleText: "rgb(203, 213, 225)" };
+                : { fill: "rgb(32, 32, 35)", panel: "rgb(23, 23, 26)", stroke: "rgb(59, 59, 64)", text: "rgb(244, 244, 245)", subtle: "rgb(37, 37, 40)", subtleText: "rgb(195, 196, 200)" }; /* 深色取 src/lib/canvas-theme.ts dark.node（fill #202023 / panel #17171a / stroke #3b3b40 / text #f4f4f5 / subtleSurface #252528 / subtleText #c3c4c8） */
 
         for (const [id, type] of nodeTypes) {
             const frame = page.locator(`[data-node-id="${id}"] > div`).first();
-            const expectedBackground = type === "image" || type === "panorama" || type === "video" ? "rgba(0, 0, 0, 0)" : type === "config" ? colors.panel : colors.fill;
-            await expect(frame, `${type} ${theme} border`).toHaveCSS("border-color", colors.stroke);
+            const expectedBackground = type === "config" ? colors.panel : colors.fill; /* 媒体节点外框也用节点底色（canvas-node.tsx nodeBackground） */
+            await expect(frame, `${type} ${theme} border`).toHaveCSS("border-color", "rgba(0, 0, 0, 0)"); /* 节点外框是玻璃质感（canvas-node.tsx borderColor transparent，自基线 65b62bb 起），不再画描边 */
             await expect(frame, `${type} ${theme} background`).toHaveCSS("background-color", expectedBackground);
             await expect(frame, `${type} ${theme} text`).toHaveCSS("color", colors.text);
         }
@@ -1236,7 +1264,10 @@ test("canvas restores all nine node types and opens text editing on a single cli
         await expectCanvasSaved(page);
 
         const textNode = page.locator('[data-node-id="matrix-text"]');
+        /* 单击只选中（canvas-node.tsx handleNodeClick），双击进入编辑 */
         await textNode.click({ position: { x: 50, y: 80 } });
+        await expect(textNode.locator("textarea")).toHaveCount(0);
+        await textNode.dblclick({ position: { x: 50, y: 80 } });
         const textEditor = textNode.locator("textarea");
         await expect(textEditor).toBeVisible();
         await expect.poll(() => textEditor.evaluate((element) => document.activeElement === element)).toBe(true);
@@ -1272,8 +1303,8 @@ test("canvas Agent attachment remove badge stays compact and theme readable", as
         await expect(removeButton).toBeVisible();
         await expect.poll(async () => (await removeButton.boundingBox())?.width).toBe(28);
         await expect.poll(async () => (await removeButton.boundingBox())?.height).toBe(28);
-        await expect.poll(async () => (await badge.boundingBox())?.width).toBe(16);
-        await expect.poll(async () => (await badge.boundingBox())?.height).toBe(16);
+        await expect.poll(async () => (await badge.boundingBox())?.width).toBe(18); /* 280eea4 起移除角标 18px */
+        await expect.poll(async () => (await badge.boundingBox())?.height).toBe(18); /* 280eea4 起移除角标 18px */
         const badgeGeometry = await removeButton.evaluate((button) => {
             const badgeElement = button.firstElementChild;
             const preview = button.parentElement;
@@ -1293,8 +1324,8 @@ test("canvas Agent attachment remove badge stays compact and theme readable", as
         });
         expect(badgeGeometry).not.toBeNull();
         expect(badgeGeometry!.left).toBeGreaterThanOrEqual(badgeGeometry!.previewLeft);
-        expect(badgeGeometry!.top).toBeGreaterThanOrEqual(badgeGeometry!.previewTop);
-        expect(badgeGeometry!.right).toBeLessThanOrEqual(badgeGeometry!.previewRight);
+        expect(badgeGeometry!.top).toBeGreaterThanOrEqual(badgeGeometry!.previewTop - 6); /* 280eea4 起角标挂在缩略图右上角（-top-1.5 -right-1.5），允许外探 ≤6px */
+        expect(badgeGeometry!.right).toBeLessThanOrEqual(badgeGeometry!.previewRight + 6);
         expect(badgeGeometry!.bottom).toBeLessThanOrEqual(badgeGeometry!.previewBottom);
         await expect(badge).toHaveCSS("background-color", "rgba(255, 255, 255, 0.94)");
         await expect(badge).toHaveCSS("border-color", "rgba(15, 23, 42, 0.16)");
@@ -1304,7 +1335,7 @@ test("canvas Agent attachment remove badge stays compact and theme readable", as
         await removeButton.hover();
         await expect(badge).toHaveCSS("background-color", "rgb(255, 241, 242)");
         await expect(badge).toHaveCSS("color", "rgb(220, 38, 38)");
-        await panel.getByRole("textbox", { name: "描述你想让 Agent 如何操作画布" }).click();
+        await panel.getByRole("textbox", { name: "给 Agent 的消息" }).click();
         await page.getByRole("button", { name: "切换到深色主题" }).click();
         await expect(page.locator("html")).toHaveClass(/dark/);
         await expect(badge).toHaveCSS("background-color", "rgba(15, 23, 42, 0.88)");
@@ -1336,6 +1367,33 @@ async function readCanvasNodeCount(request: APIRequestContext, path: string) {
     const response = await request.get(path);
     expect(response.ok(), await response.text()).toBe(true);
     return ((await response.json()) as { data: { project: { nodes: unknown[] } } }).data.project.nodes.length;
+}
+
+type CanvasViewportValue = { x: number; y: number; k: number };
+
+/* 视口只存本地：键与 use-canvas-store.ts 的 VIEWPORT_STORAGE_PREFIX 一致 */
+async function readLocalCanvasViewport(page: Page, projectId: string): Promise<CanvasViewportValue | null> {
+    return page.evaluate((id) => {
+        const raw = window.localStorage.getItem(`rainmind:canvas-viewport:${id}`);
+        return raw ? (JSON.parse(raw) as { x: number; y: number; k: number }) : null;
+    }, projectId);
+}
+
+async function waitForLocalCanvasViewportChange(page: Page, projectId: string, previous: CanvasViewportValue) {
+    await expect.poll(async () => {
+        const current = await readLocalCanvasViewport(page, projectId);
+        return Boolean(current) && (current!.x !== previous.x || current!.y !== previous.y || current!.k !== previous.k);
+    }).toBe(true);
+    /* 等写入去抖（300ms）落定，取最终值 */
+    await page.waitForTimeout(800);
+    return (await readLocalCanvasViewport(page, projectId))!;
+}
+
+async function readWorldTransform(page: Page): Promise<CanvasViewportValue> {
+    const style = await page.locator("[data-canvas-world-viewport] > div").getAttribute("style");
+    const match = style?.match(/translate\(([-\d.]+)px, ([-\d.]+)px\) scale\(([-\d.]+)\)/);
+    expect(match).not.toBeNull();
+    return { x: Number(match![1]), y: Number(match![2]), k: Number(match![3]) };
 }
 
 async function readCanvasViewport(request: APIRequestContext, path: string) {
@@ -1384,5 +1442,6 @@ async function dragSelectionBox(page: Page, nodes: Locator) {
 }
 
 async function expectSelectedNodeCount(page: Page, count: number) {
-    await expect.poll(() => page.locator("[data-node-id] > div").evaluateAll((elements) => elements.filter((element) => getComputedStyle(element).borderColor === "rgb(47, 128, 255)").length)).toBe(count);
+    /* 选中描边色随主题变了（不再是 #2f80ff），改读节点无障碍名里的「已选中」（canvasNodeAccessibleLabel） */
+    await expect.poll(() => page.locator('[data-node-id][aria-label$="已选中"]').count()).toBe(count);
 }

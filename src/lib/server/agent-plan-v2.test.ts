@@ -218,6 +218,19 @@ describe("C：canvasActions → ops", () => {
         expect(ok.plan.deleteConfirmation?.digest).toBe(deleteConfirmationDigest("run-1", ok.plan.deleteConfirmation!.nodes));
     });
 
+    it("create_node 坐标压在已有节点上时往下挪到空处（分镜表不再压住创意简报），同批两个新节点也不互相重叠", () => {
+        const { plan: result } = planCanvasActions(
+            [
+                { action: "create_node", nodeType: "text", title: "分镜表", content: "镜头 1", position: { x: 0, y: 60 } },
+                { action: "create_node", nodeType: "text", title: "备注", content: "备注", position: { x: 0, y: 60 } },
+            ],
+            canvasSnapshot([]),
+            "run-1",
+        );
+        expect(result.ops[0]).toMatchObject({ position: { x: 0, y: 188 } });
+        expect(result.ops[1]).toMatchObject({ position: { x: 0, y: 436 } });
+    });
+
     it("新建/移动/连线/编组/图像工具翻译成画布 ops，可引用同批新建节点", () => {
         const { issues, plan: result } = planCanvasActions(
             [

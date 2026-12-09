@@ -23,7 +23,8 @@ describe("Canvas prompt panel reference sizing", () => {
     it("sizes the panel from the node width instead of a fixed 960px panel", async () => {
         const node = await source("canvas-node.tsx");
         expect(node).toContain("Math.max(685, Math.min(760, data.width))");
-        expect(node).toContain("nodeRect.bottom + 12 - surfaceRect.top");
+        // 固定摆放（节点下方 12px、水平居中）在纯函数里，放不下时夹回可见画布（canvas-prompt-panel-frame.test.ts）
+        expect(node).toContain("computePromptPanelFrame({");
         expect(node).toContain('minHeight: "238px"');
         expect(node).not.toContain("promptPanelWidth(nodeRect.width, surfaceRect.width)");
         expect(node).not.toContain("computePromptPanelPosition(");

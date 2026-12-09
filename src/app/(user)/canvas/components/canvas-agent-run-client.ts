@@ -6,7 +6,8 @@ import { CANVAS_AGENT_PROCESS_EVENT_TYPES, emptyCanvasAgentProcess, hasCanvasAge
 import { ClientSessionExpiredError, stopIfClientSessionExpired } from "@/services/api/session-expiration";
 
 type RunHandlers = {
-    onPlan: (ops: CanvasAgentOp[], reply: string) => void;
+    /** reply：规划模型写给用户的回复；模型没写时为 undefined（不再塞模板回执） */
+    onPlan: (ops: CanvasAgentOp[], reply?: string) => void;
     onAssistant: (text: string, detail?: { nodeIds?: string[]; taskType?: "text" | "image" | "video" | "audio"; runId?: string; taskId?: string; title?: string }) => void;
     onStage: (stage: CanvasAgentRunStage) => void;
     onPaused: (paused: boolean) => void;
@@ -33,6 +34,8 @@ type RunHandlers = {
      * 服务端就不再做画布写回。经 REST 对账得知终态时不调用（那时结果 ops 不一定都到了）。
      */
     onTerminalApplied?: () => void;
+    /** run 完成：视频引导创作还有下一阶段时带 videoWorkflow.continuePrompt，面板据此自动续跑。 */
+    onCompleted?: (data: { videoWorkflow?: { continuePrompt?: string; nextLabel?: string } }) => void;
 };
 
 export type CanvasAgentDecision = { label: string; value: string; reason?: string };
@@ -165,7 +168,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
                 }
                 if (run.status === "awaiting_confirmation") {
                     setPaused(false);
-                    reportStage({ key: "plan", text: run.deleteConfirmation ? "要删除画布节点，请确认后再执行" : "视频任务报价已准备好，请确认后开始生成" });
+                    reportStage({ key: "plan", text: canvasAgentConfirmationStageText(run) });
                     return;
                 }
                 setPaused(run.status === "paused");
@@ -183,6 +186,11 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         };
 
         listen("run.planning", () => reportStage({ key: "planning", text: "正在理解你的想法，也在看看画布里的内容…" }));
+        listen("run.planning.resumed", () => {
+            /* 服务重启后从规划检查点续跑（不清空过程区，见 canvas-agent-process.ts） */
+            setPaused(false);
+            reportStage({ key: "planning", text: "服务重启，已从中断处继续规划…" });
+        });
         listen("run.planning.context_ready", () => reportStage({ key: "planning", text: "画布内容已经准备好，正在为你整理创作思路…" }));
         listen("run.planning.model_connected", () => reportStage({ key: "planning", text: "正在生成方案…" }));
         listen("run.planning.repairing", () => reportStage({ key: "plan", text: "方案有不合规处，正在自动修正…" }));
@@ -195,7 +203,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             const payload = read<{ data?: { ops?: CanvasAgentOp[]; reply?: string; decisions?: CanvasAgentDecision[] } }>(event);
             if (!appliedPlan && payload.data?.ops?.length) {
                 appliedPlan = true;
-                handlers.onPlan(filterOps(payload.data.ops), payload.data.reply || "创作计划已添加到画布，后台正在执行任务。");
+                handlers.onPlan(filterOps(payload.data.ops), payload.data.reply?.trim() || undefined);
                 const decisions = normalizeDecisions(payload.data.decisions);
                 if (decisions.length) handlers.onDecisions?.(decisions);
             }
@@ -205,7 +213,7 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             const payload = read<{ data?: { title?: string; attempts?: number; ops?: CanvasAgentOp[] } }>(event);
             if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
             executionStarted = true;
-            reportStage({ key: "executing", text: `正在执行「${payload.data?.title || "创作任务"}」${payload.data?.attempts ? `（第 ${payload.data.attempts} 次）` : ""}` });
+            reportStage({ key: "executing", text: `正在执行「${payload.data?.title || "创作任务"}」${Number(payload.data?.attempts) > 1 ? `（第 ${payload.data!.attempts} 次尝试）` : ""}` });
         });
         listen("task.created", (event) => {
             const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
@@ -268,12 +276,16 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
         listen("run.delete_confirmation_required", () => {
             void reconcileRun();
         });
+        listen("run.budget_confirmation_required", () => {
+            void reconcileRun();
+        });
         listen("run.review.passed", () => reportStage({ key: "finalizing", text: "检查完成，正在整理结果" }));
         listen("run.review.unavailable", () => reportStage({ key: "finalizing", text: "正在整理已完成结果" }));
         listen("run.completed", (event) => {
-            const payload = read<{ data?: { reply?: string } }>(event);
+            const payload = read<{ data?: { reply?: string; videoWorkflow?: { continuePrompt?: string; nextLabel?: string } } }>(event);
             handlers.onAssistant(payload.data?.reply || "创作计划与后台生成任务已全部完成。", latestOutput);
             handlers.onTerminalApplied?.();
+            handlers.onCompleted?.({ ...(payload.data?.videoWorkflow ? { videoWorkflow: payload.data.videoWorkflow } : {}) });
             finish();
         });
         listen("run.failed", (event) => {
@@ -283,15 +295,16 @@ export function watchCanvasAgentRun(runId: string, handlers: RunHandlers, option
             finish();
         });
         listen("run.cancelled", (event) => {
-            const payload = read<{ data?: { ops?: CanvasAgentOp[] } }>(event);
+            const payload = read<{ data?: { ops?: CanvasAgentOp[]; message?: string } }>(event);
             if (payload.data?.ops?.length) handlers.onOps(filterOps(payload.data.ops));
-            handlers.onAssistant("Agent 任务已取消。");
+            handlers.onAssistant(payload.data?.message?.trim() || "Agent 任务已取消。");
             handlers.onTerminalApplied?.();
             finish();
         });
-        listen("run.paused", () => {
+        listen("run.paused", (event) => {
+            const message = read<{ data?: { message?: string } }>(event).data?.message?.trim();
             setPaused(true);
-            reportStage({ key: "paused", text: "任务已暂停，当前进度已经为你保存" });
+            reportStage({ key: "paused", text: message || "任务已暂停，当前进度已经为你保存" });
         });
         listen("run.resumed", () => {
             /* 服务端确认报价后、或恢复执行器时都会发 run.resumed；只有之前真的暂停过才说「已继续」 */
@@ -472,7 +485,8 @@ const REPLAY_SKIPPED_OPS = new Set<string | undefined>(["select_nodes", "set_vie
  */
 export async function replayFinishedCanvasAgentRuns(input: {
     nodes: CanvasNodeData[];
-    onApplyOps: (ops: CanvasAgentOp[]) => void;
+    /** runId：这批 ops 属于哪个 run（记进该 run 的改动日志，「撤销本次」用） */
+    onApplyOps: (ops: CanvasAgentOp[], runId: string) => void;
     skipRunIds?: Iterable<string>;
     signal?: AbortSignal;
     getRun?: (runId: string) => Promise<Pick<CreativeAgentRun, "id" | "status">>;
@@ -490,7 +504,7 @@ export async function replayFinishedCanvasAgentRuns(input: {
         /* 重放只补数据：不抢用户当前的选中与视口，也不触发任何生成（run_generation）或图像工具 */
         const apply = (ops: CanvasAgentOp[]) => {
             const dataOps = ops.filter((op) => !REPLAY_SKIPPED_OPS.has(op?.type));
-            if (dataOps.length) input.onApplyOps(dataOps);
+            if (dataOps.length) input.onApplyOps(dataOps, runId);
         };
         await watch(runId, { onPlan: apply, onOps: apply, onAssistant: () => undefined, onStage: () => undefined, onPaused: () => undefined }, { signal: input.signal, imageTools: "skip", fromStart: true }).catch(() => undefined);
         replayed.push(runId);
@@ -539,4 +553,11 @@ export function childRemainingText(data?: ChildTaskEventData) {
 function nonNegativeCount(value: unknown) {
     const parsed = Number(value);
     return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 0;
+}
+
+/** 等待确认时运行行的文案：超预算 / 删除节点 / 视频报价。 */
+export function canvasAgentConfirmationStageText(run: Pick<CreativeAgentRun, "budgetConfirmation" | "deleteConfirmation">) {
+    if (run.budgetConfirmation) return "预计花费超出本次预算，请确认后继续";
+    if (run.deleteConfirmation) return "要删除画布节点，请确认后再执行";
+    return "视频任务报价已准备好，请确认后开始生成";
 }

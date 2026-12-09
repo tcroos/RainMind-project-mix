@@ -17,6 +17,7 @@ import type { CanvasProject, CanvasProjectMutation } from "@/lib/canvas-project-
 import { getAgentRun, updateAgentRunById, type AgentRun, type AgentRunCanvasWriteback } from "./agent-run-store";
 import { CanvasProjectStoreError, getCanvasProject, updateCanvasProjectMutationPatch } from "./canvas-project-store";
 import { CREATIVE_RUN_EVENT_BATCH_SIZE, listCreativeRunEvents } from "./creative-runtime-store";
+import { emptyCanvasAgentRunJournal, mergeCanvasAgentRunJournals, recordCanvasAgentJournal } from "@/lib/canvas-agent-run-journal";
 
 export const CANVAS_WRITEBACK_GRACE_MS = 20_000;
 const WRITEBACK_STATUSES = new Set(["completed", "failed", "cancelled"]);
@@ -59,11 +60,14 @@ export function collectRunCanvasWritebackOps(events: Array<{ type: string; data?
  */
 export function computeCanvasWriteback(project: Pick<CanvasProject, "id" | "title" | "nodes" | "connections">, runId: string, ops: CanvasAgentOp[]) {
     const before = new Map((project.nodes || []).map((node) => [node.id, node] as const));
+    // 重画目标（原位替换的已有节点）：浏览器没来得及应用计划时它还带着上一轮的 run 标记，也要允许写；本 run 已定稿的除外。
+    const redrawIds = new Set(ops.flatMap((op) => (op.type === "update_node" && (op as { archiveVersion?: unknown }).archiveVersion ? [op.id] : [])));
     const writable = (id: string) => {
         const current = before.get(id);
         if (!current) return true;
         const metadata = (current.metadata || {}) as Record<string, unknown>;
-        return metadata.agentRunId === runId && PENDING_NODE_STATUSES.has(String(metadata.status || ""));
+        if (metadata.agentRunId === runId && PENDING_NODE_STATUSES.has(String(metadata.status || ""))) return true;
+        return redrawIds.has(id) && !(metadata.agentRunId === runId && metadata.status === "success" && !metadata.agentRedrawRunId);
     };
     const scopedOps = ops.filter((op) => {
         if (op.type === "add_node") return Boolean(op.id) && writable(op.id!);
@@ -118,7 +122,10 @@ export async function writeBackAgentRunCanvas(runId: string, deps: WritebackDeps
         };
         try {
             await patchProject(run.userId, run.projectId, mutation);
-            return record(run, { status: "written", nodeIds: change.nodeUpserts.map((node) => node.id).slice(0, 50), at: now() }, deps);
+            // 写回也记进本 run 的改动日志：「撤销本次」能回退服务端补写的节点。
+            const nextNodes = [...(project.nodes || []).filter((node) => !change.nodeUpserts.some((item) => item.id === node.id)), ...change.nodeUpserts];
+            const journal = recordCanvasAgentJournal(emptyCanvasAgentRunJournal(run.id, now()), { nodes: project.nodes || [], connections: project.connections || [] }, { nodes: nextNodes, connections: [...(project.connections || []), ...change.connectionUpserts] }, now());
+            return record(run, { status: "written", nodeIds: change.nodeUpserts.map((node) => node.id).slice(0, 50), at: now() }, deps, mergeCanvasAgentRunJournals(run.canvasJournal, journal));
         } catch (error) {
             // 409：浏览器在这期间保存了画布，重读后重算（多半已经由浏览器应用，会落到 already_applied）。
             if (error instanceof CanvasProjectStoreError && error.status === 409 && attempt === 0) continue;
@@ -140,8 +147,8 @@ async function listAllEvents(runId: string, listEvents: typeof listCreativeRunEv
     return events;
 }
 
-async function record(run: AgentRun, writeback: AgentRunCanvasWriteback, deps: WritebackDeps) {
+async function record(run: AgentRun, writeback: AgentRunCanvasWriteback, deps: WritebackDeps, canvasJournal?: AgentRun["canvasJournal"]) {
     const updateRun = deps.updateRun || updateAgentRunById;
-    await updateRun(run.id, { canvasWriteback: writeback }, writeback.status === "written" ? { type: "run.canvas.written", data: { nodeIds: writeback.nodeIds } } : undefined, ["completed", "failed", "cancelled"]);
+    await updateRun(run.id, { canvasWriteback: writeback, ...(canvasJournal ? { canvasJournal } : {}) }, writeback.status === "written" ? { type: "run.canvas.written", data: { nodeIds: writeback.nodeIds } } : undefined, ["completed", "failed", "cancelled"]);
     return writeback;
 }

@@ -160,8 +160,37 @@ export type CreativeRunRequest = {
     assetIds: string[];
     skillIds: string[];
     modelIds: string[];
+    /**
+     * 本轮指定的规划（对话）模型 id。必须是启用的文本逻辑模型；不传用后台默认文本模型。
+     * 只影响「谁出谋划策」，不影响生成模型。
+     */
+    plannerModelId?: string;
+    /**
+     * 明确要求绕过智能规划、按原话直接用 modelIds 生成（仅「生成」模式的直选语义）。
+     * 不传 / false 时选了生成模型仍然走规划，modelIds 只作为规划时的优先模型。
+     */
+    bypassPlanning?: boolean;
     preferences?: CreativeGenerationPreferences;
+    /** 画布 Agent 本次预算（积分，>0）：规划后预计花费超出时先停下请用户确认。不传 = 不限。 */
+    budgetPoints?: number;
+    /** 预算来源：会话里单独设置的，还是默认设置。 */
+    budgetSource?: "conversation" | "default";
+    /** 会话级风险策略：「自动执行」计价任务的开关与积分阈值（破坏性操作不受影响，始终确认）。 */
+    riskPolicy?: CreativeRunRiskPolicy;
 };
+
+export type CreativeRunRiskPolicy = { autoExecuteCostly: boolean; maxAutoPoints: number };
+/** 自动执行阈值上限：单轮计价任务合计超过它一律走报价确认。 */
+export const CREATIVE_RUN_MAX_AUTO_POINTS = 2000;
+
+export function normalizeCreativeRunRiskPolicy(value: unknown): CreativeRunRiskPolicy | undefined {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const input = value as Record<string, unknown>;
+    if (typeof input.autoExecuteCostly !== "boolean") return undefined;
+    const points = Number(input.maxAutoPoints);
+    const maxAutoPoints = Number.isFinite(points) && points >= 0 ? Math.min(CREATIVE_RUN_MAX_AUTO_POINTS, Math.round(points * 100) / 100) : 0;
+    return { autoExecuteCostly: input.autoExecuteCostly, maxAutoPoints };
+}
 
 export class CreativeRuntimeInputError extends Error {
     constructor(
@@ -191,18 +220,46 @@ export function normalizeCreativeRunRequest(value: unknown): CreativeRunRequest 
     const assetIds = Array.from(new Set((Array.isArray(input.assetIds) ? input.assetIds : []).map((item) => optionalText(item, MAX_ID)).filter((item): item is string => Boolean(item))));
     const skillIds = Array.from(new Set((Array.isArray(input.skillIds) ? input.skillIds : []).map((item) => optionalText(item, MAX_ID)).filter((item): item is string => Boolean(item))));
     const modelIds = Array.from(new Set((Array.isArray(input.modelIds) ? input.modelIds : []).map((item) => optionalText(item, MAX_ID)).filter((item): item is string => Boolean(item))));
+    const plannerModelId = optionalText(input.plannerModelId, MAX_ID);
+    const bypassPlanning = input.bypassPlanning === true;
     const preferences = normalizeCreativeGenerationPreferences(input.preferences);
+    const budgetPoints = normalizeCreativeRunBudget(input.budgetPoints);
+    const riskPolicy = normalizeCreativeRunRiskPolicy(input.riskPolicy);
     if (!clientRequestId) throw new CreativeRuntimeInputError("请求标识不能为空");
     if (!surface) throw new CreativeRuntimeInputError("创作入口不正确");
     if (!prompt) throw new CreativeRuntimeInputError("创作需求不能为空");
     if (skillIds.length > CREATIVE_RUN_SKILL_LIMIT) throw new CreativeRuntimeInputError(`一次最多启用 ${CREATIVE_RUN_SKILL_LIMIT} 个 Skill`);
     if (modelIds.length > CREATIVE_RUN_MODEL_LIMIT) throw new CreativeRuntimeInputError(`一次最多选择 ${CREATIVE_RUN_MODEL_LIMIT} 个模型`);
+    if (bypassPlanning && !modelIds.length) throw new CreativeRuntimeInputError("绕过规划必须指定生成模型");
     if (videoFrameAssetIds(preferences?.video).some((id) => !assetIds.includes(id))) throw new CreativeRuntimeInputError("视频首尾帧必须来自本轮已选择的图片素材");
     if (surface === "chat" && (projectId || snapshot !== undefined)) throw new CreativeRuntimeInputError("普通对话不接受项目或快照");
     if (surface !== "chat" && !projectId) throw new CreativeRuntimeInputError(surface === "canvas" ? "画布标识不能为空" : "短剧项目标识不能为空");
     if (snapshot !== undefined && !(surface === "drama" && projectId) && new TextEncoder().encode(JSON.stringify(snapshot)).length > MAX_SNAPSHOT_BYTES) throw new CreativeRuntimeInputError("当前项目快照过大", 413);
 
-    return { clientRequestId, surface, conversationId, projectId, prompt, ...(publicPrompt && publicPrompt !== prompt ? { publicPrompt } : {}), snapshot, assetIds, skillIds, modelIds, ...(preferences ? { preferences } : {}) };
+    return {
+        clientRequestId,
+        surface,
+        conversationId,
+        projectId,
+        prompt,
+        ...(publicPrompt && publicPrompt !== prompt ? { publicPrompt } : {}),
+        snapshot,
+        assetIds,
+        skillIds,
+        modelIds,
+        ...(plannerModelId ? { plannerModelId } : {}),
+        ...(bypassPlanning ? { bypassPlanning: true } : {}),
+        ...(preferences ? { preferences } : {}),
+        ...(riskPolicy ? { riskPolicy } : {}),
+        ...(budgetPoints && surface === "canvas" ? { budgetPoints, budgetSource: input.budgetSource === "conversation" ? ("conversation" as const) : ("default" as const) } : {}),
+    };
+}
+
+/** 本次预算：正数积分，上限 1,000,000；其余（0、负数、非数字）视为不限。 */
+export function normalizeCreativeRunBudget(value: unknown) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return undefined;
+    return Math.min(1_000_000, Math.round(number * 100) / 100);
 }
 
 function normalizeCreativeGenerationPreferences(value: unknown): CreativeGenerationPreferences | undefined {

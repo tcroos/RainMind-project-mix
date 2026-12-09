@@ -12,23 +12,49 @@ import { AGENT_REQUEST_SCHEMA } from "./agent-prompt-json";
 import { canvasFullReadSnapshot, normalizeAgentRunCanvasSnapshot, selectedCanvasNodeIds } from "./agent-run-canvas-snapshot";
 import { getDramaProject } from "./drama-project-store";
 import type { VideoGenerationQuote } from "@/lib/video-generation-quote";
+import type { VideoWorkflowShot, VideoWorkflowStage, VideoWorkflowState } from "./agent-video-workflow";
+import type { CanvasAgentRunJournal } from "@/lib/canvas-agent-run-journal";
+import type { PlanningLoopCheckpoint } from "./agent-planning-loop";
 
 export type AgentRunStatus = "planning" | "running" | "awaiting_confirmation" | "paused" | "completed" | "failed" | "cancelled";
 export type AgentRunReviewStatus = "review_pending" | "reviewing" | "review_completed" | "review_unavailable";
 export type AgentRunFailureStage = "planning" | "task_execution" | "refund";
 export type AgentRunSteer = { id: string; text: string; createdAt: number; appliedAt?: number };
-export type AgentRunQuestionItem = { id: string; question: string; options?: string[] };
+/** 结构化候选：模型现场生成的选项（短标签 + 可选一句说明 + 是否推荐）。 */
+export type AgentRunQuestionChoice = { label: string; description?: string; recommended?: boolean };
+export type AgentRunQuestionItem = {
+    id: string;
+    question: string;
+    /** 旧形态：纯文本候选（结构化候选的 label 也会同步写在这里，兼容只认 options 的旧前端）。 */
+    options?: string[];
+    choices?: AgentRunQuestionChoice[];
+    multiSelect?: boolean;
+    /** 视频引导工作流的阶段（定方向 / 故事梗概 / …），前端用于标注。 */
+    stage?: VideoWorkflowStage;
+    /** 分镜编辑：模型给出的分镜，用户在卡片里改时长、增删镜头后作为回答交回。 */
+    shots?: VideoWorkflowShot[];
+};
+/** 回答方式：选项或自填（默认）；delegate=这个问题你来定；autopilot=剩下的你定。 */
+export type AgentRunQuestionAnswer = { id: string; answer: string; mode?: "delegate" | "autopilot"; shots?: VideoWorkflowShot[] };
 export type AgentRunQuestion = {
     id: string;
     questions: AgentRunQuestionItem[];
     askedAt: number;
     expiresAt: number;
     answeredAt?: number;
-    answers?: Array<{ id: string; answer: string }>;
+    answers?: AgentRunQuestionAnswer[];
     /** 用户选择跳过：交给模型自行判断。 */
     skipped?: boolean;
     timedOut?: boolean;
+    /** 发起提问的 ask_user 工具调用 id：服务重启后续跑时据此接着等同一个问题，不重复提问。 */
+    toolCallId?: string;
 };
+
+/**
+ * 规划检查点（见 agent-planning-loop.ts 的 PlanningLoopCheckpoint）：只在同一规划输入（digest）、同一渠道与模型下续用；
+ * 计划落库后不再使用（有任务的 run 恢复时直接继续执行任务）。
+ */
+export type AgentRunPlanningCheckpoint = { digest: string; channelId: string; upstreamModel: string; savedAt: number; /** 开始规划时补进输入的交互上下文（之前的插话与回答），续跑时原样复用。 */ interaction?: string; loop: PlanningLoopCheckpoint };
 export type AgentRunCandidateFailure = { channelId: string; upstreamModel: string; error: string; /** 上游原文摘录（≤500 字，仅服务端 / 管理排查用，不进公开层） */ rawExcerpt?: string };
 export type AgentRunReference = {
     assetId?: string;
@@ -49,6 +75,8 @@ export type AgentRunChildTask = {
 export type AgentRunTask = {
     id: string;
     targetNodeId?: string;
+    /** 重画：结果原位替换这个已有节点（旧内容进节点版本，可切回），不再在旁边新建产物节点。 */
+    replaceNodeId?: string;
     referenceAssetId?: string;
     referenceUrl?: string;
     referenceType?: "image" | "video" | "audio";
@@ -90,7 +118,34 @@ export type AgentRunTask = {
     assetIds?: string[];
     result?: unknown;
     error?: string;
+    /** 并行分路（见 agent-run-lanes.ts）：多镜头 / 批量图片阶段每个任务一路，带本路阶段与重试次数，时间线据此画分路卡。 */
+    lane?: AgentRunTaskLane;
+    /** 生成后的看图自检（见 agent-run-self-check.ts）：是否符合分镜 / 简报，问题与修正建议。 */
+    selfCheck?: AgentRunTaskSelfCheck;
 };
+export type AgentRunTaskLane = {
+    /** 分路编号（= 计划顺序，从 0 起）。 */
+    index: number;
+    /** 本次并行的总路数与并发上限。 */
+    total: number;
+    concurrency: number;
+    phase: "queued" | "refine" | "generate" | "check" | "retry" | "done" | "failed";
+    /** 本路自动重试次数（失败重试 + 自检重画）。 */
+    retries: number;
+};
+export type AgentRunTaskSelfCheck = {
+    status: "passed" | "failed" | "skipped";
+    /** 给用户看的问题（中文短句，≤3 条）。 */
+    issues: string[];
+    /** 重画时追加到提示词的修正要求。 */
+    correction?: string;
+    /** 第几轮自检（重画后会再检一次）。 */
+    round: number;
+    /** 没有执行时的原因（模型不能看图 / 取不到画面…）。 */
+    reason?: string;
+};
+/** 每个会话的风险策略：costly（计价生成）是否在阈值内自动执行，不弹报价确认。 */
+export type AgentRunRiskPolicy = { autoExecuteCostly: boolean; maxAutoPoints: number };
 export type AgentRun = {
     id: string;
     userId: string;
@@ -111,16 +166,25 @@ export type AgentRun = {
     referencedAssetIds: string[];
     selectedSkillIds?: string[];
     requestedModelIds?: string[];
+    /** 本轮指定的规划（对话）模型；不填用后台默认文本模型。只影响规划，不影响生成模型。 */
+    plannerModelId?: string;
+    /** 明确要求绕过智能规划、按原话直接用 requestedModelIds 生成（旧「直选模型」语义）。 */
+    bypassPlanning?: boolean;
     requestedImageSize?: string;
     generationPreferences?: CreativeGenerationPreferences;
+    /** 会话级「自动执行」：计价任务合计不超过阈值时跳过报价确认（删除 / 覆盖等破坏性操作始终要确认）。 */
+    riskPolicy?: AgentRunRiskPolicy;
     videoQuoteDigest?: string;
     /**
      * Canvas plan ops held back while the run waits for video quote confirmation. They are emitted as the
      * `canvas.ops` event when the quote is confirmed, so the canvas gets its output placeholders before results land.
      */
     pendingCanvasPlan?: { ops: Array<Record<string, unknown>>; reply?: string };
-    /** 规划里含删除节点：服务端强制二次确认，确认前所有画布操作暂存在 pendingCanvasPlan。 */
-    deleteConfirmation?: { digest: string; nodes: Array<{ id: string; ref?: string; title: string; type: string }>; message: string };
+    /**
+     * 规划里含破坏性操作（删除节点 / 覆盖用户自己节点的内容）：服务端强制二次确认，确认前所有画布操作暂存在 pendingCanvasPlan。
+     * nodes[].action 缺省为 delete（旧数据）。
+     */
+    deleteConfirmation?: { digest: string; nodes: Array<{ id: string; ref?: string; title: string; type: string; action?: "delete" | "overwrite" }>; message: string };
     assetIds: string[];
     status: AgentRunStatus;
     executionId?: string;
@@ -144,10 +208,24 @@ export type AgentRun = {
     canvasClientAppliedAt?: number;
     /** 服务端画布写回：run 结束而没有浏览器接手时，把结果节点直接写进画布项目。 */
     canvasWriteback?: AgentRunCanvasWriteback;
+    /** 本 run 对画布的改动日志（浏览器应用 ops 时上报 + 服务端写回时记录），「撤销本次」据此回退。 */
+    canvasJournal?: CanvasAgentRunJournal;
+    /** 「撤销本次」的结果：回退了多少节点、哪些因用户之后改过而跳过。 */
+    canvasUndo?: AgentRunCanvasUndo;
+    /** 本次预算（积分）：会话里设置的上限；规划后预计花费超出时停下等用户确认。 */
+    budget?: AgentRunBudget;
+    /** 预计花费超出预算：确认前停在 awaiting_confirmation（与视频报价 / 删除确认共用暂存的画布计划）。 */
+    budgetConfirmation?: AgentRunBudgetConfirmation;
+    /** 本 run 的用量：规划 / 复盘的文本 token 与积分花费（任务积分在汇总时按生成任务记录累加）。 */
+    usage?: AgentRunUsage;
     /** 运行中插话：规划期间用户追加的要求；下一轮规划读到后标记 appliedAt。 */
     steers?: AgentRunSteer[];
     /** 反问：规划模型通过 ask_user 向用户提的问题与回答（含超时未答）。 */
     questions?: AgentRunQuestion[];
+    /** 视频引导创作工作流状态（链式 run：每个 run 推进一个阶段，见 agent-video-workflow.ts）。 */
+    videoWorkflow?: VideoWorkflowState;
+    /** 规划检查点：服务重启后从这里续跑规划（不重复观察、不重复提问）。 */
+    planningCheckpoint?: AgentRunPlanningCheckpoint;
     plannerContext?: AgentRunPlannerContextSummary;
     promptSchemaVersion?: typeof AGENT_REQUEST_SCHEMA;
     promptTransport?: "json" | "legacy";
@@ -164,6 +242,19 @@ export type AgentRun = {
     updatedAt: number;
 };
 export type AgentRunDecision = { label: string; value: string; reason: string };
+export type AgentRunCanvasUndo = { at: number; mode: "client" | "server"; revertedNodeIds: string[]; conflicts: Array<{ id: string; title: string; reason: string }> };
+export type AgentRunBudget = { limitPoints: number; source: "conversation" | "default" };
+export type AgentRunBudgetConfirmation = { digest: string; estimatedPoints: number; limitPoints: number; spentPoints: number };
+export type AgentRunUsage = {
+    inputTokens: number;
+    outputTokens: number;
+    /** 上游没有返回 usage 时按字符数估算的部分（展示时加「约」）。 */
+    estimatedTokens?: boolean;
+    /** 规划 / 复盘等文本调用已扣的积分（退费后扣减）。 */
+    textPoints: number;
+    /** 规划后预计的生成任务积分（图片按模型定价、视频按报价）。 */
+    estimatedTaskPoints?: number;
+};
 export type AgentRunCanvasWriteback = { status: "written" | "skipped" | "failed"; reason?: string; nodeIds?: string[]; at: number };
 export type AgentRunImageToolResult = { nodeId: string; tool: string; status: "completed" | "failed" | "awaiting_user"; error?: string; reportedAt: number };
 export type AgentRunCancellation = {
@@ -217,7 +308,11 @@ export async function createAgentRun(userId: string, input: CreativeRunRequest) 
         referencedAssetIds: input.assetIds,
         selectedSkillIds: input.skillIds,
         ...(input.modelIds.length ? { requestedModelIds: input.modelIds } : {}),
+        ...(input.plannerModelId ? { plannerModelId: input.plannerModelId } : {}),
+        ...(input.bypassPlanning ? { bypassPlanning: true } : {}),
         ...(input.preferences ? { generationPreferences: input.preferences } : {}),
+        ...(input.budgetPoints ? { budget: { limitPoints: input.budgetPoints, source: input.budgetSource || "default" } } : {}),
+        ...(input.riskPolicy ? { riskPolicy: input.riskPolicy } : {}),
         assetIds: [],
         status: "planning",
         tasks: [],
@@ -296,14 +391,27 @@ async function setAgentRunStatusRecord(run: AgentRun, status: AgentRunStatus) {
             if (current.userId !== run.userId || current.status !== run.status) return null;
             const tasks = status === "cancelled" ? cancelActiveTasks(current.tasks) : current.tasks;
             const ops = status === "cancelled" && current.surface === "canvas" ? cancelledRunCanvasOps(current.id, tasks) : [];
+            const cancelMessage = status === "cancelled" ? agentRunCancelledAtConfirmationMessage(current) : undefined;
             return {
                 run: { ...current, status, tasks, executionId: undefined, ...(status === "cancelled" ? { cancellation: undefined } : {}) },
-                event: { type: `run.${status}`, ...(ops.length ? { data: { ops } } : {}) },
-                assistant: terminalAssistant(status),
+                event: { type: `run.${status}`, ...(ops.length || cancelMessage ? { data: { ...(ops.length ? { ops } : {}), ...(cancelMessage ? { message: cancelMessage } : {}) } } : {}) },
+                assistant: cancelMessage ? { status: "cancelled" as const, content: cancelMessage } : terminalAssistant(status),
             };
         },
         [run.status],
     );
+}
+
+/**
+ * 在确认卡上点了「不删除 / 不修改 / 取消」：说清楚画布没有被改动，而不是笼统的「Agent 任务已取消」。
+ * 其他时候的取消（运行中点停止）返回 undefined，沿用原文案。
+ */
+export function agentRunCancelledAtConfirmationMessage(run: Pick<AgentRun, "status" | "deleteConfirmation" | "budgetConfirmation" | "videoQuoteDigest">) {
+    if (run.status !== "awaiting_confirmation") return undefined;
+    if (run.budgetConfirmation) return "已取消这一轮：预计花费超出本次预算，没有开始生成，画布没有改动。";
+    if (run.deleteConfirmation) return run.deleteConfirmation.nodes.some((node) => node.action === "overwrite") ? "好的，不修改了，画布保持原样。" : "好的，不删除了，画布保持原样。";
+    if (run.videoQuoteDigest) return "已取消视频生成，没有扣除视频费用。";
+    return undefined;
 }
 
 function cancelActiveTasks(tasks: AgentRunTask[]) {
@@ -360,6 +468,12 @@ export async function updateAgentRunById(
             | "timings"
             | "pendingCanvasPlan"
             | "deleteConfirmation"
+            | "canvasJournal"
+            | "canvasUndo"
+            | "budgetConfirmation"
+            | "usage"
+            | "videoWorkflow"
+            | "planningCheckpoint"
         >
     >,
     event?: { type: string; data?: unknown },
@@ -449,6 +563,8 @@ export async function updateAgentRunTaskById(id: string, taskId: string, patch: 
                     data: {
                         taskId,
                         taskNodeId: `task-${id}-${taskIndex}`,
+                        /** 任务在计划里的序号（镜头顺序）：前端时间线按它排任务卡，不按开始先后 */
+                        taskIndex,
                         outputNodeIds: output?.nodeIds,
                         ops: output?.ops,
                         assetIds: task.assetIds,
@@ -461,6 +577,8 @@ export async function updateAgentRunTaskById(id: string, taskId: string, patch: 
                         failedCount: failedChildren,
                         totalCount: totalChildren,
                         message: eventType === "task.completed" ? agentTaskCompletionMessage(task, current.surface) : undefined,
+                        ...(task.lane ? { lane: task.lane } : {}),
+                        ...(task.selfCheck ? { selfCheck: { status: task.selfCheck.status, issues: task.selfCheck.issues, round: task.selfCheck.round, ...(task.selfCheck.reason ? { reason: task.selfCheck.reason } : {}) } } : {}),
                     },
                 },
             };

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Bot, History, PanelRightClose, Pause, Pencil, Play, Plus, Square, Trash2, X } from "lucide-react";
+import { ArrowRight, Bot, FileText, History, PanelRightClose, Pause, Pencil, Play, Plus, Square, Trash2, X } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { motion } from "motion/react";
 
@@ -205,7 +205,8 @@ export function AssistantHistory({
 
 export function AssistantReferenceChip({ item, label, onRemove }: { item: CanvasAssistantReference; label?: string; onRemove?: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const text = (item.text || item.title).replace(/\s+/g, " ").trim().slice(0, 1) || "文";
+    /* 文本引用显示标题（以前只露一个字，看不出引用的是哪个节点）；没有标题时退回正文开头 */
+    const text = (item.title || item.text || "").replace(/\s+/g, " ").trim() || "文本";
     return (
         <div className="group/chip relative inline-flex h-8 max-w-[150px] shrink-0 items-center gap-1.5 rounded-lg text-sm" style={{ color: theme.node.text }}>
             {item.dataUrl ? (
@@ -214,8 +215,9 @@ export function AssistantReferenceChip({ item, label, onRemove }: { item: Canvas
                     {label ? <span className="absolute left-0.5 top-0.5 rounded bg-black/60 px-1 py-0.5 text-[8px] font-medium leading-none text-white">{label}</span> : null}
                 </span>
             ) : (
-                <span className="grid size-8 place-items-center rounded-lg border text-sm font-medium" style={{ background: theme.node.panel, borderColor: theme.node.activeStroke }}>
-                    {text}
+                <span className="flex h-8 min-w-0 items-center gap-1 rounded-lg border px-2 text-[12px] font-medium" style={{ background: theme.node.panel, borderColor: theme.node.activeStroke }} title={text}>
+                    <FileText className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
+                    <span className="min-w-0 truncate">{text}</span>
                 </span>
             )}
             {onRemove ? (
@@ -248,11 +250,13 @@ export function assistantMessageToChatMessage(message: CanvasAssistantMessage, o
         text: message.role === "error" ? friendlyAgentError(message.text) : formatAgentMessageText(message.text),
         meta: message.meta,
         detail: message.detail,
+        ...(message.runId ? { runId: message.runId } : {}),
         ...(attachments?.length ? { attachments } : {}),
         ...(message.decisions?.length ? { decisions: message.decisions } : {}),
         ...(message.review ? { review: message.review } : {}),
+        ...(message.reply?.trim() ? { reply: message.reply.trim() } : {}),
         /* 过程区只在本条消息对应的 run 仍在本页运行时才算「进行中」：存下来的旧过程（关页时没收尾）一律按已结束折叠展示 */
-        ...(message.process && hasCanvasAgentProcessContent(message.process) ? { process: { ...message.process, active: Boolean(options.liveProcess && message.process.active) } } : {}),
+        ...(message.process && hasCanvasAgentProcessContent(message.process) ? { process: { ...message.process, active: Boolean(options.liveProcess && message.process.active) }, processLive: Boolean(options.liveProcess) } : {}),
     };
 }
 
@@ -365,6 +369,8 @@ export function compactMetadata(type: CanvasNodeType, metadata: CanvasNodeData["
         naturalWidth: metadata?.naturalWidth,
         naturalHeight: metadata?.naturalHeight,
         url: isStableCanvasMediaUrl(mediaUrl) ? mediaUrl : undefined,
+        /* 生成出来的媒体节点（不是用户上传的素材）：Agent 重画时原位替换并保留旧版本 */
+        ...((isCanvasImageNodeType(type) || type === CanvasNodeType.Video) && (metadata?.agentRunId || metadata?.imageTask || metadata?.videoTask || metadata?.prompt?.trim() || metadata?.versions?.length) ? { generated: true } : {}),
     };
 }
 

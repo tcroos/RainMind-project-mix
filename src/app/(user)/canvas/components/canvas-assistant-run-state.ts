@@ -9,6 +9,8 @@ export type CanvasAssistantRunState = {
     stage: CanvasAgentRunStage;
     run?: CreativeAgentRun;
     quoteAction?: "confirm" | "cancel";
+    /** 视频确认卡上正在按新参数重新报价的任务 */
+    requotingTaskId?: string;
     quoteActionError?: string;
     /** 确认时服务端报价已变化：保留确认前的合计，卡片显示新旧对比 */
     previousQuoteTotal?: number;

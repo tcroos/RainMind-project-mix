@@ -53,14 +53,38 @@ const deliverableSchema = strictObject("一个需要调用生成模型产出的�
     speed: optNum("仅音频：语速倍率（>0）；不确定填 null"),
     dependencies: optStrArray("本任务依赖的前序任务 id（会把前序产物作为参考）；无依赖填 null 或 []", "前序任务 id"),
     assetIds: optStrArray("要作为参考的 referencedAssets 资产 id；无填 null 或 []", "资产 id"),
+    referenceNodeIds: optStrArray("仅画布：作为参考图的已有图片节点短 ID（如角色设定图、场景图；视频任务第一个会作为首帧）；无填 null", "图片节点短 ID，如 n4"),
 });
+
+const VIDEO_WORKFLOW_STAGE_VALUES = ["direction", "story", "characters", "scenes", "storyboard", "frames", "video", "wrapup"];
+const videoWorkflowShotSchema = strictObject("一个镜头", {
+    title: str("镜头标题"),
+    content: str("画面内容"),
+    shotSize: optStr("景别"),
+    camera: optStr("运镜"),
+    seconds: { type: "number", description: "时长（秒）" },
+    dialogue: optStr("台词或旁白"),
+});
+const videoWorkflowSchema = strictObject(
+    "仅在走「视频引导创作」内置工作流时填写，记录本轮阶段与累积状态；其他情况为 null",
+    {
+        stage: { type: "string", enum: VIDEO_WORKFLOW_STAGE_VALUES, description: "本轮产出产物（或完成提问）的阶段" },
+        nextStage: optEnum(VIDEO_WORKFLOW_STAGE_VALUES, "下一步要进入的阶段；流程结束为 null"),
+        completedStages: strArray("到目前为止已完成的阶段", "阶段"),
+        skippedStages: strArray("因需求已回答而跳过的阶段", "阶段"),
+        autopilot: { type: "boolean", description: "用户是否说了「剩下的你定」（之后不再提问）" },
+        brief: optStr("累积的创作简报：类型、时长、画幅、梗概、风格、角色与场景设定"),
+        shots: { type: ["array", "null"], description: "当前分镜（分镜表阶段之后填写）；没有为 null", items: videoWorkflowShotSchema },
+    },
+    true,
+);
 
 const canvasActionSchema = strictObject("一个画布结构操作。多个操作按数组顺序批量执行（apply_ops），任何一个参数非法则整批拒绝并返回错误。", {
     action: {
         type: "string",
         enum: [...AGENT_CANVAS_ACTIONS],
         description:
-            "read_nodes=读取节点完整内容后在回复里说明；create_node=新建文本/空白节点；update_node=修改节点标题或文本内容；delete_nodes=删除节点（服务端强制用户二次确认）；move_nodes=移动节点到坐标；connect_nodes=从 fromNodeId 连线到 toNodeId；group_nodes=把 nodeIds 编成一组；arrange_nodes=整理排版（服务端按节点尺寸与连线自动算坐标，nodeIds 为空或 null=整理画布全部节点）；image_tool=对图片节点调用画布已有图像工具",
+            "read_nodes=读取节点完整内容后在回复里说明；create_node=新建文本/空白节点；update_node=修改节点标题或文本内容；delete_nodes=删除节点（服务端强制用户二次确认；删除后用户可用「撤销本次」恢复，回复里不要说删除不可撤销）；move_nodes=移动节点到坐标；connect_nodes=从 fromNodeId 连线到 toNodeId；group_nodes=把 nodeIds 编成一组；arrange_nodes=整理排版（服务端按节点尺寸与连线自动算坐标，nodeIds 为空或 null=整理画布全部节点）；image_tool=对图片节点调用画布已有图像工具",
     },
     nodeIds: optStrArray("操作对象节点短 ID 列表（read_nodes/update_node/delete_nodes/move_nodes/group_nodes/image_tool 必填，update_node 与 image_tool 只能 1 个）", "节点短 ID，如 n2"),
     nodeType: optEnum([...AGENT_CANVAS_NODE_TYPES], "create_node 的节点类型；其他操作为 null"),
@@ -93,7 +117,7 @@ export const agentPlanToolV2 = {
         skillIds: strArray("本轮使用的 Skill id，只能取 requestedSkillIds；没有填 []", "Skill id"),
         decisions: {
             type: "array",
-            description: "2–6 项关键决策摘要（选择了什么、为什么）；conversation 时为 []",
+            description: "2–6 项关键创作决策摘要（画幅、构图、风格、文案策略等选择了什么、为什么），会展示给用户；不要把选用哪个模型写成决策；conversation 时为 []",
             items: strictObject("一项决策", { label: str("决策项名称"), value: str("选择的值"), reason: str("选择理由") }),
         },
         foundation: strictObject("创作基础：brief 说明目标与约束，direction 给出一个明确推荐的视觉方向", {
@@ -135,6 +159,7 @@ export const agentPlanToolV2 = {
         ),
         deliverables: { type: "array", description: "需要调用生成模型的任务；只做画布结构操作时为 []", items: deliverableSchema },
         canvasActions: { type: "array", description: "画布结构操作（工具 v2），按顺序批量执行；不需要时为 []。仅画布入口可用", items: canvasActionSchema },
+        videoWorkflow: videoWorkflowSchema,
     }),
 } as const;
 
@@ -205,4 +230,40 @@ export class AgentPlanValidationError extends Error {
 
 export function formatAgentPlanIssues(issues: AgentPlanSchemaIssue[]) {
     return issues.map((issue, index) => `${index + 1}. [${issue.code}] ${issue.path}：${issue.message}`).join("\n");
+}
+
+/** 只用于配音任务的 deliverable 字段（全部可空）：本轮不涉及配音时不发给模型，校验时缺失按 null 处理。 */
+const AUDIO_ONLY_DELIVERABLE_FIELDS = ["script", "voiceStyle", "voice", "format", "speed"] as const;
+
+export type AgentPlanToolScope = {
+    /** 走视频引导工作流：保留 videoWorkflow 字段。 */
+    videoGuided: boolean;
+    /** 本轮可能涉及配音：保留配音专用字段。 */
+    audio: boolean;
+    /** 聊天入口：保留 projectHandoff（其他入口必须为 null，不发给模型）。 */
+    projectHandoff: boolean;
+};
+
+/**
+ * 按本轮请求裁剪 create_agent_plan 的工具定义（规划提示词里体积最大的一块）：只删可空字段，删掉的字段同时从
+ * required 里去掉，仍满足 strict 约束；服务端校验沿用完整 schema（缺失的可空字段等同 null），解析不受影响。
+ */
+export function agentPlanToolFor(scope: AgentPlanToolScope) {
+    const parameters = structuredClone(agentPlanToolV2.parameters) as JsonSchema & { properties: Record<string, JsonSchema>; required: string[] };
+    const drop = (schema: { properties: Record<string, JsonSchema>; required: string[] }, key: string) => {
+        delete schema.properties[key];
+        schema.required = schema.required.filter((item) => item !== key);
+    };
+    if (!scope.videoGuided) drop(parameters, "videoWorkflow");
+    if (!scope.projectHandoff) drop(parameters, "projectHandoff");
+    if (!scope.audio) {
+        const deliverable = (parameters.properties.deliverables as { items: { properties: Record<string, JsonSchema>; required: string[] } }).items;
+        for (const key of AUDIO_ONLY_DELIVERABLE_FIELDS) drop(deliverable, key);
+    }
+    return { ...agentPlanToolV2, parameters } as unknown as typeof agentPlanToolV2;
+}
+
+/** 本轮是否可能涉及配音 / 音频产物（按用户原话与本轮选择的产物类型判断）。 */
+export function agentPlanMentionsAudio(prompt: string, generationMode?: string) {
+    return generationMode === "audio" || /配音|旁白|解说|音频|语音|朗读|念|播报|音乐|配乐|音效|声音|歌|tts|podcast|播客|audio|voice|narrat/iu.test(prompt);
 }

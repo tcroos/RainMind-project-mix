@@ -240,3 +240,18 @@ describe("插话 / 反问的公开形态", async () => {
         expect(publicPendingQuestion({ questions: [{ id: "b", questions: [{ id: "q1", question: "要几张？" }], askedAt: 1, expiresAt: 9 }] })).toEqual({ id: "b", questions: [{ id: "q1", question: "要几张？" }], expiresAt: 9 });
     });
 });
+
+describe("结构化提问与视频工作流的公开形态", () => {
+    it("问题带候选说明 / 推荐 / 阶段 / 分镜；回答带 mode 与分镜镜数", async () => {
+        const { publicPlanningEventData } = await import("./agent-run-public");
+        const pending = publicPlanningEventData("run.planning.question", {
+            id: "ask-1",
+            status: "pending",
+            questions: [{ id: "q1", question: "类型？", options: ["a", "b"], choices: [{ label: "a", description: "说明", recommended: true, secret: "x" }, { label: "b" }], multiSelect: true, stage: "direction", shots: [{ title: "开场", content: "街角", seconds: 4, internal: 1 }] }],
+        });
+        expect(pending).toMatchObject({ questions: [{ id: "q1", choices: [{ label: "a", description: "说明", recommended: true }, { label: "b" }], multiSelect: true, stage: "direction", stageLabel: "定方向", shots: [{ title: "开场", content: "街角", seconds: 4 }] }] });
+        expect(JSON.stringify(pending)).not.toContain("secret");
+        const answered = publicPlanningEventData("run.planning.question", { id: "ask-1", status: "answered", answers: [{ id: "q1", answer: "你来定", mode: "delegate" }, { id: "q2", answer: "确认分镜", shots: [{}, {}] }] });
+        expect(answered).toMatchObject({ answers: [{ id: "q1", answer: "你来定", mode: "delegate" }, { id: "q2", answer: "确认分镜", shotCount: 2 }] });
+    });
+});
