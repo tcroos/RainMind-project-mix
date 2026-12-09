@@ -61,9 +61,12 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const siteTitle = resolveSiteTitle(site.title);
     const tool = navigationToolForPathname(pathname);
     const fullscreen = isFullscreenWorkspacePath(pathname);
-    const origin = studioOrigin();
-    const studio = origin ? studioHostRoute(pathname) : null;
-    const hideChrome = studio ? studio.fullscreen : fullscreen;
+    // 阶段策略：嵌入壳停用（原生页面恢复）；恢复时还原 origin/studio 两行并挂回 StudioFrame
+    // const origin = studioOrigin();
+    // const studio = origin ? studioHostRoute(pathname) : null;
+    const origin = null;
+    const studio = null;
+    const hideChrome = fullscreen;
     const rootSlug = pathname.split("/").filter(Boolean)[0] || "";
     /* 创作页要「背景顶到最上面」：页头是透明的，如果背景画在 <main> 里，
      * 就只能从页头下沿开始，64px 处会留一道横向接缝。
