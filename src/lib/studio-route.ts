@@ -8,8 +8,5 @@ export function studioRoute(path: string) {
 }
 
 export function studioHostRoute(path: string): ReturnType<typeof studioRoute> {
-    // 阶段策略：画布/短剧/素材全部恢复 RainMind 原生页面，禁用宿主侧嵌入路由映射。
-    // 融合能力（StudioFrame/票据）保留在代码层；恢复嵌入 = 还原本函数原实现：
-    // return path.startsWith("/studio/") || ["/canvas", "/drama", "/assets"].includes(path) ? studioRoute(path) : null;
-    return null;
+    return path.startsWith("/studio/") || ["/canvas", "/drama", "/assets"].includes(path) ? studioRoute(path) : null;
 }
