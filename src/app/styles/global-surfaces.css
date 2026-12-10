@@ -155,14 +155,9 @@ html.announcement-bar-dismissed {
  */
 .announcement-marquee {
     color: #fff;
-    /* 顶部活动条：背景图由组件按当前公告行内切换（两张交替），这里只定铺法 */
-    background-position: center;
-    /* 原图 36:1（2880×80 / 4320×120），条高 40px 时按容器铺满不裁剪 */
-    background-size: 100% 100%;
-    background-repeat: no-repeat;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    background-color: #30233b;
     text-decoration: none;
-    transition: background-image 0.35s ease, filter 0.18s ease;
+    transition: filter 0.18s ease;
 }
 
 .announcement-marquee:hover,
@@ -171,12 +166,8 @@ html.announcement-bar-dismissed {
     text-decoration: none;
 }
 
-.dark .announcement-marquee {
-    border-bottom-color: rgba(255, 255, 255, 0.12);
-}
-
 @layer utilities {
-    /* 一行 36px：字号放大后仍留得住上下呼吸，竖向切换靠轨道整体 translateY */
+    /* 视口与公告行等高，竖向切换由轨道整体位移。 */
     .announcement-marquee-viewport {
         height: var(--announcement-bar-h);
     }
@@ -195,8 +186,7 @@ html.announcement-bar-dismissed {
     /* 每条独占一行、内容整体居中：高度必须和组件里 ITEM_HEIGHT 一致，
      * 否则 keyframes 的位移步长会对不齐，切换时会露出半行字。
      * 两者都取自 --announcement-bar-h，单测锁死相等。
-     * 字号从 12px 提到 14px —— 渐变带上的小字太难读，是这轮的主要反馈。
-     * 前面是几枚模板小方块（不是圆点），和文字、箭头一起随整行切换。 */
+     * 每行背景与标题一起切换，关闭按钮固定在轨道外侧。 */
     .announcement-marquee-item {
         display: flex;
         height: var(--announcement-bar-h);
@@ -204,7 +194,12 @@ html.announcement-bar-dismissed {
         align-items: center;
         justify-content: center;
         gap: 8px;
+        padding-inline: 40px;
         overflow: hidden;
+        background-position: center;
+        background-size: 100% 100%;
+        background-repeat: no-repeat;
+        box-shadow: inset 0 -1px rgb(255 255 255 / 16%);
         font-size: 15px;
         font-weight: 600;
         line-height: 1;
@@ -228,8 +223,9 @@ html.announcement-bar-dismissed {
     @media (max-width: 640px) {
         /* 窄屏文字会铺满整行，左右各留一点：右端的 × 才不会贴着省略号，
          * 对称留白也不会把这一行推偏，仍然相对整条横幅居中。 */
-        .announcement-marquee-viewport {
-            padding-inline: 22px;
+        .announcement-marquee-item {
+            padding-inline: 32px;
+            font-size: 13px;
         }
     }
 }

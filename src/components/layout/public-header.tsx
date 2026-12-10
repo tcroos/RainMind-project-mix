@@ -14,19 +14,27 @@ export function PublicHeader({
     siteTitle,
     logoUrl,
     maxWidthClass = "max-w-[1600px]",
+    wordmark = false,
     children,
 }: {
     siteTitle: string;
     logoUrl?: string | null;
     maxWidthClass?: string;
+    wordmark?: boolean;
     children?: ReactNode;
 }) {
     return (
         <header className="sticky top-0 z-20 border-b border-border bg-background/85 backdrop-blur-xl">
             <div className={cn("mx-auto flex h-14 w-full items-center justify-between gap-3 px-3 sm:h-16 sm:px-6", maxWidthClass)}>
-                <Link href="/" className="flex min-w-0 items-center gap-2.5 text-foreground" aria-label={siteTitle}>
-                    <SiteLogo logoUrl={logoUrl || "/logo.svg"} className="size-7 sm:size-8" />
-                    <span className="truncate text-sm font-semibold sm:text-base">{siteTitle}</span>
+                <Link href="/" className="flex min-w-0 shrink items-center gap-2.5 text-foreground" aria-label={siteTitle}>
+                    {wordmark ? (
+                        <span className="min-w-max whitespace-nowrap pr-1.5 font-[Courgette,serif] text-[23px] leading-tight tracking-[-0.025em] text-[var(--brand-600)]">{siteTitle}</span>
+                    ) : (
+                        <>
+                            <SiteLogo logoUrl={logoUrl || "/logo.svg"} className="size-7 sm:size-8" />
+                            <span className="truncate text-sm font-semibold sm:text-base">{siteTitle}</span>
+                        </>
+                    )}
                 </Link>
                 {children ? <div className="flex shrink-0 items-center gap-2">{children}</div> : null}
             </div>

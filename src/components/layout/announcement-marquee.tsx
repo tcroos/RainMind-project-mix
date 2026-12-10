@@ -2,11 +2,13 @@
 
 import { X } from "lucide-react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import { useAnnouncements } from "@/hooks/use-announcements";
 import { readBarDismissSignature, writeBarDismissSignature } from "@/lib/announcement-dismiss";
 import { cn } from "@/lib/utils";
+import { workspaceReturnPath } from "@/lib/workspace-return";
 import { AnnouncementCountdown } from "./announcement-countdown";
 
 /** 每条公告「停留 + 上滑」占用的秒数 */
@@ -46,11 +48,12 @@ function verticalKeyframes(count: number) {
  * 顶部公告条：整条几乎都是跳往公告中心的链接，右端只留一枚细小的白色 × 用来关闭。
  * × 是链接的同级兄弟（绝对定位盖在上面），既避开 button-in-link 的非法嵌套，
  * 又不占布局空间 —— 中间那行字仍然相对整条横幅居中。
- * 中间是一行放大的居中文字，前面带几枚模板小方块，后面带箭头，整组随轨道上下切换。
+ * 每行自带背景、标题和倒计时，随同一条轨道切换。
  * 悬停暂停、尊重「减少动态效果」，没公告或已被关掉时整条不渲染。
  */
 export function AnnouncementMarquee() {
     const { data } = useAnnouncements();
+    const from = workspaceReturnPath(usePathname());
 
     const messages = useMemo(() => {
         return (data ?? [])
@@ -75,16 +78,6 @@ export function AnnouncementMarquee() {
         return () => document.documentElement.classList.remove("announcement-bar-dismissed");
     }, [dismissed, messages.length]);
 
-    /* 背景图跟着当前公告切换：定时器与 CSS 竖向轮播同频（每条 SECONDS_PER_ITEM 秒）。
-     * 悬停时 CSS 动画暂停，这里也暂停计数，两者不会走偏。 */
-    const [activeIndex, setActiveIndex] = useState(0);
-    const [paused, setPaused] = useState(false);
-    useEffect(() => {
-        if (messages.length <= 1 || paused) return;
-        const timer = window.setInterval(() => setActiveIndex((current) => (current + 1) % messages.length), SECONDS_PER_ITEM * 1000);
-        return () => window.clearInterval(timer);
-    }, [messages.length, paused]);
-
     if (!messages.length || dismissed) return null;
 
     const dismiss = () => {
@@ -96,18 +89,13 @@ export function AnnouncementMarquee() {
     const duration = messages.length * SECONDS_PER_ITEM;
     const items = rotating ? [...messages, messages[0]] : messages;
 
-    const background = activeIndex % 2 === 0 ? "/announcement-banner.webp" : "/announcement-banner-2.webp";
-
     return (
         <div
-            className="announcement-marquee relative z-40 flex h-[var(--announcement-bar-h)] shrink-0 items-center px-3 sm:px-4"
-            style={{ backgroundImage: `url(${background})` }}
-            onMouseEnter={() => setPaused(true)}
-            onMouseLeave={() => setPaused(false)}
+            className="announcement-marquee relative z-40 flex h-[var(--announcement-bar-h)] shrink-0 items-center"
         >
             {rotating ? <style>{verticalKeyframes(messages.length)}</style> : null}
             <Link
-                href="/announcements"
+                href={from ? { pathname: "/announcements", query: { from } } : "/announcements"}
                 className="relative flex min-w-0 flex-1 items-center"
                 aria-label="站点公告，点击进入公告中心"
             >
@@ -115,17 +103,17 @@ export function AnnouncementMarquee() {
                     className="announcement-marquee-viewport relative min-w-0 flex-1 overflow-hidden"
                     style={{ "--announcement-duration": `${duration}s` } as CSSProperties}
                 >
-                    <div className={cn("announcement-marquee-track", rotating && "announcement-marquee-track--rotating")}>
+                    <div key={signature} className={cn("announcement-marquee-track", rotating && "announcement-marquee-track--rotating")}>
                         {items.map((item, index) => (
                             <span
                                 key={`${item.id}-${index}`}
                                 className="announcement-marquee-item"
+                                style={{ backgroundImage: `linear-gradient(90deg, #19120c38, #19120c65, #19120c38), url(${(index % messages.length) % 2 === 0 ? "/announcement-banner.webp" : "/announcement-banner-2.webp"})` }}
                                 aria-hidden={index >= messages.length || undefined}
                                 title={item.text}
                             >
-                                {/* 活动区：后端结束时间驱动的倒计时 + 公告标题（不再用抽象图标） */}
+                                <span className="min-w-0 truncate">{item.text}</span>
                                 {item.endsAt ? <AnnouncementCountdown endsAt={item.endsAt} /> : null}
-                                <span className="min-w-0 truncate px-1">{item.text}</span>
                             </span>
                         ))}
                     </div>

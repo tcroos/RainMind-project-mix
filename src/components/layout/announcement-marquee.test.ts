@@ -13,9 +13,11 @@ describe("site announcement bar", () => {
     it("paints a brand gradient in both themes instead of a flat black band", async () => {
         const [tsx, css] = await Promise.all([component(), styles()]);
 
-        // 顶部活动条：背景图由组件按当前公告行内切换（两张交替），居中铺开
-        expect(tsx).toContain('style={{ backgroundImage: `url(${background})` }}');
+        // 背景和标题都在同一行，悬停、滚动和回绕只受一条轨道动画控制。
+        expect(tsx).toMatch(/className="announcement-marquee-item"\s+style=\{\{ backgroundImage:/);
         expect(tsx).toContain('"/announcement-banner.webp" : "/announcement-banner-2.webp"');
+        expect(tsx).toContain("(index % messages.length) % 2");
+        expect(tsx).not.toContain("setInterval");
         expect(css).toContain("background-position: center");
         expect(css).toContain("background-size: 100% 100%");
         // 纯黑带不许回来
@@ -57,7 +59,7 @@ describe("site announcement bar", () => {
         // 横幅是容器，里面一枚铺满的 Link：点渐变空白处、文字、模板块都能跳；
         // 右端那枚 × 是 Link 的同级兄弟，不能嵌进 <a> 里造成非法交互嵌套
         expect(tsx).toContain('className="announcement-marquee relative z-40 flex h-[var(--announcement-bar-h)]');
-        expect(tsx).toContain('href="/announcements"');
+        expect(tsx).toContain('pathname: "/announcements", query: { from }');
         expect(tsx).toContain('aria-label="站点公告，点击进入公告中心"');
         expect(tsx).toContain('className="relative flex min-w-0 flex-1 items-center"');
         expect(tsx).toContain("</Link>");
@@ -74,6 +76,8 @@ describe("site announcement bar", () => {
         const [tsx, css] = await Promise.all([component(), styles()]);
 
         expect(tsx).toContain('import { X } from "lucide-react";');
+        expect(tsx).not.toContain("ArrowUpRight");
+        expect(tsx).not.toContain("AnnouncementGlyph");
         expect(tsx).toContain('aria-label="关闭顶部公告"');
         expect(tsx).toContain('className="announcement-marquee-close"');
         expect(tsx).toContain('title="关闭公告"');
@@ -96,7 +100,7 @@ describe("site announcement bar", () => {
         expect(css).toContain("html.announcement-bar-dismissed");
         expect(css).toContain("--announcement-drawer-top: calc(var(--shell-header-h) + var(--shell-gap));");
         // 窄屏文字会铺满，左右对称留白避免省略号贴住 ×
-        expect(css).toContain("padding-inline: 22px;");
+        expect(css).toContain("padding-inline: 32px;");
     });
 
     it("centers each line, enlarges the text and keeps no leading bullet", async () => {
@@ -113,7 +117,7 @@ describe("site announcement bar", () => {
     it("shows each announcement title with a backend-driven countdown and no decorative chips", async () => {
         const [tsx] = await Promise.all([component()]);
 
-        // 活动区只有：后端 endsAt 驱动的倒计时 + 公告标题；取消之前的抽象图标与箭头
+        // 公告标识、倒计时和标题随同一行滚动。
         expect(tsx).toContain("className=\"announcement-marquee-item\"");
         expect(tsx).toContain("<AnnouncementCountdown endsAt={item.endsAt} />");
         expect(tsx).toContain("{item.text}");

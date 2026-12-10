@@ -6,7 +6,7 @@ import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 
 import { AccountRailBar } from "@/components/layout/user-status-actions";
 import { SidebarRecentConversations } from "@/components/layout/sidebar-conversations";
-import { SidebarNewProject, SidebarRecentProjects } from "@/components/layout/sidebar-projects";
+import { SidebarNewProject } from "@/components/layout/sidebar-projects";
 import { SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, clampSidebarWidth, sidebarModeForWidth, type SidebarMode } from "@/components/layout/sidebar-width";
 import { SiteLogo } from "@/components/layout/site-logo";
 import { WorkspaceNavList } from "@/components/layout/workspace-nav-list";
@@ -42,11 +42,13 @@ export function AppSidebar({
     width,
     onWidthChange,
     onToggleExpanded,
+    onOpenCanvasCli,
 }: {
     activeToolSlug?: NavigationToolSlug;
     width: number;
     onWidthChange: (width: number, done: boolean) => void;
     onToggleExpanded?: () => void;
+    onOpenCanvasCli?: () => void;
 }) {
     const site = usePublicSessionStore((state) => state.payload?.settings?.site) || { title: DEFAULT_SITE_TITLE, logoUrl: "/logo.svg" };
     const siteTitle = resolveSiteTitle(site.title);
@@ -111,10 +113,10 @@ export function AppSidebar({
                 activeToolSlug={activeToolSlug}
                 expanded={expanded}
                 railMode={mode}
+                onOpenCanvasCli={onOpenCanvasCli}
                 footer={
                     <div className="space-y-5">
                         <SidebarRecentConversations expanded={expanded} />
-                        <SidebarRecentProjects expanded={expanded} />
                     </div>
                 }
             />
