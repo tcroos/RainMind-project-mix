@@ -40,6 +40,8 @@ export const ACCOUNT_HOME_SECTION: Record<AccountScope, ProfileSectionKey> = {
     wallet: "wallet",
 };
 
+export const DEFAULT_WALLET_BILL_SECTION = "consume";
+
 export const ACCOUNT_ROOT_PATH: Record<AccountScope, string> = {
     profile: "/profile",
     wallet: "/wallet",

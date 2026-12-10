@@ -11,7 +11,7 @@ import { type BillingOrder, type BillingOrderStatus, type BillingProduct } from 
 import type { PointRecord } from "@/services/api/points";
 import { useUserStore } from "@/stores/use-user-store";
 import { ProfileAvatarUploader } from "@/components/profile/profile-avatar-uploader";
-import { ACCOUNT_SCOPE_BY_SECTION, parseScopedSection, type AccountScope, type ProfileSectionKey } from "./account-sections";
+import { ACCOUNT_SCOPE_BY_SECTION, DEFAULT_WALLET_BILL_SECTION, parseScopedSection, type AccountScope, type ProfileSectionKey } from "./account-sections";
 
 export type { ProfileSectionKey } from "./account-sections";
 
@@ -42,9 +42,9 @@ export const profileSections: Array<{ key: ProfileSectionKey; label: string; des
 ];
 
 /* 钱包导航只留三项：优惠券并进概览的小窗；订单 / 积分 / 消费是同一本账的三个视角，
- * 合成「账单明细」一页，用页内分段切换。旧的 ?section=coupons|points|consume 仍然能落地。 */
-const WALLET_NAV_KEYS: ProfileSectionKey[] = ["wallet", "orders", "referrals"];
-const WALLET_NAV_LABELS: Partial<Record<ProfileSectionKey, string>> = { orders: "账单明细" };
+ * 合成「账单明细」一页，默认显示消费明细，也能通过链接直达订单或积分。 */
+const WALLET_NAV_KEYS: ProfileSectionKey[] = ["wallet", DEFAULT_WALLET_BILL_SECTION, "referrals"];
+const WALLET_NAV_LABELS: Partial<Record<ProfileSectionKey, string>> = { [DEFAULT_WALLET_BILL_SECTION]: "账单明细" };
 
 export function sectionsForScope(scope: AccountScope) {
     const sections = profileSections.filter((section) => ACCOUNT_SCOPE_BY_SECTION[section.key] === scope);
@@ -54,7 +54,7 @@ export function sectionsForScope(scope: AccountScope) {
 
 /** 被合并的分区在导航里高亮它所属的那一项 */
 export function navKeyForSection(key: ProfileSectionKey): ProfileSectionKey {
-    if (key === "points" || key === "consume") return "orders";
+    if (key === "points" || key === "orders") return DEFAULT_WALLET_BILL_SECTION;
     if (key === "coupons" || key === "billing") return "wallet";
     return key;
 }

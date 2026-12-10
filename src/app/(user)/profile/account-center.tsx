@@ -13,7 +13,7 @@ import { downloadUserDataExport } from "@/services/api/user-data-export";
 import { cn } from "@/lib/utils";
 import { useUserStore, type LocalUser } from "@/stores/use-user-store";
 
-import { accountSectionHref, parseScopedSection, type AccountScope } from "./account-sections";
+import { accountSectionHref, DEFAULT_WALLET_BILL_SECTION, parseScopedSection, type AccountScope } from "./account-sections";
 import { AccountDeletionPanel } from "./account-deletion-panel";
 import { AdminMfaPanel } from "./admin-mfa-panel";
 import { LoginSecurityPanel } from "./login-security-panel";
@@ -76,7 +76,7 @@ export function AccountCenter({ scope }: { scope: AccountScope }) {
     const [sendingCode, setSendingCode] = useState(false);
     const [savingPassword, setSavingPassword] = useState(false);
     const [exportingData, setExportingData] = useState(false);
-    const [billTab, setBillTab] = useState<"orders" | "points" | "consume">("orders");
+    const [billTab, setBillTab] = useState<"orders" | "points" | "consume">(DEFAULT_WALLET_BILL_SECTION);
     const [couponsOpen, setCouponsOpen] = useState(false);
     const [purchaseMode, setPurchaseMode] = useState<PurchaseMode>("points");
     const { products, coupons, orders, points, consumption, loading: accountLoading, refresh: refreshAccount } = useProfileData(activeSection);
@@ -233,10 +233,10 @@ export function AccountCenter({ scope }: { scope: AccountScope }) {
     const lowBalance = creditCosts.video > 0 ? balance < creditCosts.video : creditCosts.image > 0 && balance < creditCosts.image;
 
     const BILL_TABS = [
-        { key: "orders" as const, label: "充值订单" },
-        { key: "points" as const, label: "积分变动" },
-        { key: "consume" as const, label: "消费明细" },
-    ];
+        { key: DEFAULT_WALLET_BILL_SECTION, label: "消费明细" },
+        { key: "orders", label: "充值订单" },
+        { key: "points", label: "积分变动" },
+    ] as const;
     const BILL_EMPTY = {
         orders: { title: "暂无订单", description: "开通套餐或充值后会显示在这里。" },
         points: { title: "暂无积分记录", description: "每日积分、充值赠送、管理员调整和失败退回都会出现在这里。" },
@@ -296,7 +296,7 @@ export function AccountCenter({ scope }: { scope: AccountScope }) {
                 {compact ? (
                     <button
                         type="button"
-                        onClick={() => switchSection(view)}
+                        onClick={() => switchSection(DEFAULT_WALLET_BILL_SECTION)}
                         className="flex w-full items-center justify-center gap-1 border-t border-[var(--hairline)] py-2.5 text-[12px] font-medium text-[var(--ink-2)] transition-colors hover:bg-[var(--surface-soft)] hover:text-[var(--ink-1)]"
                     >
                         查看全部账单
@@ -353,7 +353,7 @@ export function AccountCenter({ scope }: { scope: AccountScope }) {
                         ordersTotal={orders.total}
                         onRecharge={() => scrollToPurchase(user?.hasActivePlan ? "points" : purchaseMode)}
                         onCoupons={() => setCouponsOpen(true)}
-                        onBills={() => switchSection("orders")}
+                        onBills={() => switchSection(DEFAULT_WALLET_BILL_SECTION)}
                     />
                 ) : null}
 

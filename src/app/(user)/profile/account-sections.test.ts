@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { accountSectionHref, parseScopedSection, scopeOfSectionParam } from "./account-sections";
+import { accountSectionHref, DEFAULT_WALLET_BILL_SECTION, parseScopedSection, scopeOfSectionParam } from "./account-sections";
 
 const read = (path: string) => readFile(resolve(process.cwd(), path), "utf8");
 
@@ -71,12 +71,24 @@ describe("wallet and profile section split", () => {
         // 订单 / 积分 / 消费合成一张账单明细，分段切换
         expect(center).toContain('compact ? "wallet-bills" : "wallet-bill-detail"');
         expect(center).toContain("setBillTab");
-        expect(elements).toContain('const WALLET_NAV_KEYS: ProfileSectionKey[] = ["wallet", "orders", "referrals"]');
-        expect(elements).toContain('orders: "账单明细"');
+        expect(elements).toContain('const WALLET_NAV_KEYS: ProfileSectionKey[] = ["wallet", DEFAULT_WALLET_BILL_SECTION, "referrals"]');
+        expect(elements).toContain('[DEFAULT_WALLET_BILL_SECTION]: "账单明细"');
         // 老链接 ?section=billing 仍可用：滚到套餐区并把地址清成 /wallet
         expect(center).toContain('requestedSection === "billing"');
         expect(center).toContain('router.replace("/wallet", { scroll: false })');
         expect(elements).not.toContain('label: "充值套餐"');
+    });
+
+    it("opens consumption first from generic bill entries and keeps explicit bill links", async () => {
+        const center = await read("src/app/(user)/profile/account-center.tsx");
+
+        expect(accountSectionHref(DEFAULT_WALLET_BILL_SECTION, "wallet")).toBe("/wallet?section=consume");
+        expect(parseScopedSection("orders", "wallet")).toBe("orders");
+        expect(parseScopedSection("points", "wallet")).toBe("points");
+        expect(center).toMatch(/const BILL_TABS = \[\s*\{ key: DEFAULT_WALLET_BILL_SECTION, label: "消费明细" \}/);
+        expect(center).toContain('useState<"orders" | "points" | "consume">(DEFAULT_WALLET_BILL_SECTION)');
+        expect(center).toContain("onBills={() => switchSection(DEFAULT_WALLET_BILL_SECTION)}");
+        expect(center).toMatch(/onClick=\{\(\) => switchSection\(DEFAULT_WALLET_BILL_SECTION\)\}[\s\S]*?查看全部账单/);
     });
 
     it("keeps the sidebar account menu as the second way into the profile", async () => {
