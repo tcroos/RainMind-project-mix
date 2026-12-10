@@ -6,7 +6,11 @@
 .trellis
 data
 .next
+.next-*
 .data
+.data-fusion
+.serena
+qa-verify*.tmp.cjs
 .e2e-artifacts
 .tmp
 node_modules
