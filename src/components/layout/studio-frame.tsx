@@ -10,6 +10,7 @@ import { createCanvasProjectMutation } from "@/lib/canvas-project-mutation";
 
 export function StudioFrame({ origin, visible }: { origin: string; visible: boolean }) {
     const frame = useRef<HTMLIFrameElement>(null);
+    const connectedFrame = useRef<HTMLIFrameElement | null>(null);
     const pathname = usePathname();
     const router = useRouter();
     const [attempt, retry] = useState(0);
@@ -19,11 +20,14 @@ export function StudioFrame({ origin, visible }: { origin: string; visible: bool
 
     useEffect(() => { current.current = { pathname, router, visible }; }, [pathname, router, visible]);
     useEffect(() => {
-        const target = frame.current?.contentWindow;
-        if (!target) return;
+        const iframe = frame.current;
+        const target = iframe?.contentWindow;
+        if (!iframe || !target) return;
         let pending: AbortController | undefined;
         let loading = true;
-        const send = (type: string, payload = {}) => target.postMessage({ v: 1, type, ...payload }, origin);
+        const send = (type: string, payload = {}) => {
+            if (connectedFrame.current === iframe) target.postMessage({ v: 1, type, ...payload }, origin);
+        };
         let studioThemeReady = false;
         let applyingStudioTheme = false;
         const unsubscribeTheme = useThemeStore.subscribe((state, previous) => {
@@ -32,14 +36,27 @@ export function StudioFrame({ origin, visible }: { origin: string; visible: bool
         let creditsRefreshing = false;
         const classicActions = new Set<string>();
         const timer = setTimeout(() => { if (loading) setError(true); }, 12000);
-        const logout = () => { pending?.abort(); pending = undefined; send("AUTH_LOGOUT"); };
+        let signedOut = false;
         const unsubscribe = useUserStore.subscribe((state, previous) => {
-            if (previous.user && state.user?.id !== previous.user.id) { logout(); setReady(false); }
+            if (state.user?.id === previous.user?.id) return;
+            if (previous.user) {
+                pending?.abort();
+                pending = undefined;
+                send("AUTH_LOGOUT");
+                connectedFrame.current = null;
+                signedOut = true;
+                setReady(false);
+            }
+            if (state.user && signedOut) {
+                setError(false);
+                retry((value) => value + 1);
+            }
         });
         const onMessage = async (event: MessageEvent) => {
             if (event.origin !== origin || event.source !== target || event.data?.v !== 1) return;
             const msg = event.data;
             if (msg.type === "READY") {
+                connectedFrame.current = iframe;
                 const route = studioHostRoute(current.current.pathname);
                 if (route) send("NAVIGATE", { path: route.child });
                 return;
@@ -55,6 +72,7 @@ export function StudioFrame({ origin, visible }: { origin: string; visible: bool
                 return;
             }
             if (msg.type === "REQUEST_LOGIN" || msg.type === "AUTH_EXPIRED") {
+                if (signedOut) return;
                 if (pending || typeof msg.requestId !== "string" || !/^[\w-]{1,64}$/.test(msg.requestId)) return;
                 const userId = useUserStore.getState().user?.id;
                 const controller = new AbortController();
@@ -159,12 +177,22 @@ export function StudioFrame({ origin, visible }: { origin: string; visible: bool
             if (msg.type === "OPEN_BILLING" && current.current.visible) current.current.router.push("/billing");
         };
         window.addEventListener("message", onMessage);
-        return () => { window.removeEventListener("message", onMessage); unsubscribeTheme(); unsubscribe(); clearTimeout(timer); pending?.abort(); };
+        return () => {
+            if (connectedFrame.current === iframe) connectedFrame.current = null;
+            window.removeEventListener("message", onMessage);
+            unsubscribeTheme();
+            unsubscribe();
+            clearTimeout(timer);
+            pending?.abort();
+        };
     }, [origin, attempt]);
 
     useEffect(() => {
         const route = studioHostRoute(pathname);
-        if (visible && route) frame.current?.contentWindow?.postMessage({ v: 1, type: "NAVIGATE", path: route.child }, origin);
+        const iframe = frame.current;
+        if (visible && route && iframe && connectedFrame.current === iframe) {
+            iframe.contentWindow?.postMessage({ v: 1, type: "NAVIGATE", path: route.child }, origin);
+        }
     }, [origin, pathname, visible]);
 
     return <div hidden={!visible} className="absolute inset-0">
