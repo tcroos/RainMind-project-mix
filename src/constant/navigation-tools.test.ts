@@ -33,6 +33,15 @@ describe("user navigation order", () => {
         expect(navigationTools.map((tool) => tool.slug)).not.toContain("wallet");
     });
 
+    it("places the two Studio entry points immediately after Projects", () => {
+        const tools = navigationTools.filter((tool) => tool.group === "projects");
+        expect(tools.map((tool) => [tool.label, navigationToolHref(tool)])).toEqual([
+            ["项目", "/canvas"],
+            ["短剧", "/studio/drama"],
+            ["营销", "/studio/marketing"],
+        ]);
+    });
+
     it("keeps legacy prompt paths highlighting the merged library entry", () => {
         expect(navigationToolForPathname("/prompts")?.slug).toBe("assets");
         expect(navigationToolForPathname("/my-prompts")?.slug).toBe("assets");

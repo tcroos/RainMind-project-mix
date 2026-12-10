@@ -63,6 +63,10 @@ const HOME_DOCK_ENABLED = false;
 export default function CreatePage() {
     const { message } = App.useApp();
     const router = useRouter();
+    const searchParams = useSearchParams();
+    const requestedMode = searchParams.get("mode");
+    const newChatMode = searchParams.get("new") === "1";
+    const presetMode = newChatMode && (requestedMode === "image" || requestedMode === "video") ? requestedMode : undefined;
     const inputRef = useRef<TextAreaRef>(null);
     const referenceInputRef = useRef<HTMLInputElement>(null);
     const frameInputRef = useRef<HTMLInputElement>(null);
@@ -88,17 +92,15 @@ export default function CreatePage() {
     const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
     /* Agent 模式的规划（对话）模型：不选 = 用后台默认文本模型。 */
     const [selectedPlannerModelId, setSelectedPlannerModelId] = useState<string>();
-    const [creationMode, setCreationMode] = useState<"agent" | CreativeGenerationMode>("image");
+    const [creationMode, setCreationMode] = useState<"agent" | CreativeGenerationMode>(presetMode ?? "image");
     /* 首页参照即梦：「生成」只做图片 / 视频；「Agent 画布」把需求带进一块新画布，由画布里的 Agent 编排 */
     const [homeTab, setHomeTab] = useState<"generate" | "canvas">("generate");
     const [startingCanvas, setStartingCanvas] = useState(false);
-    const [generationPreferences, setGenerationPreferences] = useState<CreativeGenerationPreferences>({});
-    const searchParams = useSearchParams();
+    const [generationPreferences, setGenerationPreferences] = useState<CreativeGenerationPreferences>(presetMode ? { mode: presetMode } : {});
     /* ?new=1 表示「刚点过新建对话」：清空消息但留在对话视图，
      * 用空状态引导填内容；不带任何参数才是主页。
      * 这样侧栏点 Agent（/create 无参数）就能回到主页。 */
     const searchKey = searchParams.toString();
-    const newChatMode = searchParams.get("new") === "1";
     /* 点「新建对话」后消息立刻被清空，但 URL 还要等 router.replace 生效。
      * 中间这一两帧 hasConversation 已经是 false、newChatMode 还没来，
      * 会把主页渲染出来闪一下。用本地标记把这几十毫秒盖住。 */
@@ -230,15 +232,15 @@ export default function CreatePage() {
     }, [searchKey, agent.conversationId, message, openAgentConversation, router]);
 
     useEffect(() => {
+        if (!presetMode) return;
+        setCreationMode(presetMode);
+        setSelectedModelIds([]);
+        setGenerationPreferences((current) => ({ ...current, mode: presetMode }));
+    }, [presetMode]);
+
+    useEffect(() => {
         if (initialPromptRestoredRef.current) return;
         initialPromptRestoredRef.current = true;
-        /* 从卡片「图片创作 / 视频生成」进来：/create?new=1[&mode=video]，直接选中对应创作模式。
-         * 图片是默认值不用设；视频要显式切。保留 ?new=1 以维持「新对话空状态」。 */
-        const requestedMode = new URLSearchParams(window.location.search).get("mode");
-        if (requestedMode === "video") {
-            setCreationMode("video");
-            setGenerationPreferences((current) => ({ ...current, mode: "video" }));
-        }
         const incomingDraft = createAgentDraftFromHash(window.location.hash);
         /* Skill 广场「用这个 Skill 开始」：#…&skill=id，切到 Agent 画布并选中该 Skill */
         const incomingSkillId = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("skill") || "";
@@ -744,7 +746,7 @@ export default function CreatePage() {
         });
     };
 
-    const composerCompact = showConversation && awayFromLatest && !composerExpanded;
+    const composerCompact = hasConversation && awayFromLatest && !composerExpanded;
     useLayoutEffect(() => {
         const host = composerHostRef.current;
         if (!host) return;
@@ -881,7 +883,7 @@ export default function CreatePage() {
             uploading={agent.uploading}
             compact={composerCompact || (!showConversation && homeDocked)}
             topRightAction={
-                awayFromLatest && showConversation ? (
+                awayFromLatest && hasConversation ? (
                     <Button
                         type="text"
                         icon={<ChevronsDown className="size-4" />}
@@ -1051,8 +1053,8 @@ export default function CreatePage() {
                         {showConversation && !hasConversation && !agent.conversationLoading ? (
                             <CreativeEmptyChat
                                 siteTitle={siteTitle}
-                                skills={skills.slice(0, 4)}
-                                onPickSkill={(skill) => selectSkill(skill)}
+                                generationMode={creationMode === "image" || creationMode === "video" ? creationMode : undefined}
+                                draft={prompt}
                                 onPick={(value) => {
                                     updatePrompt(value);
                                     window.requestAnimationFrame(() => inputRef.current?.focus());

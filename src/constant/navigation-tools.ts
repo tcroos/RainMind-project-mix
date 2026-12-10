@@ -1,4 +1,4 @@
-import { Blocks, Braces, Clapperboard, House, Images, Maximize2, MessageSquareText } from "lucide-react";
+import { Blocks, Braces, Clapperboard, FolderOpen, House, Images, MessageSquareText, ShoppingBag } from "lucide-react";
 
 import { FEEDBACK_FORM_URL } from "./site-links";
 import { studioOrigin } from "@/lib/studio-origin";
@@ -35,10 +35,10 @@ export const navigationTools = [
     },
     {
         slug: "canvas",
-        label: "画布",
+        label: "项目",
         description: "节点式多媒体创作",
         group: "projects",
-        icon: Maximize2,
+        icon: FolderOpen,
     },
     {
         slug: "drama",
@@ -46,8 +46,9 @@ export const navigationTools = [
         description: "剧本、分镜与成片",
         group: "projects",
         icon: Clapperboard,
+        href: "/studio/drama",
     },
-    { slug: "marketing", label: "营销工作室", description: "商品短视频", group: "projects", icon: Clapperboard, href: "/studio/marketing" },
+    { slug: "marketing", label: "营销", description: "商品短视频", group: "projects", icon: ShoppingBag, href: "/studio/marketing" },
     {
         /* 素材、我的提示词、公共词库统一成一个「素材」入口。
          * 不再做 hover 浮层：那是在用「菜单」伪装「切换内容」，与全站极简语言冲突，

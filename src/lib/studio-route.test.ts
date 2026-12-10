@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
 import { studioHostRoute, studioRoute } from "./studio-route";
 
-it("maps list and editor routes without confusing native and embedded project IDs", () => {
-    expect(studioRoute("/canvas")).toMatchObject({ child: "/canvases", fullscreen: false });
-    expect(studioRoute("/studio/canvas/abc123")).toMatchObject({ host: "/studio/canvas/abc123", child: "/canvas/abc123", fullscreen: true });
-    expect(studioRoute("/studio/marketing")).toMatchObject({ child: "/marketing", fullscreen: false });
+it("maps the asset entry route to the embedded studio while keeping the native project editor separate", () => {
+    expect(studioRoute("/assets")).toMatchObject({ host: "/studio/assets", child: "/assets", module: "assets", fullscreen: false });
+    expect(studioHostRoute("/assets")).toMatchObject({ child: "/assets" });
+    expect(studioHostRoute("/studio/assets")).toMatchObject({ host: "/studio/assets", child: "/assets" });
     expect(studioHostRoute("/canvas/native123")).toBeNull();
 });
 

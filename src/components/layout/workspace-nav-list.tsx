@@ -3,13 +3,14 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Tooltip } from "antd";
+import { SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { SidebarMode } from "@/components/layout/sidebar-width";
 
 import { isExternalTool, navigationGroups, navigationToolHref, navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
-import { cn } from "@/lib/utils";
 import { studioOrigin } from "@/lib/studio-origin";
+import { cn } from "@/lib/utils";
 
 /*
  * 桌面侧栏（rail）与移动抽屉（drawer）的导航，数据源、顺序、外链判定完全一致，
@@ -65,13 +66,14 @@ type WorkspaceNavListProps = {
     expanded?: boolean;
     /** 抽屉里点条目后要关掉抽屉 */
     onNavigate?: () => void;
+    onOpenCanvasCli?: () => void;
     /** 仅 rail 使用：显示档位。collapsed 只有图标（悬停浮出名称），compact 图标在上名称在下，full 横排 */
     railMode?: SidebarMode;
     /** 侧栏导航下方的附加区块（最近项目），与导航共用同一滚动容器 */
     footer?: ReactNode;
 };
 
-export function WorkspaceNavList({ variant, activeToolSlug, expanded = true, railMode, onNavigate, footer }: WorkspaceNavListProps) {
+export function WorkspaceNavList({ variant, activeToolSlug, expanded = true, railMode, onNavigate, onOpenCanvasCli, footer }: WorkspaceNavListProps) {
     const router = useRouter();
     const styles = VARIANTS[variant];
     const isRail = variant === "rail";
@@ -80,11 +82,12 @@ export function WorkspaceNavList({ variant, activeToolSlug, expanded = true, rai
     /* rail 的文字始终在 DOM 里，收起时只淡出，保证宽度动画中图标不跳 */
     const showLabel = isRail || mode !== "collapsed";
     const labelHidden = isRail && mode === "collapsed";
+    const tools = studioOrigin() ? FLAT_TOOLS : FLAT_TOOLS.filter((tool) => tool.slug !== "drama" && tool.slug !== "marketing");
 
     return (
         <nav className={styles.nav(expanded)} aria-label="工作空间导航">
             <div className={styles.items}>
-                {FLAT_TOOLS.filter((tool) => tool.slug !== "marketing" && tool.slug !== "drama").map((tool) => {
+                {tools.map((tool) => {
                     const Icon = tool.icon;
                     const active = tool.slug === activeToolSlug;
                     const external = isExternalTool(tool);
@@ -141,6 +144,20 @@ export function WorkspaceNavList({ variant, activeToolSlug, expanded = true, rai
                         </Link>,
                     );
                 })}
+                {onOpenCanvasCli && (
+                    <Tooltip title={labelHidden ? "画布 CLI" : undefined} placement="right" arrow={false}>
+                        <button
+                            type="button"
+                            aria-label="画布 CLI"
+                            aria-haspopup="dialog"
+                            onClick={() => { onNavigate?.(); onOpenCanvasCli(); }}
+                            className={cn("w-full text-left", isRail && mode === "compact" ? "flex h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-xs" : styles.item(expanded), styles.idleItem)}
+                        >
+                            <SquareTerminal className="size-[18px] shrink-0" />
+                            {!labelHidden && <span className="truncate">画布 CLI</span>}
+                        </button>
+                    </Tooltip>
+                )}
             </div>
             {footer ? <div className="mt-5">{footer}</div> : null}
         </nav>

@@ -2,7 +2,7 @@
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -20,43 +20,75 @@ const SLIDES: Slide[] = [
 ];
 
 const AUTOPLAY_MS = 5000;
+const REQUEST_TIMEOUT_MS = 8000;
 
 const CACHE_KEY = "rainmind-carousel-slides";
 
+function subscribeToCarouselCache(onChange: () => void) {
+    window.addEventListener("storage", onChange);
+    return () => window.removeEventListener("storage", onChange);
+}
+
+function readCarouselCache() {
+    try {
+        return window.localStorage.getItem(CACHE_KEY);
+    } catch {
+        return null;
+    }
+}
+
+function readInitialCarouselCache() {
+    return null;
+}
+
 export function CreateBannerCarousel() {
-    // 首屏从本地缓存读取上次配置（避免闪内置旧图）；随后用服务端配置覆盖
-    const [slides, setSlides] = useState<Slide[]>(() => {
-        if (typeof window === "undefined") return [];
+    // 浏览器缓存只在 hydration 完成后参与渲染，首帧必须与服务端相同。
+    const cached = useSyncExternalStore(subscribeToCarouselCache, readCarouselCache, readInitialCarouselCache);
+    const cachedSlides = useMemo(() => {
         try {
-            const cached = window.localStorage.getItem(CACHE_KEY);
             const parsed = cached ? (JSON.parse(cached) as Slide[]) : [];
-            return Array.isArray(parsed) && parsed.length ? parsed : [];
+            return Array.isArray(parsed) && parsed.length ? parsed : null;
         } catch {
-            return [];
+            return null;
         }
-    });
+    }, [cached]);
+    const [serverSlides, setServerSlides] = useState<Slide[] | null>(null);
+    const [requestFailed, setRequestFailed] = useState(false);
+    const slides = serverSlides ?? cachedSlides ?? (requestFailed ? SLIDES : []);
     const [active, setActive] = useState(0);
     const pausedRef = useRef(false);
 
     useEffect(() => {
         let alive = true;
-        fetch("/api/carousel")
-            .then((res) => (res.ok ? res.json() : null))
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+        fetch("/api/carousel", { signal: controller.signal })
+            .then((res) => {
+                if (!res.ok) throw new Error("轮播配置加载失败");
+                return res.json();
+            })
             .then((payload) => {
                 const list = payload?.config?.slides;
-                if (!alive || !Array.isArray(list) || !list.length) return;
-                setSlides(list as Slide[]);
+                if (!alive) return;
+                if (!Array.isArray(list) || !list.length) throw new Error("轮播配置为空");
+                setServerSlides(list as Slide[]);
                 setActive(0);
                 try { window.localStorage.setItem(CACHE_KEY, JSON.stringify(list)); } catch { /* ignore */ }
             })
-            .catch(() => {});
-        return () => { alive = false; };
+            .catch(() => { if (alive) setRequestFailed(true); })
+            .finally(() => window.clearTimeout(timeout));
+        return () => {
+            alive = false;
+            window.clearTimeout(timeout);
+            controller.abort();
+        };
     }, []);
 
     const count = slides.length;
     const go = useCallback((next: number) => setActive(((next % count) + count) % count), [count]);
 
     useEffect(() => {
+        if (count < 2) return;
         const timer = window.setInterval(() => {
             if (!pausedRef.current) setActive((index) => (index + 1) % count);
         }, AUTOPLAY_MS);

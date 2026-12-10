@@ -18,9 +18,10 @@ type MobileNavDrawerProps = {
     open: boolean;
     activeToolSlug?: NavigationToolSlug;
     onClose: () => void;
+    onOpenCanvasCli?: () => void;
 };
 
-export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDrawerProps) {
+export function MobileNavDrawer({ open, activeToolSlug, onClose, onOpenCanvasCli }: MobileNavDrawerProps) {
     const pathname = usePathname();
     const router = useRouter();
     const previousPathnameRef = useRef(pathname);
@@ -62,7 +63,7 @@ export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDraw
             /* 去掉抽屉标题下的横线：层级靠留白与字重区分，不靠分割线 */
             styles={{ header: { borderBottomColor: "transparent", minHeight: 60, padding: "12px 16px" }, body: { padding: "12px 14px 18px" } }}
         >
-            <WorkspaceNavList variant="drawer" activeToolSlug={activeToolSlug} onNavigate={onClose} />
+            <WorkspaceNavList variant="drawer" activeToolSlug={activeToolSlug} onNavigate={onClose} onOpenCanvasCli={onOpenCanvasCli} />
             <div className="mt-3 space-y-1">
                 <Link
                     href="/profile"

@@ -3,6 +3,7 @@ import { YANAI_BEAUTY_SKILL } from "@/lib/server/agent-skills/yanai-beauty";
 import { DEFAULT_CREATIVE_SHORTCUT_SKILLS } from "@/lib/server/agent-skills/creative-shortcuts";
 import { cloneVideoTiers, DEFAULT_VIDEO_TIERS } from "@/lib/video-tier-config";
 import { cloneImageTiers, DEFAULT_IMAGE_TIERS } from "@/lib/image-tier-config";
+import { DEFAULT_FEATURE_CARD_URLS } from "@/lib/site-brand";
 import {
     type UserRole,
     type UserStatus,
@@ -88,12 +89,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     logoUrl: "/logo.svg",
     iconUrl: "/icon.svg",
     contactImageUrl: "",
-    featureCardUrls: {
-        drama: "https://rainmind-reference-2106784439.tos-cn-beijing.volces.com/operator/card-drama.webp",
-        image: "https://rainmind-reference-2106784439.tos-cn-beijing.volces.com/operator/card-image.webp",
-        video: "https://rainmind-reference-2106784439.tos-cn-beijing.volces.com/operator/card-video.webp",
-        library: "https://rainmind-reference-2106784439.tos-cn-beijing.volces.com/operator/card-library.webp",
-    },
+    featureCardUrls: { ...DEFAULT_FEATURE_CARD_URLS },
     seoTitle: "RainMind",
     seoDescription: "面向 Agent、图片、视频、画布与短剧生产的一体化 AI 创作工作台",
     seoKeywords: "RainMind,AI Agent,AI 绘图,AI 视频,画布,短剧,提示词库,素材管理",

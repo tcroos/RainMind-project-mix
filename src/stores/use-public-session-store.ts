@@ -1,6 +1,7 @@
 "use client";
 
-import { create } from "zustand";
+import { createContext, createElement, useContext, useMemo, type ReactNode } from "react";
+import { createStore, useStore } from "zustand";
 
 import { resolveSiteTitle } from "@/lib/site-brand";
 import type { LocalUser } from "@/stores/use-user-store";
@@ -34,14 +35,40 @@ type PublicSessionStore = {
 };
 
 type SiteBootstrap = { logoUrl?: string; title?: string };
-function bootstrapPayload(): PublicSessionPayload | null {
-    if (typeof window === "undefined") return null;
-    const boot = (window as Window & { __SITE_BOOTSTRAP__?: SiteBootstrap }).__SITE_BOOTSTRAP__;
-    if (!boot) return null;
-    return { settings: { site: { logoUrl: boot.logoUrl || "/logo.svg", title: boot.title || "" } } as PublicSessionPayload["settings"] };
+function sitePayload(site: SiteBootstrap): PublicSessionPayload {
+    return { settings: { site: { logoUrl: site.logoUrl || "/logo.svg", title: site.title || "" } } as PublicSessionPayload["settings"] };
 }
 
-export const usePublicSessionStore = create<PublicSessionStore>(() => ({ payload: bootstrapPayload(), ready: false }));
+function browserBootstrap(): PublicSessionPayload | null {
+    if (typeof document === "undefined") return null;
+    const json = document.getElementById("site-bootstrap")?.textContent;
+    if (!json) return null;
+    try {
+        return sitePayload(JSON.parse(json) as SiteBootstrap);
+    } catch {
+        return null;
+    }
+}
+
+const publicSessionStore = createStore<PublicSessionStore>(() => ({ payload: browserBootstrap(), ready: false }));
+const PublicSessionInitialState = createContext<PublicSessionStore | null>(null);
+
+export function PublicSessionBootstrap({ site, children }: { site: SiteBootstrap; children?: ReactNode }) {
+    const { logoUrl, title } = site;
+    const initialState = useMemo(() => ({ payload: sitePayload({ logoUrl, title }), ready: false }), [logoUrl, title]);
+    return createElement(PublicSessionInitialState.Provider, { value: initialState }, children);
+}
+
+function usePublicSessionSelector<T>(selector: (state: PublicSessionStore) => T) {
+    const initialState = useContext(PublicSessionInitialState);
+    // Keep the first HTML render and hydration on the same request-scoped brand.
+    const store = useMemo(() => initialState
+        ? { ...publicSessionStore, getInitialState: () => initialState }
+        : publicSessionStore, [initialState]);
+    return useStore(store, selector);
+}
+
+export const usePublicSessionStore = Object.assign(usePublicSessionSelector, publicSessionStore);
 
 export const PUBLIC_SETTINGS_CHANGED_EVENT = "vozeb-pro-public-settings-changed";
 const SESSION_CACHE_TTL_MS = 30_000;

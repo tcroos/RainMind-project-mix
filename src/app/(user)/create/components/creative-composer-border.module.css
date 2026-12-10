@@ -1,0 +1,49 @@
+.homeBorder:focus-within {
+    outline-color: color-mix(in oklch, var(--ink-1) 25%, transparent);
+}
+
+.ring {
+    --composer-beam: oklch(0.62 0.16 55);
+    position: absolute;
+    inset: -1px;
+    padding: 1px;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+    mask:
+        linear-gradient(#000 0 0) content-box exclude,
+        linear-gradient(#000 0 0);
+    transition: opacity 240ms ease;
+}
+
+:global(.dark) .ring {
+    --composer-beam: oklch(0.78 0.15 70);
+}
+
+.ring::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 150%;
+    aspect-ratio: 1;
+    translate: -50% -50%;
+    background: conic-gradient(transparent 0 80%, color-mix(in oklch, var(--composer-beam) 70%, transparent) 90%, transparent 100%);
+    animation: spin 8s linear infinite;
+}
+
+.homeBorder:focus-within .ring {
+    opacity: 0;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ring {
+        display: none;
+    }
+}

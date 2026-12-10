@@ -3,7 +3,7 @@
 import { Menu } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { AnnouncementMarquee } from "@/components/layout/announcement-marquee";
 import { AppSidebar } from "@/components/layout/app-sidebar";
@@ -18,6 +18,7 @@ import { appStorageKey } from "@/lib/storage-keys";
 import { DEFAULT_SITE_TITLE, resolveSiteTitle } from "@/lib/site-brand";
 import { usePublicSessionStore } from "@/stores/use-public-session-store";
 import { StudioFrame } from "@/components/layout/studio-frame";
+import { StudioCliDialog } from "@/components/layout/studio-cli-dialog";
 import { studioOrigin } from "@/lib/studio-origin";
 import { studioHostRoute } from "@/lib/studio-route";
 
@@ -29,6 +30,8 @@ const SIDEBAR_WIDTH_STORAGE_KEY = appStorageKey("sidebar_width");
 export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const pathname = usePathname();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
+    const [canvasCliOpen, setCanvasCliOpen] = useState(false);
+    const closeCanvasCli = useCallback(() => setCanvasCliOpen(false), []);
     /* 首帧固定按收起宽度渲染，保证服务端与客户端首帧一致；挂载后再读回上一次的宽度。 */
     const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_MIN_WIDTH);
     useEffect(() => {
@@ -63,6 +66,7 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const fullscreen = isFullscreenWorkspacePath(pathname);
     // 双画布切换：/canvas 及 /canvas/:id 走 StudioFrame（连镜 iframe），其余路径原生渲染
     const origin = studioOrigin();
+    const openCanvasCli = origin ? () => setCanvasCliOpen(true) : undefined;
     const studio = origin ? studioHostRoute(pathname) : null;
     const hideChrome = studio ? studio.fullscreen : fullscreen;
     const rootSlug = pathname.split("/").filter(Boolean)[0] || "";
@@ -82,7 +86,7 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
                 <InsufficientPointsModal />
             </Suspense>
             <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                {!hideChrome && <AppSidebar activeToolSlug={tool?.slug} width={sidebarWidth} onWidthChange={changeSidebarWidth} onToggleExpanded={toggleSidebarExpanded} />}
+                {!hideChrome && <AppSidebar activeToolSlug={tool?.slug} width={sidebarWidth} onWidthChange={changeSidebarWidth} onToggleExpanded={toggleSidebarExpanded} onOpenCanvasCli={openCanvasCli} />}
                 <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                     {/* 桌面端不再有顶栏：整块内容从最上方开始，不再被一条 64px 的横条切断。
                      * 账号、积分、主题、消息都已收进侧栏底部（AccountRailBar 的展开菜单）。
@@ -110,7 +114,8 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
                     <div id="workspace-content" className="relative min-h-0 min-w-0 flex-1 overflow-hidden">{studio ? null : children}{origin && <StudioFrame origin={origin} visible={Boolean(studio)} />}</div>
                 </div>
             </div>
-            <MobileNavDrawer open={mobileNavOpen} activeToolSlug={tool?.slug} onClose={() => setMobileNavOpen(false)} />
+            <MobileNavDrawer open={mobileNavOpen} activeToolSlug={tool?.slug} onClose={() => setMobileNavOpen(false)} onOpenCanvasCli={openCanvasCli} />
+            {origin && canvasCliOpen && <StudioCliDialog origin={origin} onClose={closeCanvasCli} />}
         </div>
     );
 }

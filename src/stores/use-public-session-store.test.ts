@@ -1,6 +1,9 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { applyPublicSiteSettings, loadPublicSession, resetPublicSession, usePublicSessionStore } from "@/stores/use-public-session-store";
+import { SiteLogo } from "@/components/layout/site-logo";
+import { applyPublicSiteSettings, loadPublicSession, PublicSessionBootstrap, resetPublicSession, usePublicSessionStore } from "@/stores/use-public-session-store";
 
 afterEach(() => {
     resetPublicSession();
@@ -8,6 +11,25 @@ afterEach(() => {
 });
 
 describe("public session refresh", () => {
+    it("renders each request's configured logo before browser session hydration", () => {
+        function Brand() {
+            const logoUrl = usePublicSessionStore((state) => state.payload?.settings?.site?.logoUrl) || "/logo.svg";
+            return createElement(SiteLogo, { logoUrl });
+        }
+
+        function renderBrand(logoUrl: string) {
+            return renderToStaticMarkup(createElement(PublicSessionBootstrap, {
+                site: { title: "RainMind", logoUrl },
+            }, createElement(Brand)));
+        }
+
+        expect(renderBrand("/brand-one.svg")).toContain('src="/brand-one.svg"');
+        const second = renderBrand("/brand-two.svg");
+        expect(second).toContain('src="/brand-two.svg"');
+        expect(second).not.toMatch(/brand-one|url\(\/logo\.svg\)/);
+        expect(usePublicSessionStore.getState().payload).toBeNull();
+    });
+
     it("applies the administrator save response immediately while preserving the current session", () => {
         usePublicSessionStore.setState({
             ready: true,

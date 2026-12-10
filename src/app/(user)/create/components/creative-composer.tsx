@@ -20,6 +20,7 @@ import { creativeComposerToolButtonClass, creativeComposerSendButtonClass, creat
 import { shouldShowVideoFrameControls } from "./creative-composer-video-mode";
 import { creativeAssetMentionAtCursor, creativeAssetMentionCandidates, creativeAssetMentionDeletionAtKey, creativeAssetMentionSegments, replaceCreativeAssetMention, type CreativeAssetMentionSegment } from "./creative-asset-mention";
 import { CreativeAssetMentionPicker } from "./creative-asset-mention-picker";
+import borderStyles from "./creative-composer-border.module.css";
 import { CreativeHoverVideo } from "./creative-hover-video";
 import { CreativeGenerationControls, type CreativeModelOption } from "./creative-generation-controls";
 import { CreativeModeIcon, creativeModeOptions } from "@/components/creative-generation-preferences";
@@ -523,6 +524,8 @@ export function CreativeComposer({
         onPasteImages(files);
     };
 
+    const showHomeBorder = centered && !compact;
+
     return (
         <div
             className={cn(
@@ -540,6 +543,7 @@ export function CreativeComposer({
                 onDrop={handleDrop}
                 className={cn(
                     "creative-composer relative bg-[var(--surface-panel)] transition-[border-radius,padding,box-shadow] duration-200",
+                    showHomeBorder && borderStyles.homeBorder,
                     dragOver && "ring-2 ring-[var(--brand-500)] ring-offset-2 ring-offset-[var(--surface-panel)]",
                     floating
                         ? "shadow-[0_1px_2px_rgba(17,17,19,0.05),0_12px_28px_-12px_rgba(17,17,19,0.20),0_28px_48px_-26px_rgba(17,17,19,0.16)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_2px_6px_rgba(0,0,0,0.5),0_16px_32px_-12px_rgba(0,0,0,0.62)]"
@@ -548,6 +552,7 @@ export function CreativeComposer({
                 )}
                 onClick={compact ? onExpand : undefined}
             >
+                {showHomeBorder ? <span aria-hidden="true" className={borderStyles.ring} /> : null}
                 {topRightAction ? <div className="absolute -top-11 right-3 z-20">{topRightAction}</div> : null}
                 {showMediaRow ? (
                     <div data-testid="creative-composer-reference-row" className="flex flex-wrap items-center gap-2 px-3 pb-0.5 pt-3 sm:gap-2.5 sm:px-4">

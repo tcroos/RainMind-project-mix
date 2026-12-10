@@ -1,10 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
+import Script from "next/script";
 import { AntdRegistry } from "@ant-design/nextjs-registry";
 import { AppProviders } from "@/components/layout/app-providers";
 import { appStorageKey } from "@/lib/storage-keys";
 import { absoluteSiteUrl, browserIconHref, getPublicSiteSettings, siteMetadataBase } from "@/lib/server/site-metadata";
 import { buildWebsiteStructuredData, serializeStructuredData } from "@/lib/structured-data";
+import { PublicSessionBootstrap } from "@/stores/use-public-session-store";
 import "./globals.css";
 import React from "react";
 
@@ -61,6 +63,7 @@ export default async function RootLayout({
     const base = siteMetadataBase();
     const iconHref = browserIconHref(site);
     const websiteUrl = absoluteSiteUrl("/", base);
+    const siteBootstrap = { logoUrl: site.logoUrl || "/logo.svg", title: site.title };
     const websiteStructuredData = buildWebsiteStructuredData({
         name: site.title,
         description: site.seoDescription,
@@ -71,12 +74,13 @@ export default async function RootLayout({
     return (
         <html lang="zh-CN" suppressHydrationWarning className="font-sans">
             <head>
-                <script id="theme-bootstrap" nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: themeBootstrapScript }} />
-                {/* 站点品牌同步注入：让客户端 store 首帧就有配置的 logo/title，避免先闪默认图标再换 */}
-                <script id="site-bootstrap" nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: `window.__SITE_BOOTSTRAP__=${JSON.stringify({ logoUrl: site.logoUrl || "/logo.svg", title: site.title })};` }} />
+                <script id="site-bootstrap" type="application/json" nonce={nonce} dangerouslySetInnerHTML={{ __html: serializeStructuredData(siteBootstrap) }} />
                 <link rel="icon" href={iconHref} />
+                <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+                <link rel="icon" type="image/png" sizes="48x48" href="/icon-48.png" />
+                <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
                 <link rel="shortcut icon" href={iconHref} />
-                <link rel="apple-touch-icon" href={iconHref} />
+                <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
             </head>
             <body
                 className="bg-background text-foreground antialiased"
@@ -84,9 +88,12 @@ export default async function RootLayout({
                     fontFamily: '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif',
                 }}
             >
+                <Script id="theme-bootstrap" nonce={nonce} strategy="beforeInteractive">{themeBootstrapScript}</Script>
                 <script id="website-json-ld" nonce={nonce} suppressHydrationWarning type="application/ld+json" dangerouslySetInnerHTML={{ __html: serializeStructuredData(websiteStructuredData) }} />
                 <AntdRegistry>
-                    <AppProviders>{children}</AppProviders>
+                    <PublicSessionBootstrap site={siteBootstrap}>
+                        <AppProviders>{children}</AppProviders>
+                    </PublicSessionBootstrap>
                 </AntdRegistry>
             </body>
         </html>

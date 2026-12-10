@@ -1,8 +1,12 @@
 "use client";
 
+import { App } from "antd";
 import { ChevronRight, Plus } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
 
+import { DEFAULT_FEATURE_CARD_URLS } from "@/lib/site-brand";
 import { usePublicSessionStore } from "@/stores/use-public-session-store";
 
 /**
@@ -10,14 +14,11 @@ import { usePublicSessionStore } from "@/stores/use-public-session-store";
  * 第一列是「新建空白画布」深色点阵卡（整卡可点，居中「+」胶囊 + 文案），
  * 后四列是 16:9 封面卡：底部磨砂渐隐字幕条 + 小箭头，hover 时内发光、封面微放大、右下角浮出「去创作」。
  */
-/* 首屏 fallback 直接用当前 TOS 图，避免 SSR 时先显示旧图、配置加载后再闪一下。
- * 后台改图后仍以配置为准；这里只是配置未加载时的兜底。 */
-const TOS = "https://rainmind-reference-2106784439.tos-cn-beijing.volces.com/operator/";
 const FEATURES = [
-    { key: "drama" as const, href: "/drama", title: "短剧工坊", description: "剧本分镜，一站成片", fallback: `${TOS}card-drama.webp` },
-    { key: "image" as const, href: "/create?new=1", title: "图片创作", description: "商品图、海报、人像", fallback: `${TOS}card-library.webp` },
-    { key: "video" as const, href: "/create?new=1&mode=video", title: "视频生成", description: "文生视频、图生视频", fallback: `${TOS}card-image.webp` },
-    { key: "library" as const, href: "/assets?tab=prompts", title: "素材与提示词", description: "收藏与复用优质提示词", fallback: `${TOS}card-video.webp` },
+    { key: "drama", coverKey: "drama", href: "/studio/drama", title: "短剧工坊", description: "剧本分镜，一站成片" },
+    { key: "image", coverKey: "library", href: "/create?new=1&mode=image", title: "图片创作", description: "商品图、海报、人像" },
+    { key: "video", coverKey: "image", href: "/create?new=1&mode=video", title: "视频生成", description: "文生视频、图生视频" },
+    { key: "library", coverKey: "video", href: "/assets?tab=prompts", title: "素材与提示词", description: "收藏与复用优质提示词" },
 ] as const;
 
 export function CreateFeatureRow() {
@@ -36,7 +37,7 @@ export function CreateFeatureRow() {
                         className="group relative aspect-video w-[62vw] shrink-0 snap-start overflow-hidden rounded-[14px] bg-[var(--surface-inset)] transition-shadow duration-300 sm:w-auto"
                     >
                         <span className="create-feature-card__ring" aria-hidden />
-                        <img src={featureCardUrls?.[feature.key]?.trim() || feature.fallback} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]" />
+                        <FeatureCover configuredUrl={featureCardUrls?.[feature.coverKey]} fallback={DEFAULT_FEATURE_CARD_URLS[feature.coverKey]} />
                         <span className="pointer-events-none absolute inset-0 rounded-[14px] transition-shadow duration-300 group-hover:shadow-[inset_0_0_14px_0_rgba(255,255,255,0.22)]" aria-hidden />
                         <span className="absolute inset-x-0 bottom-0 flex min-h-13 items-center justify-between gap-2 px-3.5 py-2.5">
                             <span className="create-feature-card__scrim" aria-hidden />
@@ -53,18 +54,48 @@ export function CreateFeatureRow() {
     );
 }
 
-/** 「新建空白画布」的落点：画布列表页识别 mode=new，建好空白画布后直接进入 */
-export const NEW_BLANK_CANVAS_HREF = "/canvas?mode=new";
-
-/* 注意：antd 的 a 标签基础样式不在 CSS layer 里，会压过 Tailwind 的背景/文字色，所以整卡背景色加了 !。 */
-/**
- * 第一列「新建画布创作」点阵卡：浅色是浅灰卡（深色圆角方块「+」+ 深字），深色是炭灰卡（亮色方块 + 白字）。
- * 居中纵向排布，整卡可点，直接新建一张空白画布并进入（/canvas?mode=new）。
- */
-function StartCard() {
+function FeatureCover({ configuredUrl, fallback }: { configuredUrl?: string; fallback: string }) {
+    const [failedUrl, setFailedUrl] = useState<string>();
+    const customUrl = configuredUrl?.trim();
+    const src = customUrl && customUrl !== failedUrl ? customUrl : fallback;
     return (
-        <Link
-            href={NEW_BLANK_CANVAS_HREF}
+        <img
+            src={src}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onError={src !== fallback ? () => setFailedUrl(src) : undefined}
+            className="absolute inset-0 size-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]"
+        />
+    );
+}
+
+/** 新建连镜空白画布后直接进入编辑器。 */
+function StartCard() {
+    const router = useRouter();
+    const { message } = App.useApp();
+    const [creating, setCreating] = useState(false);
+
+    const create = async () => {
+        setCreating(true);
+        try {
+            const response = await fetch("/api/studio/new-canvas", { method: "POST" });
+            const result = await response.json();
+            if (!response.ok || typeof result?.canvasId !== "string" || !/^[\w-]{1,128}$/.test(result.canvasId)) {
+                throw new Error();
+            }
+            router.push(`/studio/canvas/${result.canvasId}`);
+        } catch {
+            message.error("无法新建连镜画布，请稍后重试。");
+            setCreating(false);
+        }
+    };
+
+    return (
+        <button
+            type="button"
+            onClick={() => void create()}
+            disabled={creating}
             data-testid="create-feature-start"
             className="group relative flex aspect-video w-[62vw] shrink-0 snap-start flex-col items-center justify-center gap-3 overflow-hidden rounded-[20px] !bg-[linear-gradient(135deg,#f4f5f7_0%,#e6e8ec_100%)] shadow-[inset_0_0_0_1px_rgba(0,0,0,0.05)] transition-[filter,box-shadow] duration-300 hover:brightness-[1.03] hover:shadow-[inset_0_0_0_1px_rgba(0,0,0,0.09),0_12px_30px_-16px_rgba(0,0,0,0.18)] dark:!bg-[linear-gradient(135deg,#1a1a1d_0%,#0f0f11_100%)] dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)] dark:hover:brightness-[1.12] dark:hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14),0_12px_30px_-16px_rgba(0,0,0,0.5)] sm:w-auto"
         >
@@ -81,7 +112,7 @@ function StartCard() {
             <span className="relative z-10 grid size-14 place-items-center rounded-[16px] bg-[#2a2a2e] text-white shadow-[0_8px_20px_-10px_rgba(0,0,0,0.5)] transition-transform duration-300 group-hover:scale-[1.04] dark:bg-[#2f2f34] dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08),0_8px_20px_-10px_rgba(0,0,0,0.6)]">
                 <Plus className="size-6" strokeWidth={2.2} />
             </span>
-            <span className="relative z-10 text-[15px] font-medium text-[var(--ink-1)]">新建画布创作</span>
-        </Link>
+            <span className="relative z-10 text-[15px] font-medium text-[var(--ink-1)]">{creating ? "正在新建画布…" : "新建画布创作"}</span>
+        </button>
     );
 }

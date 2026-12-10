@@ -3,6 +3,13 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("create Agent home layout", () => {
+    it("opens Lianjing creation tools from the featured cards", async () => {
+        const featureRow = await readFile(resolve(process.cwd(), "src/app/(user)/create/components/create-feature-row.tsx"), "utf8");
+        expect(featureRow).toContain('fetch("/api/studio/new-canvas", { method: "POST" })');
+        expect(featureRow).not.toContain("/canvas?mode=new");
+        expect(featureRow).toMatch(/href: "\/studio\/drama", title: "短剧工坊"/);
+    });
+
     it("keeps Agent input, Seko-style feature row, banner and public inspiration in one flow", async () => {
         const [page, composer, messages, conversationList, generationControls, preferences, featureRow, inspiration, previewModal] = await Promise.all([
             readFile(resolve(process.cwd(), "src/app/(user)/create/page.tsx"), "utf8"),
@@ -103,8 +110,8 @@ describe("create Agent home layout", () => {
         expect(composer).not.toContain("<ReferenceUploadButton");
         expect(composer).toContain("onClick={onReferenceUpload}");
         expect(composer).toContain("创作类型");
-        expect(composer).toContain("transition hover:bg-[#eef3f6] dark:hover:bg-[#29323a]");
-        expect(composer).toContain('selected ? "text-[#20242a] dark:text-white"');
+        expect(composer).toContain('hover:bg-[var(--surface-soft)]/60');
+        expect(composer).toContain('selected ? "bg-[var(--surface-soft)] text-[var(--ink-1)] dark:bg-[#3b3b3c]"');
         expect(composer).not.toContain('selected ? "bg-[#eef3f6]');
         expect(composer).toContain('const composerPopoverPlacement = (centered ? "bottomLeft" : "topLeft")');
         expect(composer).toContain("placement={composerPopoverPlacement}");
@@ -140,7 +147,7 @@ describe("create Agent home layout", () => {
         expect(generationControls).toContain("onSelectModel(model)");
         expect(generationControls).toContain("<Orbit");
         expect(generationControls).toContain("<GenerationPreferencesControl");
-        expect(generationControls).toContain("max-w-[360px]");
+        expect(generationControls).toContain('panelClassName="!w-[440px]"');
         expect(generationControls).not.toContain("选择比例");
         expect(composer).toContain("creativeAssetMentionCandidates(referenceAliasAssets");
         expect(composer).toContain('data-testid="creative-mention-caret-anchor"');

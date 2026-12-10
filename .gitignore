@@ -42,3 +42,8 @@ coverage/
 .DS_Store
 Thumbs.db
 /public/carousel/uploads/
+
+# AI/工具本地缓存与开发数据
+.serena/
+.data-fusion/
+qa-verify*.tmp.cjs

@@ -3,6 +3,9 @@ import { getTrustedProxyHops } from "@/lib/server/trusted-proxy";
 import { studioOrigin } from "@/lib/studio-origin";
 
 export function proxy(request: NextRequest) {
+    const localPageRedirect = redirectLocalStudioPage(request);
+    if (localPageRedirect) return localPageRedirect;
+
     // 合作页是独立的静态运营页，通过 /partner 的 iframe 展示；需允许被同源嵌套与外部 CDN 脚本。
     if (request.nextUrl.pathname === "/partner.html") {
         const relaxed = "default-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: http:; frame-ancestors 'self';";
@@ -35,6 +38,27 @@ export function proxy(request: NextRequest) {
     }
 
     return securedNextResponse(requestHeaders, contentSecurityPolicy);
+}
+
+// Keep the RainMind parent and Studio iframe same-site in local development.
+function redirectLocalStudioPage(request: NextRequest) {
+    if (process.env.NODE_ENV !== "development" || request.method !== "GET" || !request.headers.get("accept")?.includes("text/html")) return;
+    if (request.nextUrl.pathname === "/api" || request.nextUrl.pathname.startsWith("/api/")) return;
+
+    const studio = studioOrigin();
+    const site = URL.parse(process.env.NEXT_PUBLIC_SITE_URL || "");
+    if (!studio || !site || site.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(site.hostname) || new URL(studio).hostname !== "localhost") return;
+
+    // Next may normalize nextUrl.hostname to localhost even for an IPv4 request.
+    const inbound = URL.parse(publicRequestOrigin(request));
+    if (inbound?.protocol !== "http:" || inbound.hostname !== "127.0.0.1" || inbound.port !== site.port) return;
+
+    // Assign the path and query separately so a path cannot override the destination origin.
+    const target = new URL(site.origin);
+    target.hostname = "localhost";
+    target.pathname = request.nextUrl.pathname;
+    target.search = request.nextUrl.search;
+    return NextResponse.redirect(target);
 }
 
 export const config = {
