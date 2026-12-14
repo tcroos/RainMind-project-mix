@@ -586,7 +586,7 @@ export default function CreatePage() {
 
     const selectModel = (model: (typeof modelOptions)[number]) => {
         setSelectedModelIds([model.id]);
-        setGenerationPreferences((preferences) => reconcileCreativeGenerationPreferences(preferences, [model]));
+        setGenerationPreferences((preferences) => reconcileCreativeGenerationPreferences(preferences, [model], creationMode === "video" ? "direct-video" : "default"));
         window.requestAnimationFrame(() => inputRef.current?.focus());
     };
 

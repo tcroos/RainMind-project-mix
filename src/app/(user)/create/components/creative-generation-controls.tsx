@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 
 import { creativeComposerPopoverOverflow, type CreativeComposerPopoverPlacement } from "@/components/creative-composer-popover";
 import { creativeComposerToolButtonClass } from "@/components/creative-composer-styles";
-import { CreativeGenerationPreferences as GenerationPreferencesControl, CreativeModeIcon, generationCountSelectionOptions, generationDurationRange, mediaCapabilityLabel, RatioPreviewGlyph, videoReferenceModeOptions, type MediaCapability } from "@/components/create-generation-preferences";
+import { CreativeGenerationPreferences as GenerationPreferencesControl, CreativeModeIcon, generationCountSelectionOptions, generationDurationRange, generationResolutionOptions, resolveVideoQualitySelection, mediaCapabilityLabel, RatioPreviewGlyph, videoReferenceModeOptions, type MediaCapability } from "@/components/create-generation-preferences";
 import { creativeSelectedModelProfile, type CreativeModelCapabilityOption } from "@/lib/creative-model-capabilities";
 
 export const OPEN_MODEL_PICKER_EVENT = "creative:open-model-picker";
@@ -106,7 +106,11 @@ export function CreativeGenerationControls({
     const isVideoMode = creationMode === "video";
     const activeSizeValue = isVideoMode ? generationPreferences.video?.size || "auto" : generationPreferences.image?.size || "auto";
     const activeSizeLabel = activeSizeValue.includes(":") ? activeSizeValue : activeSizeValue === "auto" ? "智能" : activeSizeValue;
-    const activeResolutionLabel = isVideoMode ? (generationPreferences.video?.quality || capabilityProfile?.resolutions?.[0] || "智能").replace(/^(\d+)$/, "$1P") : (generationPreferences.image?.resolution || capabilityProfile?.imageOptions?.resolutions?.[0] || "智能").toUpperCase();
+    const videoOptions = generationResolutionOptions("video", capabilityProfile);
+    const videoSelection = resolveVideoQualitySelection(generationPreferences.video?.quality, videoOptions);
+    const activeResolutionLabel = isVideoMode
+        ? videoOptions.find(option => option.value === videoSelection)?.shortLabel || "智能"
+        : (generationPreferences.image?.resolution || capabilityProfile?.imageOptions?.resolutions?.[0] || "智能").toUpperCase();
     const activeTriggerLabel = `${activeSizeLabel} · ${activeResolutionLabel}`;
     const activeCountIndex = Math.max(0, countOptions.findIndex((option) => option.value === selectedCount));
     /* 视频模式：参考方式、时长各自独立成一个工具条按钮 */

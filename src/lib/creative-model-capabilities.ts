@@ -114,7 +114,7 @@ export function simpleImageControls(options?: CreativeModelCapabilityProfile["im
         ![options.styles, options.outputFormats, options.backgrounds, options.moderations, options.responseFormats].some(list => list?.length);
 }
 
-export function reconcileCreativeGenerationPreferences(preferences: CreativeGenerationPreferences, models: readonly CreativeModelCapabilityOption[]): CreativeGenerationPreferences {
+export function reconcileCreativeGenerationPreferences(preferences: CreativeGenerationPreferences, models: readonly CreativeModelCapabilityOption[], surface: "default" | "direct-video" = "default"): CreativeGenerationPreferences {
     let next = preferences;
     const imageModels = models.filter((model) => model.capability === "image");
     const imageProfile = creativeSelectedModelProfile(models, "image");
@@ -127,7 +127,7 @@ export function reconcileCreativeGenerationPreferences(preferences: CreativeGene
     const videoModels = models.filter((model) => model.capability === "video");
     const videoProfile = creativeSelectedModelProfile(models, "video");
     if (videoModels.length) {
-        const video = reconcileVideoPreferences(preferences.video || {}, videoProfile || {}, videoModels.length);
+        const video = reconcileVideoPreferences(preferences.video || {}, videoProfile || {}, videoModels.length, surface === "direct-video");
         if (video !== preferences.video) next = { ...next, video };
     }
     return next;
@@ -172,8 +172,15 @@ function reconcileSizeValue(value: string | undefined, supported: string[] | und
     return reconcileTextValue(value, supported);
 }
 
-function reconcileVideoPreferences<T extends { size?: string; quality?: string; count?: number; seconds?: number }>(value: T, profile: CreativeModelCapabilityProfile, minimumCount: number): T {
+function reconcileVideoPreferences<T extends { size?: string; quality?: string; count?: number; seconds?: number }>(value: T, profile: CreativeModelCapabilityProfile, minimumCount: number, requireVisibleTier: boolean): T {
     let next = reconcileMediaPreferences(value, profile, minimumCount);
+    // A fixed or billed video tier cannot use a hidden auto value.
+    const tiers = profile.resolutions;
+    if (requireVisibleTier && tiers?.length && (tiers.length === 1 || profile.videoBilling?.resolutionMultipliers) &&
+        (!next.quality || isCreativeAutoValue(next.quality))) {
+        const fixed = tiers.find(tier => !isCreativeAutoValue(tier));
+        if (fixed) next = { ...next, quality: fixed };
+    }
     const seconds = reconcileSeconds(value.seconds, profile);
     if (seconds !== value.seconds) next = { ...next, seconds };
     return next;

@@ -73,6 +73,12 @@ describe("creative model capabilities", () => {
         expect(reconcileCreativeGenerationPreferences({ image: { size: "1080x1920", quality: "2k", count: 1 } }, [model])).toEqual({ image: { size: "1080x1920", quality: "2K", count: 1 } });
     });
 
+    it("uses the only available video tier instead of keeping auto after a model switch", () => {
+        const model = { id: "fixed", name: "fixed", capability: "video" as const, capabilityProfile: { resolutions: ["720P"] } };
+        const result = reconcileCreativeGenerationPreferences({ video: { quality: "auto", seconds: 6 } }, [model], "direct-video");
+        expect(result.video).toMatchObject({ quality: "720P", seconds: 6 });
+    });
+
     it("clears hidden GPT quality when switching to a resolution-based image model", () => {
         for (const qualities of [["auto"], ["auto", "low", "high"]]) {
             const model = { id: "image", name: "image", capability: "image" as const,
