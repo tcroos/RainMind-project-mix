@@ -73,6 +73,15 @@ describe("creative model capabilities", () => {
         expect(reconcileCreativeGenerationPreferences({ image: { size: "1080x1920", quality: "2k", count: 1 } }, [model])).toEqual({ image: { size: "1080x1920", quality: "2K", count: 1 } });
     });
 
+    it("clears hidden GPT quality when switching to a resolution-based image model", () => {
+        for (const qualities of [["auto"], ["auto", "low", "high"]]) {
+            const model = { id: "image", name: "image", capability: "image" as const,
+                capabilityProfile: { imageOptions: { sizeModes: ["ratio" as const], resolutions: ["1k", "2k"], qualities } } };
+            const result = reconcileCreativeGenerationPreferences({ image: { size: "16:9", sizeMode: "ratio", resolution: "2K", quality: "high", count: 2 } }, [model]);
+            expect(result.image).toMatchObject({ size: "16:9", resolution: "2k", count: 2, quality: "auto" });
+        }
+    });
+
     it("retains selected image parameters and intersects options across selected models", () => {
         const options = {
             sizeModes: ["auto", "ratio", "custom"] as Array<"auto" | "ratio" | "custom">,

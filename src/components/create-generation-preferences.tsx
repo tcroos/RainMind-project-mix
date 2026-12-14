@@ -5,7 +5,7 @@ import { AudioLines, ChevronDown, ImageIcon, Lightbulb, Sparkles, Video } from "
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { audioFormatLabel, audioFormatOptions, audioVoiceLabel, audioVoiceOptions } from "@/lib/audio-generation";
-import type { CreativeModelCapabilityProfile } from "@/lib/creative-model-capabilities";
+import { simpleImageControls, type CreativeModelCapabilityProfile } from "@/lib/creative-model-capabilities";
 import type { CreativeGenerationPreferences } from "@/lib/creative-runtime-contract";
 import { cn } from "@/lib/utils";
 
@@ -403,6 +403,7 @@ function PreferencePanel({
     const qualityOptions = generationResolutionOptions(capability, capabilityProfile);
     const imageOptions = capability === "image" ? capabilityProfile?.imageOptions : undefined;
     const imageResolutions = generationImageResolutionOptions(capabilityProfile);
+    const simpleImage = capability === "image" && simpleImageControls(imageOptions);
     const imageQualities = generationImageQualityOptions(capabilityProfile);
     const { values: durationValues, min: durationMin, max: durationMax, normalize: normalizeDuration } = generationDurationRange(capabilityProfile);
     const currentDuration = normalizeDuration(preferences.video?.seconds || 5);
@@ -427,7 +428,7 @@ function PreferencePanel({
     const selectedSize = capability === "image" ? preferences.image?.size || "auto" : preferences.video?.size || "auto";
     const selectedQuality = capability === "image" ? generationImageQualitySelection(preferences.image?.quality, qualityOptions) : resolveVideoQualitySelection(preferences.video?.quality, qualityOptions);
     const selectedImageQuality = generationImageQualitySelection(preferences.image?.quality, imageQualities);
-    const selectedImageResolution = preferences.image?.resolution || imageResolutions[0]?.value || "1K";
+    const selectedImageResolution = imageResolutions.find(o => o.value.toLowerCase() === preferences.image?.resolution?.toLowerCase())?.value || imageResolutions[0]?.value || "1K";
     const selectedSizeMode = preferences.image?.sizeMode || "auto";
     const selectedCount = capability === "image" ? preferences.image?.count || 1 : preferences.video?.count || 1;
     const standardRatios = ratios.filter((ratio) => !parseCustomDimensions(ratio.value));
@@ -461,8 +462,8 @@ function PreferencePanel({
                         />
                         {imageOptions.sizeModes?.includes("ratio") && imageResolutions.length ? (
                             <CompactOptionGroup
-                                label="分辨率"
-                                ariaLabel="选择图片分辨率"
+                                label="清晰度"
+                                ariaLabel="选择图片清晰度"
                                 value={selectedImageResolution}
                                 options={imageResolutions}
                                 onChange={(resolution) =>
@@ -474,7 +475,7 @@ function PreferencePanel({
                                 }
                             />
                         ) : null}
-                        {pixelSizes.length ? (
+                        {!simpleImage && pixelSizes.length ? (
                             <CompactOptionGroup
                                 label="尺寸"
                                 ariaLabel="选择图片尺寸"
@@ -513,7 +514,7 @@ function PreferencePanel({
             </div>
             <div className={cn("grid", compact ? "gap-2" : "gap-3.5")}>
                 {capability === "image" && imageOptions ? (
-                    imageQualities.length ? (
+                    !simpleImage && imageQualities.length ? (
                         <CompactOptionGroup label="画质" ariaLabel="选择图片画质" value={selectedImageQuality} options={imageQualities} onChange={(quality) => onChange({ quality })} />
                     ) : null
                 ) : capability === "video" ? (
@@ -521,8 +522,8 @@ function PreferencePanel({
                 ) : (
                     <CompactOptionGroup label="画质" ariaLabel="选择图片画质" value={selectedQuality} options={qualityOptions} onChange={(quality) => onChange({ quality })} />
                 )}
-                {showCount && !(capability === "image" && imageOptions) ? <GenerationCountGroup key={capability} capability={capability} value={selectedCount} maxCount={capabilityProfile?.maxBatchSize} onChange={(count) => onChange({ count })} /> : null}
-                {capability === "image" && imageOptions ? (
+                {showCount && (simpleImage || !(capability === "image" && imageOptions)) ? <GenerationCountGroup key={capability} capability={capability} value={selectedCount} maxCount={capabilityProfile?.maxBatchSize} onChange={(count) => onChange({ count })} /> : null}
+                {capability === "image" && imageOptions && !simpleImage ? (
                     <ImageAdvancedOptions preferences={preferences.image || {}} options={imageOptions} count={selectedCount} maxCount={capabilityProfile?.maxBatchSize} showCount={showCount} onChange={onChange} />
                 ) : null}
                 {capability === "video" ? (
@@ -878,6 +879,7 @@ export function generationPreferenceSummary(capability: MediaCapability, prefere
         const image = preferences.image;
         const mode = image?.sizeMode || "auto";
         const imageSize = mode === "auto" ? "自动尺寸" : mode === "custom" ? formatSizeLabel(size, "image") : `${image?.resolution || capabilityProfile.imageOptions.resolutions?.[0] || ""} · ${sizeLabel}`;
+        if (simpleImageControls(capabilityProfile.imageOptions)) return imageSize + countLabel;
         const qualityOptions = generationImageQualityOptions(capabilityProfile);
         const quality = imageQualityLabel(generationImageQualitySelection(image?.quality, qualityOptions));
         return `${imageSize} · ${quality}${countLabel}`;

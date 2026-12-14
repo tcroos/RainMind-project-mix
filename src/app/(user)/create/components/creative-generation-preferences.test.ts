@@ -36,7 +36,7 @@ describe("generationPreferenceSummary", () => {
         expect(generationPreferenceSummary("video", {}, { minDurationSeconds: 10, maxDurationSeconds: 15, resolutions: ["768"] })).toBe("智能参数 · 10秒 · 有声 · 无水印");
     });
 
-    it("hides automatic image quality and displays low until a quality is chosen", () => {
+    it("keeps quality options available to adapters without showing a fabricated low quality in the summary", () => {
         const profile = { imageOptions: { sizeModes: ["auto", "ratio"] as Array<"auto" | "ratio">, resolutions: ["1K", "2K"], qualities: ["auto", "low", "medium", "high"] } };
         const options = generationImageQualityOptions(profile);
 
@@ -44,7 +44,7 @@ describe("generationPreferenceSummary", () => {
         expect(generationImageQualitySelection("auto", options)).toBe("low");
         expect(generationImageQualitySelection(undefined, options)).toBe("low");
         expect(generationImageQualitySelection("high", options)).toBe("high");
-        expect(generationPreferenceSummary("image", { image: { size: "1:1", sizeMode: "ratio", resolution: "2K", quality: "auto" } }, profile)).toBe("2K · 1:1 · 低");
+        expect(generationPreferenceSummary("image", { image: { size: "1:1", sizeMode: "ratio", resolution: "2K", quality: "auto" } }, profile)).toBe("2K · 1:1");
     });
 
     it("accepts custom generation counts within the server contract", () => {

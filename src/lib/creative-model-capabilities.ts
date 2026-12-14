@@ -107,6 +107,13 @@ export function creativeSelectedModelProfile(models: readonly CreativeModelCapab
     });
 }
 
+// Keep specialised controls on models with explicit format/style requirements.
+export function simpleImageControls(options?: CreativeModelCapabilityProfile["imageOptions"]) {
+    return !!options?.sizeModes?.includes("ratio") && !!options.resolutions?.length &&
+        (!options.qualities?.length || options.qualities.includes("auto")) &&
+        ![options.styles, options.outputFormats, options.backgrounds, options.moderations, options.responseFormats].some(list => list?.length);
+}
+
 export function reconcileCreativeGenerationPreferences(preferences: CreativeGenerationPreferences, models: readonly CreativeModelCapabilityOption[]): CreativeGenerationPreferences {
     let next = preferences;
     const imageModels = models.filter((model) => model.capability === "image");
@@ -141,7 +148,7 @@ function reconcileImagePreferences<T extends NonNullable<CreativeGenerationPrefe
     const sizeMode = options.sizeModes?.includes(value.sizeMode || "auto") ? value.sizeMode || "auto" : options.sizeModes?.[0];
     const size = sizeMode === "auto" ? "auto" : sizeMode === "custom" ? value.size || "1024x1024" : reconcileSizeValue(value.size, profile.aspectRatios);
     const resolution = reconcileTextValue(value.resolution, options.resolutions);
-    const quality = reconcileTextValue(value.quality, options.qualities);
+    const quality = simpleImageControls(options) ? "auto" : reconcileTextValue(value.quality, options.qualities);
     const style = reconcileTextValue(value.style, options.styles);
     const outputFormat = reconcileTextValue(value.outputFormat, options.outputFormats);
     const background = reconcileTextValue(value.background, options.backgrounds) as T["background"];

@@ -106,7 +106,7 @@ export function CreativeGenerationControls({
     const isVideoMode = creationMode === "video";
     const activeSizeValue = isVideoMode ? generationPreferences.video?.size || "auto" : generationPreferences.image?.size || "auto";
     const activeSizeLabel = activeSizeValue.includes(":") ? activeSizeValue : activeSizeValue === "auto" ? "智能" : activeSizeValue;
-    const activeResolutionLabel = isVideoMode ? generationPreferences.video?.quality || "1080P" : generationPreferences.image?.resolution || "2K";
+    const activeResolutionLabel = isVideoMode ? (generationPreferences.video?.quality || capabilityProfile?.resolutions?.[0] || "智能").replace(/^(\d+)$/, "$1P") : (generationPreferences.image?.resolution || capabilityProfile?.imageOptions?.resolutions?.[0] || "智能").toUpperCase();
     const activeTriggerLabel = `${activeSizeLabel} · ${activeResolutionLabel}`;
     const activeCountIndex = Math.max(0, countOptions.findIndex((option) => option.value === selectedCount));
     /* 视频模式：参考方式、时长各自独立成一个工具条按钮 */

@@ -36,7 +36,10 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
             count: positiveInteger(config.count),
         },
     };
-    const summary = canvasImagePreferenceSummary(preferences, fixedSizeLabel);
+    const profile = canvasModelCapabilityProfile(config);
+    const summary = profile?.imageOptions?.sizeModes?.includes("ratio") && profile.imageOptions.resolutions?.length && !fixedSizeLabel
+        ? [compactSizeLabel(config.size || "auto"), (config.imageResolution || profile.imageOptions.resolutions[0]).toUpperCase(), (positiveInteger(config.count) || 1) + " 张"].join(" · ")
+        : canvasImagePreferenceSummary(preferences, fixedSizeLabel);
     const fullSummary = fixedSizeLabel ? `${fixedSizeLabel} · ${imageQualityLabel(preferences.image?.quality)} · ${preferences.image?.count || 1}张` : generationPreferenceSummary("image", preferences);
 
     const shellPlacement = (responsivePlacement as CanvasSettingsPopoverPlacement) || "topLeft";
@@ -56,7 +59,7 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
                 <PreferencePanel
                     capability="image"
                     preferences={preferences}
-                    capabilityProfile={canvasModelCapabilityProfile(config)}
+                    capabilityProfile={profile}
                     fixedSizeLabel={fixedSizeLabel}
                     compact={false}
                     showCount
