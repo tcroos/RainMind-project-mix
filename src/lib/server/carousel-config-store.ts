@@ -1,5 +1,7 @@
 import { readJsonDataFile, writeJsonDataFile } from "@/lib/server/data-adapter";
 
+import { ensurePostgresSchema, isPostgresDatabaseEnabled, postgresQuery } from "@/lib/server/database";
+
 const CAROUSEL_CONFIG_FILE = "carousel-config.json";
 
 /** 首页 Banner 轮播项：图片链接、跳转链接、左下角分类胶囊等 */
@@ -49,7 +51,14 @@ function normalizeConfig(input: unknown): CarouselConfig {
 
 /** 读取轮播配置：未配置时回退到默认三条 */
 export async function getCarouselConfig(): Promise<CarouselConfig> {
-    const stored = await readJsonDataFile<unknown>(CAROUSEL_CONFIG_FILE, null);
+    let stored: unknown;
+    if (isPostgresDatabaseEnabled()) {
+        await ensurePostgresSchema();
+        const result = await postgresQuery<{ carousel_config: unknown }>("SELECT carousel_config FROM app_settings WHERE id = 'default'");
+        stored = result.rows[0]?.carousel_config;
+    } else {
+        stored = await readJsonDataFile<unknown>(CAROUSEL_CONFIG_FILE, null);
+    }
     if (!stored) return { slides: DEFAULT_CAROUSEL_SLIDES };
     const config = normalizeConfig(stored);
     return config.slides.length ? config : { slides: DEFAULT_CAROUSEL_SLIDES };
@@ -58,6 +67,12 @@ export async function getCarouselConfig(): Promise<CarouselConfig> {
 /** 保存轮播配置（空数组 = 恢复默认） */
 export async function saveCarouselConfig(input: { slides: unknown[] }): Promise<CarouselConfig> {
     const config = normalizeConfig({ slides: Array.isArray(input.slides) ? input.slides : [] });
-    await writeJsonDataFile(CAROUSEL_CONFIG_FILE, config);
+    if (isPostgresDatabaseEnabled()) {
+        await ensurePostgresSchema();
+        const result = await postgresQuery("UPDATE app_settings SET carousel_config = $1::jsonb WHERE id = 'default' RETURNING id", [JSON.stringify(config)]);
+        if (!result.rows.length) throw new Error("缺少站点配置，轮播未保存");
+    } else {
+        await writeJsonDataFile(CAROUSEL_CONFIG_FILE, config);
+    }
     return config;
 }

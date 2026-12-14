@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { getObjectStorageRuntimeConfig } from "@/lib/server/object-storage-config";
+import { putObjectBytes } from "@/lib/server/object-storage-client";
+import { bannerKey } from "@/lib/server/banner-key";
 
 import { getCurrentUser } from "@/lib/auth/session";
 import { hasAdminPermission } from "@/lib/admin-permissions";
@@ -12,7 +13,6 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 轮播图最大 10MB
-const UPLOAD_DIR = path.join(process.cwd(), "public", "carousel", "uploads");
 const ALLOWED_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
 
 function extFromMime(mime: string): string {
@@ -53,10 +53,11 @@ export async function POST(request: Request) {
         else if (bytes.subarray(0, 3).toString() === "GIF") mime = "image/gif";
         if (!ALLOWED_MIME.has(mime)) return NextResponse.json({ error: "仅支持 PNG/JPEG/WebP/GIF 图片" }, { status: 400 });
 
-        await mkdir(UPLOAD_DIR, { recursive: true });
+        const storage = await getObjectStorageRuntimeConfig();
+        if (!storage.enabled) return NextResponse.json({ error: "请先启用共享对象存储" }, { status: 503 });
         const fileName = `${randomUUID()}${extFromMime(mime)}`;
-        await writeFile(path.join(UPLOAD_DIR, fileName), bytes);
-        const url = `/carousel/uploads/${fileName}`;
+        await putObjectBytes(storage, { key: bannerKey(storage.prefix, fileName), bytes, contentType: mime });
+        const url = `/api/carousel/media/${fileName}`;
 
         await safeRecordAuditLog({
             action: "admin.carousel.upload",
@@ -66,7 +67,7 @@ export async function POST(request: Request) {
         });
         return NextResponse.json({ url, bytes: bytes.length, mimeType: mime });
     } catch (error) {
-        console.error("Carousel upload failed", error);
-        return NextResponse.json({ error: error instanceof Error ? error.message : "上传失败" }, { status: 500 });
+        console.error("Carousel upload failed", error instanceof Error ? error.name : "unknown");
+        return NextResponse.json({ error: "轮播上传失败，请检查对象存储配置" }, { status: 500 });
     }
 }

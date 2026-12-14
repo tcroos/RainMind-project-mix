@@ -22,7 +22,7 @@ const SLIDES: Slide[] = [
 const AUTOPLAY_MS = 5000;
 const REQUEST_TIMEOUT_MS = 8000;
 
-const CACHE_KEY = "rainmind-carousel-slides";
+const CACHE_KEY = "rainmind-carousel-slides-v2";
 
 function subscribeToCarouselCache(onChange: () => void) {
     window.addEventListener("storage", onChange);
@@ -54,7 +54,9 @@ export function CreateBannerCarousel() {
     }, [cached]);
     const [serverSlides, setServerSlides] = useState<Slide[] | null>(null);
     const [requestFailed, setRequestFailed] = useState(false);
-    const slides = serverSlides ?? cachedSlides ?? (requestFailed ? SLIDES : []);
+    const [broken, setBroken] = useState<Set<string>>(() => new Set());
+    const source = serverSlides ?? cachedSlides ?? (requestFailed ? SLIDES : []);
+    const slides = source.filter(slide => slide?.image && !broken.has(slide.image));
     const [active, setActive] = useState(0);
     const pausedRef = useRef(false);
 
@@ -85,7 +87,7 @@ export function CreateBannerCarousel() {
     }, []);
 
     const count = slides.length;
-    const go = useCallback((next: number) => setActive(((next % count) + count) % count), [count]);
+    const go = useCallback((next: number) => setActive(count ? ((next % count) + count) % count : 0), [count]);
 
     useEffect(() => {
         if (count < 2) return;
@@ -95,6 +97,7 @@ export function CreateBannerCarousel() {
         return () => window.clearInterval(timer);
     }, [count]);
 
+    if (!count && source.length) return null;
     if (!count) {
         return <section className="mt-26 w-full sm:mt-26" aria-roledescription="carousel" aria-label="活动与推荐"><div className="relative mx-auto aspect-[16/7] w-full animate-pulse rounded-[14px] bg-[var(--surface-soft)] sm:aspect-[56/10]" /></section>;
     }
@@ -130,7 +133,11 @@ export function CreateBannerCarousel() {
                                 aria-hidden={offset !== 0}
                             >
                                 <Link href={slide.href || "#"} tabIndex={offset === 0 ? 0 : -1} className="relative block size-full" onClick={(event) => offset !== 0 && (event.preventDefault(), go(index))}>
-                                    <img src={slide.image} alt={slide.title} draggable={false} className="size-full object-cover" loading={index < 3 ? "eager" : "lazy"} decoding="async" />
+                                    <img onError={() => {
+                                        setBroken(previous => new Set(previous).add(slide.image));
+                                        setActive(0);
+                                        pausedRef.current = false;
+                                    }} src={slide.image} alt={slide.title} draggable={false} className="size-full object-cover" loading={index < 3 ? "eager" : "lazy"} decoding="async" />
                                     <span className={cn("pointer-events-none absolute inset-0 bg-black/40 transition-opacity duration-500", offset === 0 ? "opacity-0" : "opacity-100")} />
                                 </Link>
                             </div>

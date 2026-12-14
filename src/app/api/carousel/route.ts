@@ -7,5 +7,5 @@ export const dynamic = "force-dynamic";
 
 /** 公开读取首页轮播配置（无需登录） */
 export async function GET() {
-    return NextResponse.json({ config: await getCarouselConfig() });
+    return NextResponse.json({ config: await getCarouselConfig() }, { headers: { "Cache-Control": "no-store" } });
 }
