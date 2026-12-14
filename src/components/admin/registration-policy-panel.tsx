@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Button, Select } from "antd";
-import { parseRegistrationPolicy, type RegistrationPolicy } from "@/lib/registration-policy";
+import { Button, InputNumber, Select } from "antd";
+import { defaultSignupGuard, parseRegistrationPolicy, type RegistrationPolicy } from "@/lib/registration-policy";
 
 type Snapshot = { policy: RegistrationPolicy; revision: number };
 async function syncPolicy(change?: Snapshot): Promise<Snapshot> {
@@ -42,6 +42,7 @@ export function RegistrationPolicyPanel() {
         } finally { setBusy(false); }
     }
     if (!draft || !saved) return <p className="text-xs text-zinc-500">{error || "读取注册规则中…"}</p>;
+    const guard = draft.guard ?? defaultSignupGuard;
     const dirty = JSON.stringify(draft) !== JSON.stringify(saved.policy);
     return (
         <div className="grid min-w-0 gap-3 border-t border-zinc-200 pt-4 dark:border-zinc-800">
@@ -60,10 +61,25 @@ export function RegistrationPolicyPanel() {
                         value={draft[key]} onChange={(items: string[]) => setDraft({ ...draft, [key]: items })} />
                 </div>
             ))}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-500/15 pt-3">
+                <strong>注册人机验证</strong>
+                <Select aria-label="人机验证模式" disabled={busy} value={guard.mode} className="w-32"
+                    options={[{ value: "enforce", label: "启用验证" }, { value: "observe", label: "仅观察" }, { value: "off", label: "关闭" }]}
+                    onChange={mode => setDraft({ ...draft, guard: { ...guard, mode } })} />
+            </div>
+            <p className="text-xs leading-5 text-zinc-500">注册发码时验证。共享网络达到阈值后，提交注册时追加验证。清除 Cookie 会重置浏览器标识。</p>
+            {([["ipPerHour", "同一 IP 每小时注册达到（个）", 100], ["devicePerDay", "每浏览器 24 小时注册上限（个）", 100],
+                ["cooldownMinutes", "浏览器发码 5 次的限制窗口（分钟）", 1440]] as const).map(([key, label, max]) =>
+                <label key={key} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    {label}
+                    <InputNumber aria-label={label} min={1} max={max} precision={0} disabled={busy} value={guard[key]}
+                        onChange={v => v !== null && setDraft({ ...draft, guard: { ...guard, [key]: v } })} />
+                </label>)}
+            <p className="text-xs text-zinc-500">每个邮箱每小时最多 5 次，间隔至少 60 秒。仅观察模式不会执行新增限制。</p>
             {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <span role="status" className="text-xs text-zinc-500">{dirty ? "规则尚未保存" : "当前版本 " + saved.revision}</span>
-                <Button size="small" disabled={!dirty} loading={busy} onClick={save}>单独保存邮箱规则</Button>
+                <Button size="small" disabled={!dirty} loading={busy} onClick={save}>保存注册规则</Button>
             </div>
         </div>
     );

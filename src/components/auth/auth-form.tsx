@@ -2,6 +2,7 @@
 
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
+import { useSignupChallenge } from "./signup-challenge";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, Gift, LockKeyhole, Mail, ShieldCheck, UserRound } from "lucide-react";
 import { App, Button, Checkbox, Input } from "antd";
@@ -66,6 +67,7 @@ export function AuthForm({
     const [referralCode, setReferralCode] = useState(initialReferralCode);
     const [policyAccepted, setPolicyAccepted] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const { challenge, element: signupChallenge, busy: verifying } = useSignupChallenge();
     const [sendingCode, setSendingCode] = useState(false);
     const isRegister = mode === "register";
     const disabled = isRegister && !registrationEnabled;
@@ -85,13 +87,14 @@ export function AuthForm({
         }
         setSubmitting(true);
         try {
-            const response = await fetch(isRegister ? "/api/auth/register" : "/api/auth/login", {
+            const send = (turnstileToken?: string) => fetch(isRegister ? "/api/auth/register" : "/api/auth/login", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     username,
                     email,
                     emailCode,
+                    turnstileToken,
                     password,
                     totpCode: !isRegister && mfaRequired ? totpCode : undefined,
                     referralCode: isRegister && !firstUser ? referralCode : undefined,
@@ -100,6 +103,11 @@ export function AuthForm({
                     installToken: firstUser ? installToken.trim() : undefined,
                 }),
             });
+            let response = await send();
+            if (isRegister && !firstUser && response.status === 428) {
+                const token = await challenge("signup_confirm");
+                response = await send(token);
+            }
             const payload = (await response.json()) as { user?: LocalUser; error?: string; mfaRequired?: boolean; securityNotice?: { networkChanged: boolean; deviceChanged: boolean } };
             if (!isRegister && payload.mfaRequired) {
                 setMfaRequired(true);
@@ -128,10 +136,11 @@ export function AuthForm({
     const sendEmailCode = async () => {
         setSendingCode(true);
         try {
+            const turnstileToken = await challenge("signup_code");
             const response = await fetch("/api/auth/email-code", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ purpose: "register", email }),
+                body: JSON.stringify({ purpose: "register", email, turnstileToken }),
             });
             const payload = (await response.json()) as { ok?: boolean; delivered?: boolean; error?: string };
             if (!response.ok || payload.ok !== true) throw new Error(payload.error || "验证码发送失败");
@@ -224,12 +233,13 @@ export function AuthForm({
                                 disabled={submitting || disabled}
                                 suffix={
                                     <button type="button" className="auth-code-button" disabled={sendingCode || submitting || disabled || !email.trim()} onClick={() => void sendEmailCode()}>
-                                        {sendingCode ? "发送中" : "获取验证码"}
+                                        {verifying ? "验证中" : sendingCode ? "发送中" : "获取验证码"}
                                     </button>
                                 }
                                 required
                             />
                         </label>
+                        {!firstUser && signupChallenge}
                     </div>
                 ) : null}
 
@@ -325,7 +335,7 @@ export function AuthForm({
                     size="large"
                     block
                     loading={submitting}
-                    disabled={disabled || !installTokenReady}
+                    disabled={disabled || !installTokenReady || sendingCode || verifying}
                     icon={<ArrowRight className="size-4" />}
                     iconPlacement="end"
                 >
