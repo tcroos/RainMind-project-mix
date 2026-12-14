@@ -235,6 +235,7 @@ export function CreativeResultStack({
                 <CreativeImageLightbox
                     items={readySlots.map((slot, index): LightboxItem => ({
                         url: slot.url,
+                        previewUrl: imagePreviewUrl(slot.url, STACK_IMAGE_WIDTH),
                         title: slot.asset.title || `生成结果 ${index + 1}`,
                         width: slot.asset.width,
                         height: slot.asset.height,

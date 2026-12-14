@@ -8,6 +8,7 @@ import { imagePreviewUrl } from "@/lib/media-image-url";
 
 export type LightboxItem = {
     url: string;
+    previewUrl?: string;
     title: string;
     width?: number;
     height?: number;
@@ -50,9 +51,8 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
     const [index, setIndex] = useState(initialIndex);
     const [zoom, setZoom] = useState(1);
     const [infoOpen, setInfoOpen] = useState(true);
-    // 双缓冲背景：记录已加载的模糊图，切图时新图没好之前保留上一张背景，避免"模糊直接消失"
-    const [loadedBg, setLoadedBg] = useState<Set<string>>(() => new Set());
-    const [lastGoodBg, setLastGoodBg] = useState<string>("");
+    const [loadedUrl, setLoadedUrl] = useState("");
+    const [failedUrl, setFailedUrl] = useState("");
     const item = items[index] || items[0];
 
     const go = useCallback((dir: number) => {
@@ -60,23 +60,7 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
         setZoom(1);
     }, [items.length]);
 
-    // 预加载相邻一张的大图和模糊图，切换时不再现加载卡顿
-    useEffect(() => {
-        if (items.length < 2) return;
-        const neighbors = [items[(index + 1) % items.length], items[(index - 1 + items.length) % items.length]];
-        for (const it of neighbors) {
-            if (!it) continue;
-            const bg = new Image();
-            bg.src = imagePreviewUrl(it.url, 80);
-            const big = new Image();
-            big.src = imagePreviewUrl(it.url, 1920);
-        }
-    }, [index, items]);
-
-    const [container, setContainer] = useState<HTMLElement | null>(null);
-    useEffect(() => {
-        setContainer(document.getElementById("workspace-content") || document.body);
-    }, []);
+    const container = typeof document === "undefined" ? null : document.getElementById("workspace-content") || document.body;
 
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
@@ -89,7 +73,8 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
     }, [onClose, go, items.length]);
 
     const largeUrl = imagePreviewUrl(item.url, 1920);
-    const blurUrl = imagePreviewUrl(item.url, 80);
+    const smallUrl = item.previewUrl || imagePreviewUrl(item.url, 720);
+    const showPreview = smallUrl !== largeUrl && loadedUrl !== largeUrl;
     const format = formatLabel(item.url, item.mimeType);
     const ratio = ratioLabel(item.width, item.height);
     const stop = (e: React.MouseEvent) => e.stopPropagation();
@@ -98,21 +83,7 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
 
     return createPortal(
         <div className="absolute inset-0 z-[1000] overflow-hidden" role="dialog" aria-modal="true" aria-label="图片预览" onClick={onClose}>
-            {/* 背景：新模糊图加载好之前保留上一张，绝不出现"背景消失"的空档 */}
-            <img
-                src={blurUrl}
-                alt=""
-                aria-hidden
-                onLoad={() => {
-                    setLoadedBg((prev) => (prev.has(blurUrl) ? prev : new Set(prev).add(blurUrl)));
-                    setLastGoodBg(blurUrl);
-                }}
-                className={`pointer-events-none absolute inset-0 size-full scale-110 object-cover blur-2xl transition-opacity duration-300 ${loadedBg.has(blurUrl) ? "opacity-100" : "opacity-0"}`}
-            />
-            {!loadedBg.has(blurUrl) && lastGoodBg ? (
-                <img src={lastGoodBg} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover blur-2xl" />
-            ) : null}
-            <div className="pointer-events-none absolute inset-0 bg-[var(--surface-canvas)]/55 dark:bg-black/50" aria-hidden />
+            <div className="pointer-events-none absolute inset-0 bg-black/85" aria-hidden />
 
             {/* 右上：下载 / 关闭 */}
             <div className="absolute right-5 top-4 z-30 flex gap-2" onClick={stop}>
@@ -156,7 +127,9 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
                     {items.length > 1 ? (
                         <button type="button" onClick={() => go(-1)} className="absolute -left-13 z-20 grid size-10 place-items-center rounded-full border border-[var(--hairline)] bg-[var(--surface-panel)]/85 text-[var(--ink-1)] shadow-md backdrop-blur-md transition hover:bg-[var(--surface-panel)]" aria-label="上一张"><ChevronLeft className="size-6" /></button>
                     ) : null}
-                    <img src={largeUrl} alt={item.title} className="max-h-[calc(100dvh-11rem)] max-w-full rounded-md object-contain shadow-2xl" style={{ transform: `scale(${zoom})` }} onClick={onClose} />
+                    {showPreview && <img src={smallUrl} alt={item.title} className="max-h-[calc(100dvh-11rem)] max-w-full rounded-md object-contain" style={{ transform: `scale(${zoom})` }} onClick={onClose} />}
+                    {failedUrl === largeUrl && <span role="status" className="absolute inset-x-0 bottom-1 text-center text-sm text-white">大图加载失败</span>}
+                    <img key={largeUrl} hidden={showPreview} fetchPriority="high" decoding="async" onLoad={() => { setLoadedUrl(largeUrl); setFailedUrl(""); }} onError={() => setFailedUrl(largeUrl)} src={largeUrl} alt={showPreview ? "" : item.title} className="max-h-[calc(100dvh-11rem)] max-w-full rounded-md object-contain shadow-2xl" style={{ transform: `scale(${zoom})` }} onClick={onClose} />
                     {items.length > 1 ? (
                         <button type="button" onClick={() => go(1)} className="absolute -right-13 z-20 grid size-10 place-items-center rounded-full border border-[var(--hairline)] bg-[var(--surface-panel)]/85 text-[var(--ink-1)] shadow-md backdrop-blur-md transition hover:bg-[var(--surface-panel)]" aria-label="下一张"><ChevronRight className="size-6" /></button>
                     ) : null}
@@ -170,7 +143,7 @@ export function CreativeImageLightbox({ items, initialIndex = 0, onClose }: { it
                     <div className="hide-scrollbar flex max-w-[80vw] items-center gap-2 overflow-x-auto rounded-xl border border-[var(--hairline)] bg-[var(--surface-panel)]/80 px-3 py-2 backdrop-blur-md">
                         {items.map((it, i) => (
                             <button key={`${it.url}-${i}`} type="button" onClick={() => { setIndex(i); setZoom(1); }} className={`size-16 shrink-0 overflow-hidden rounded-lg border-2 transition ${i === index ? "border-[var(--brand-500)] shadow-lg" : "border-transparent opacity-55 hover:opacity-100"}`} aria-label={`查看第 ${i + 1} 张`}>
-                                <img src={imagePreviewUrl(it.url, 200)} alt="" loading="lazy" className="size-full object-cover" />
+                                <img src={it.previewUrl || imagePreviewUrl(it.url, 200)} fetchPriority="low" alt="" loading="lazy" className="size-full object-cover" />
                             </button>
                         ))}
                     </div>
