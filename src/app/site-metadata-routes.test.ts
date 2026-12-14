@@ -43,11 +43,11 @@ describe("site metadata routes", () => {
         ]);
     });
 
-    it("routes the web manifest icon through the backend-controlled favicon", async () => {
+    it("uses the configured browser icon in the web manifest", async () => {
         const result = await manifest();
 
         expect(result.name).toBe("自定义站点");
-        expect(result.icons).toEqual([{ src: "/favicon.ico", sizes: "any", purpose: "any" }]);
+        expect(result.icons).toEqual([{ src: "https://cdn.example.com/favicon.ico", sizes: "any", purpose: "any" }]);
     });
 
     it("rewrites the reserved favicon path to the dynamic site icon route before static files", async () => {
@@ -76,11 +76,11 @@ describe("site metadata routes", () => {
         expect(response.headers.get("location")).toBe("/icon.svg");
     });
 
-    it("falls back to the infinite-evolution icon when favicon points back to itself", async () => {
+    it("falls back to the bundled brand icon when favicon points back to itself", async () => {
         mocks.getPublicSiteSettings.mockResolvedValue({ title: "默认站点", iconUrl: "/favicon.ico", logoUrl: "/logo.svg" });
 
         const response = await favicon(new Request("http://localhost:3000/api/site-icon"));
 
-        expect(response.headers.get("location")).toBe("/icon.svg");
+        expect(response.headers.get("location")).toBe("/rainmind-tab-mark-v2.png");
     });
 });

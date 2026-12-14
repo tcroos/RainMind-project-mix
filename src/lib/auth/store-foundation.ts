@@ -86,8 +86,8 @@ export const DEFAULT_USER_POINTS = 0;
 export const DEFAULT_MODEL_POINT_COST_KEY = "__default__";
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
     title: "RainMind",
-    logoUrl: "/logo.svg",
-    iconUrl: "/icon.svg",
+    logoUrl: "/rainmind-brand-mark.png",
+    iconUrl: "/rainmind-tab-mark-v2.png",
     contactImageUrl: "",
     featureCardUrls: { ...DEFAULT_FEATURE_CARD_URLS },
     seoTitle: "RainMind",

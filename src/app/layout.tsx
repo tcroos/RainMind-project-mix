@@ -76,11 +76,8 @@ export default async function RootLayout({
             <head>
                 <script id="site-bootstrap" type="application/json" nonce={nonce} dangerouslySetInnerHTML={{ __html: serializeStructuredData(siteBootstrap) }} />
                 <link rel="icon" href={iconHref} />
-                <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-                <link rel="icon" type="image/png" sizes="48x48" href="/icon-48.png" />
-                <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
                 <link rel="shortcut icon" href={iconHref} />
-                <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
+                <link rel="apple-touch-icon" href={iconHref} />
             </head>
             <body
                 className="bg-background text-foreground antialiased"
