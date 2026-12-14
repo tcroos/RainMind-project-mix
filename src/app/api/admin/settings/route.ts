@@ -14,6 +14,7 @@ import { invalidatePublicSiteSettings } from "@/lib/server/site-metadata";
 import { channelProtocolValidationErrors } from "@/lib/channel-protocol-registry";
 import { hasAllAdminPermissions, hasAnyAdminPermission, type AdminPermission } from "@/lib/admin-permissions";
 import { applyLogicalModelCapabilityEdits } from "@/lib/admin-model-capability";
+import { getRegistrationPolicy } from "@/lib/server/registration-policy-store";
 
 export const runtime = "nodejs";
 
@@ -40,7 +41,12 @@ export async function PATCH(request: Request) {
         const patch: Partial<AuthSettings> = {};
         if (body.site) patch.site = body.site;
         if (typeof body.registrationEnabled === "boolean") patch.registrationEnabled = body.registrationEnabled;
-        if (typeof body.emailRegistrationEnabled === "boolean") patch.emailRegistrationEnabled = body.emailRegistrationEnabled;
+        if (typeof body.emailRegistrationEnabled === "boolean") {
+            if (!body.emailRegistrationEnabled && currentSettings.emailRegistrationEnabled && (await getRegistrationPolicy()).policy.mode === "enforce") {
+                throw new AuthInputError("请先关闭注册邮箱范围限制，再关闭邮箱注册");
+            }
+            patch.emailRegistrationEnabled = body.emailRegistrationEnabled;
+        }
         if (typeof body.freeDailyPointsEnabled === "boolean") patch.freeDailyPointsEnabled = body.freeDailyPointsEnabled;
         if (typeof body.freeDailyPoints === "number") patch.freeDailyPoints = body.freeDailyPoints;
         if (body.mail) patch.mail = body.mail;

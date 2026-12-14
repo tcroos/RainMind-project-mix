@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { formatAccountId } from "@/lib/account-id";
 import { BillingInputError } from "@/lib/server/billing-errors";
 import { lockAuthMutation } from "@/lib/server/auth-mutation-lock";
+import { checkSignupEmail } from "@/lib/server/registration-policy-store";
 import { createPostgresRepositories, ensurePostgresSchema, isPostgresDatabaseEnabled, withPostgresTransaction } from "@/lib/server/database";
 import { assertInstallToken, InstallTokenError } from "@/lib/server/install-token";
 import { adjustPermanentPointsInAuthDb, adjustPermanentPointsInPostgresTransaction, walletClock } from "@/lib/server/points-wallet-service";
@@ -52,6 +53,7 @@ export async function createUser(input: { username: string; email?: string; emai
             const settings = await readPostgresAuthSettings(client);
             if ((await repos.users.count()) === 0) throw new AuthInputError("请先通过安装向导创建管理员", 503);
             if (!settings.registrationEnabled) throw new AuthInputError("注册已关闭");
+            await checkSignupEmail(client, settings.emailRegistrationEnabled ? email : "", "signup");
             if (!input.policyAccepted) throw new AuthInputError("请先阅读并同意服务条款和隐私政策");
             if (settings.emailRegistrationEnabled && !email) throw new AuthInputError("请填写邮箱地址");
             assertNoIdentityConflict(await repos.users.findIdentityConflict({ username, email: email || undefined }), username, email);
@@ -364,7 +366,9 @@ export async function createEmailVerificationCode(input: { purpose: EmailCodePur
             const now = new Date();
 
             if (input.purpose === "register") {
+                if (!settings.registrationEnabled) throw new AuthInputError("注册已关闭");
                 if (!settings.emailRegistrationEnabled) throw new AuthInputError("当前未开启邮箱注册");
+                await checkSignupEmail(client, email, "code");
                 if (await repos.users.getByEmail(email)) throw new AuthInputError("邮箱已被注册");
             }
             if (input.purpose === "email-change") {
