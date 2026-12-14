@@ -1,5 +1,6 @@
 "use client";
 
+import { TransferPreview } from "@/components/transfer-preview";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { BriefcaseBusiness, ChevronRight, CircleCheck, CircleX, Clock3, Globe2, Image as ImageIcon, ListChecks, Music2, Palette, Plus, RefreshCw, Star, Video } from "lucide-react";
@@ -62,7 +63,7 @@ export function NodeContent(props: NodeContentRendererProps) {
     } else if (props.isBatchRoot) {
         content = <ImageNodeContent {...props} />;
     } else if (props.node.metadata?.status === "loading") {
-        content = <LoadingContent theme={props.theme} uploading={props.node.metadata.uploadState === "uploading"} />;
+        content = <TransferPreview taskId={task?.taskId}><LoadingContent theme={props.theme} uploading={props.node.metadata.uploadState === "uploading"} /></TransferPreview>;
     } else if (props.node.metadata?.status === "error") {
         content = <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} taskId={task?.taskId} />;
     } else if (props.node.metadata?.status === "needs_review") {

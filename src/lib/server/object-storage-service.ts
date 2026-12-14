@@ -55,7 +55,11 @@ export async function persistExternalMediaIfEnabled(input: ExternalMediaWriteInp
             externalSyncedAt: syncedAt,
         });
         if (registration.type === "image") {
-            enqueueWarmImagePreview(() => ensureImagePreviewVariant(config, objectKey, 320, registration.scope));
+            enqueueWarmImagePreview(async () => {
+                if (process.env.RAINMIND_WARM_VARIANTS !== "on") return ensureImagePreviewVariant(config, objectKey, 320, registration.scope);
+                const source = await getObjectBytes(config, objectKey);
+                for (const width of [256, 640]) await ensureImagePreviewVariant(config, objectKey, width, registration.scope, undefined, source);
+            });
         }
         return registration;
     } catch (error) {
@@ -183,11 +187,11 @@ async function createObjectImagePreviewReadUrl(config: ObjectStorageRuntimeConfi
     }
 }
 
-async function ensureImagePreviewVariant(config: ObjectStorageRuntimeConfig, objectKey: string, width: number, scope?: LocalMediaRegistration["scope"], signal?: AbortSignal) {
+async function ensureImagePreviewVariant(config: ObjectStorageRuntimeConfig, objectKey: string, width: number, scope?: LocalMediaRegistration["scope"], signal?: AbortSignal, original?: Buffer) {
     const key = `${objectKey}${PREVIEW_MARKER}/webp-${width}.webp`;
     await runImageVariantTaskOnce(`object:${objectStorageConfigIdentity(config)}:${key}`, () => withImageTranscodePermit(async () => {
         if (signal ? await objectExists(config, key, signal) : await objectExists(config, key)) return;
-        const source = signal ? await getObjectBytes(config, objectKey, signal) : await getObjectBytes(config, objectKey);
+        const source = original ?? (signal ? await getObjectBytes(config, objectKey, signal) : await getObjectBytes(config, objectKey));
         const bytes = await sharp(source, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error" }).rotate().resize({ width, withoutEnlargement: true, fit: "inside" }).webp({ quality: 82, effort: 4 }).toBuffer();
         await putObjectBytes(config, { key, bytes, contentType: "image/webp", cacheControl: scope === "generation" ? IMMUTABLE_GENERATION_CACHE_CONTROL : PRIVATE_REFERENCE_CACHE_CONTROL });
     }));

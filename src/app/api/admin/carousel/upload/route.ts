@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import sharp from "sharp";
 import { randomUUID } from "node:crypto";
 import { getObjectStorageRuntimeConfig } from "@/lib/server/object-storage-config";
 import { putObjectBytes } from "@/lib/server/object-storage-client";
@@ -57,6 +58,15 @@ export async function POST(request: Request) {
         if (!storage.enabled) return NextResponse.json({ error: "请先启用共享对象存储" }, { status: 503 });
         const fileName = `${randomUUID()}${extFromMime(mime)}`;
         await putObjectBytes(storage, { key: bannerKey(storage.prefix, fileName), bytes, contentType: mime });
+        if (mime !== "image/gif") {
+            const key = bannerKey(storage.prefix, fileName);
+            for (const width of [800, 1600]) {
+                try {
+                    const webp = await sharp(bytes, { limitInputPixels: 36000000 }).rotate().resize({ width, withoutEnlargement: true }).webp({ quality: 83 }).toBuffer();
+                    await putObjectBytes(storage, { key: key + "." + width + ".webp", bytes: webp, contentType: "image/webp" });
+                } catch { break; } // 原图仍可用
+            }
+        }
         const url = `/api/carousel/media/${fileName}`;
 
         await safeRecordAuditLog({

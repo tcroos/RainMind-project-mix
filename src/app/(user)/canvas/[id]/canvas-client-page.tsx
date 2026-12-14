@@ -1287,7 +1287,7 @@ function VozebProCanvasPage() {
                     width="auto"
                     styles={{ body: { padding: 0, display: "flex", justifyContent: "center", alignItems: "center", maxHeight: "80vh" } }}
                 >
-                    {previewNode?.metadata?.content ? <img key={previewNode.id} src={imagePreviewUrl(previewNode.metadata.content, 1920)} alt={previewNode.title || "图片"} style={{ maxWidth: "100%", maxHeight: "80vh", objectFit: "contain" }} /> : null}
+                    {previewNode?.metadata?.content ? <CanvasPreview key={previewNode.id + previewNode.metadata.content} source={previewNode.metadata.content} alt={previewNode.title || "图片"} /> : null}
                 </Modal>
 
                 <Modal
@@ -1344,4 +1344,16 @@ function pauseCanvasVideos() {
     document.querySelectorAll<HTMLVideoElement>("[data-canvas-video]").forEach((video) => {
         if (!video.paused) video.pause();
     });
+}
+
+function CanvasPreview({ source, alt }: { source: string; alt: string }) {
+    const [ready, setReady] = useState(false);
+    const [fallback, setFallback] = useState(false);
+    const large = fallback ? source : imagePreviewUrl(source, 1920);
+    const small = imagePreviewUrl(source, 640);
+    const style = { maxWidth: "100%", maxHeight: "80vh", objectFit: "contain" } as const;
+    return <>
+        {!ready && small !== large && <img src={small} alt="" style={style} />}
+        <img src={large} fetchPriority="high" decoding="async" alt={alt} onError={() => setFallback(true)} onLoad={() => setReady(true)} style={{ ...style, position: !ready && small !== large ? "absolute" : "relative" }} />
+    </>;
 }

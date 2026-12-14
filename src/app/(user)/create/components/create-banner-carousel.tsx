@@ -48,6 +48,8 @@ export function CreateBannerCarousel() {
     }, [cached]);
     const [serverSlides, setServerSlides] = useState<Slide[] | null>(null);
     const [requestFailed, setRequestFailed] = useState(false);
+    const [originals, setOriginals] = useState<Set<string>>(() => new Set());
+    const [prefetch, setPrefetch] = useState(false);
     const [broken, setBroken] = useState<Set<string>>(() => new Set());
     const source = serverSlides ?? (requestFailed ? cachedSlides : null) ?? [];
     const slides = source.filter(slide => slide?.image && !broken.has(slide.image));
@@ -114,13 +116,23 @@ export function CreateBannerCarousel() {
                         /* 折叠式（对齐 Seko 实测）：中间卡正对，左右卡 rotateY(20°) 并向内平移，
                          * 外侧边缘正好贴住容器边缘，因此圆角完整可见；左右卡与中间卡同高、同宽。 */
                         const rotate = -offset * 20;
+                        const optimize = slide.image.startsWith("/api/carousel/media/") && !slide.image.endsWith(".gif") && !originals.has(slide.image);
                         const image = (
                             <>
-                                <img onError={() => {
+                                {(visible || prefetch) && <img
+                                    fetchPriority={offset === 0 ? "high" : "low"}
+                                    srcSet={optimize ? slide.image + ".800.webp 800w, " + slide.image + ".1600.webp 1600w" : undefined}
+                                    sizes={optimize ? "(max-width: 640px) 78vw, 42vw" : undefined}
+                                    onLoad={() => { if (offset === 0) setPrefetch(true); }}
+                                    onError={() => {
+                                    if (optimize) {
+                                        setOriginals(previous => new Set(previous).add(slide.image));
+                                        return;
+                                    }
                                     setBroken(previous => new Set(previous).add(slide.image));
                                     setActive(0);
                                     pausedRef.current = false;
-                                }} src={slide.image} alt={slide.title} draggable={false} className="size-full object-cover" loading={index < 3 ? "eager" : "lazy"} decoding="async" />
+                                }} src={slide.image} alt={slide.title} draggable={false} className="size-full object-cover" loading={visible ? "eager" : "lazy"} decoding="async" />}
                                 <span className={cn("pointer-events-none absolute inset-0 bg-black/40 transition-opacity duration-500", offset === 0 ? "opacity-0" : "opacity-100")} />
                             </>
                         );

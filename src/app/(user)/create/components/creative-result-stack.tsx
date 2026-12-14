@@ -1,5 +1,6 @@
 "use client";
 
+import { TransferPreview } from "@/components/transfer-preview";
 import { ChevronUp, Clapperboard, Download, Layers, Maximize2, PenLine, Sparkles, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 
@@ -288,7 +289,7 @@ export function CreativeGenerationRunning({
     const slots = buildCreativeStackSlots({ assets: mode === "image" ? outputAssets : [], run, fallbackRatio: ratioText, running: true, expectedCount: count });
     if (slots.length <= 1) {
         const finishing = slots[0]?.kind === "ready";
-        return <CreativeSinglePendingCard ratio={slots[0]?.ratio || skeleton.ratio} running={finishing ? { ...running, progressText: "正在整理结果" } : running} />;
+        return <CreativeSinglePendingCard runId={finishing ? undefined : run?.id} ratio={slots[0]?.ratio || skeleton.ratio} running={finishing ? { ...running, progressText: "正在整理结果" } : running} />;
     }
     return (
         <div data-testid="creative-generation-waiting" className="mb-1 w-full min-w-0">
@@ -298,14 +299,14 @@ export function CreativeGenerationRunning({
 }
 
 /** 单张生成中：与单张结果同量级的占位卡 */
-export function CreativeSinglePendingCard({ ratio, running }: { ratio: number; running: CreativeStackRunningInfo }) {
+export function CreativeSinglePendingCard({ ratio, running, runId }: { runId?: string; ratio: number; running: CreativeStackRunningInfo }) {
     const now = useNow(true);
     const progress = useRunningProgress(running, now);
     const size = creativeSinglePendingSize(ratio);
     return (
         <div data-testid="creative-generation-waiting" className={styles.root}>
             <div data-testid="creative-single-pending" className={cn(styles.card, "relative")} style={{ position: "relative", width: `min(${size.width}px, 100%)`, aspectRatio: `${size.width} / ${size.height}` }}>
-                {progress ? <PendingContent progress={progress} label="本张" /> : null}
+                <TransferPreview taskId={runId}>{progress ? <PendingContent progress={progress} label="本张" /> : null}</TransferPreview>
             </div>
         </div>
     );
@@ -511,7 +512,7 @@ function SlotContent({ slot, progress, decorative = false, compact = false, inde
         );
     }
     if (!progress) return <div className={styles.pending} />;
-    return <PendingContent progress={progress} decorative={decorative} compact={compact} reserveBadge={reserveBadge} label={index !== undefined ? `第 ${index + 1} 张` : "本批次"} />;
+    return <TransferPreview taskId={slot.runId} index={slot.previewIndex}><PendingContent progress={progress} decorative={decorative} compact={compact} reserveBadge={reserveBadge} label={index !== undefined ? `第 ${index + 1} 张` : "本批次"} /></TransferPreview>;
 }
 
 function PendingContent({ progress, decorative = false, compact = false, reserveBadge = false, label }: { progress: NonNullable<RunningProgress>; decorative?: boolean; compact?: boolean; reserveBadge?: boolean; label: string }) {

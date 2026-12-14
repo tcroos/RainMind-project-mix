@@ -11,7 +11,7 @@ import { parseCreativeAspectRatio } from "./creative-asset-layout";
 export type CreativeStackSlot =
     | { kind: "ready"; key: string; asset: CreativeAsset; url: string; ratio: number }
     | { kind: "failed"; key: string; ratio: number; error?: string }
-    | { kind: "pending"; key: string; ratio: number };
+    | { kind: "pending"; runId?: string; previewIndex?: number; key: string; ratio: number };
 
 export type CreativeGenerationStage = "queued" | "generating" | "finishing" | "paused";
 
@@ -94,7 +94,7 @@ export function buildCreativeStackSlots({
 
     const total = Math.max(expectedCount || 0, readySlots.length + failedCount);
     const pendingCount = running ? Math.max(0, total - readySlots.length - failedCount) : 0;
-    const pendingSlots: CreativeStackSlot[] = Array.from({ length: pendingCount }, (_, index) => ({ kind: "pending", key: `pending-${index}`, ratio: baseRatio }));
+    const pendingSlots: CreativeStackSlot[] = Array.from({ length: pendingCount }, (_, index) => ({ kind: "pending", ...(run?.id ? { runId: run.id, previewIndex: index } : {}), key: `pending-${index}`, ratio: baseRatio }));
     const failedSlots: CreativeStackSlot[] = failedErrors.map((error, index) => ({ kind: "failed", key: `failed-${index}`, ratio: baseRatio, error }));
     return [...readySlots, ...pendingSlots, ...failedSlots];
 }

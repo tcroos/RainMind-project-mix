@@ -122,7 +122,7 @@ function publicTask(task: NonNullable<Awaited<ReturnType<typeof getImageTask>>>)
         kind: task.kind,
         status: task.status,
         model: generationModelId(task.config),
-        result: task.result,
+        result: task.status === "success" ? task.result : undefined,
         error: task.error,
         canRetry: task.retryable === true,
     };
