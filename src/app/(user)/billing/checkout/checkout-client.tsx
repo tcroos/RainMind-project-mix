@@ -8,14 +8,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CreditSymbol, formatCreditAmount } from "@/constant/credits";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { createBillingOrder, createPaymentCheckout, listBillingCoupons, listBillingProducts, quoteBillingOrder, type BillingProduct, type BillingQuote, type PaymentCheckout, type UserCoupon } from "@/services/api/billing";
-import { openPaymentCheckoutWindow } from "./payment-checkout-window";
+import { openPaymentCheckoutWindow, safePaymentUrl } from "./payment-checkout-window";
+import { PaymentOrderStatus } from "../payment-order-status";
 
 const providers = [
     { label: "Stripe", value: "stripe", icon: CreditCard, description: "国际银行卡与数字钱包" },
     { label: "支付宝", value: "alipay", icon: Landmark, description: "支付宝安全支付" },
     { label: "微信支付", value: "wechat", icon: QrCode, description: "微信扫码支付" },
     { label: "PayPly", value: "payply", icon: WalletCards, description: "自定义支付接口" },
-    { label: "七相聚合支付", value: "qixiang", icon: Landmark, description: "微信 / 支付宝安全支付" },
+    { label: "在线支付", value: "qixiang", icon: Landmark, description: "微信支付 / 支付宝" },
     { label: "人工确认", value: "manual", icon: FileText, description: "线下转账或人工开通" },
 ] as const;
 
@@ -118,6 +119,12 @@ export function BillingCheckoutPage({ productId, returnTo = "" }: { productId: s
         try {
             const order = await createBillingOrder({ productId: product.id, provider, quantity, userCouponId: selectedCouponId || undefined });
             const result = await createPaymentCheckout(order.order.id, { provider, ...(provider === "qixiang" ? { method: paymentMethod } : {}) });
+            if (result.checkout.kind === "redirect") {
+                const url = safePaymentUrl(result.checkout.url);
+                if (!url) throw new Error("支付地址无效");
+                window.location.assign(url);
+                return;
+            }
             setCheckout(result.checkout);
         } catch (error) {
             message.error(error instanceof Error ? error.message : "创建支付订单失败");
@@ -395,17 +402,19 @@ export function BillingCheckoutPage({ productId, returnTo = "" }: { productId: s
                                 <span className="grid size-16 place-items-center rounded-2xl bg-[#eef2f7] text-[#52627a] dark:bg-[#66758e]/15 dark:text-[#d8dee8]">
                                     <CheckCircle2 className="size-8" />
                                 </span>
-                                <h2 className="mt-5 text-2xl font-semibold">支付订单已创建</h2>
+                                <h2 className="mt-5 text-2xl font-semibold">{checkout.kind === "qr" ? "扫码支付" : "支付订单已创建"}</h2>
                                 <p className="mt-2 text-sm text-stone-500 dark:text-stone-400">订单号 {checkout.orderNo}</p>
                                 {checkout.qrContent ? <QRCode className="mt-6" value={checkout.qrContent} size={190} /> : null}
-                                <div className="mt-7 grid w-full max-w-md gap-3 sm:grid-cols-2">
+                                {checkout.kind === "qr" ? (
+                                    <PaymentOrderStatus orderId={checkout.orderId} returnToWallet />
+                                ) : <div className="mt-7 grid w-full max-w-md gap-3 sm:grid-cols-2">
                                     <Button icon={<Copy className="size-4" />} onClick={() => copyText(checkout.qrContent || checkout.url || checkout.orderNo, "支付信息已复制")}>
                                         复制支付信息
                                     </Button>
                                     <Button type="primary" className="profile-primary-button" icon={<ExternalLink className="size-4" />} onClick={openCheckout}>
                                         {checkout.kind === "manual" ? "查看订单说明" : "前往支付"}
                                     </Button>
-                                </div>
+                                </div>}
                                 {returnTo ? (
                                     <Link href={returnTo} className="mt-5 text-sm font-semibold text-[#e2671f] hover:underline">
                                         支付完成后，返回刚才的创作

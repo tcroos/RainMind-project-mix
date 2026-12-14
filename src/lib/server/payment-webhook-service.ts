@@ -58,6 +58,7 @@ export async function processPaymentWebhook(input: { provider: string; rawBody: 
         throw new BillingInputError("支付回调事件编号已对应不同载荷", 409);
     }
     if (event.processedAt) {
+        if (provider === "qixiang" && event.error) throw new BillingInputError("支付通知未完成入账", 409);
         return { received: true, provider, eventId: parsed.eventId, eventType: parsed.eventType, duplicate: true, orderId, orderNo: parsed.orderNo };
     }
 

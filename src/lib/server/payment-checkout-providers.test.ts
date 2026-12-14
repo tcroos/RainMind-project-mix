@@ -47,6 +47,27 @@ const alipayPublicKey = alipayKeyPair.publicKey.export({ type: "spki", format: "
 describe("payment checkout providers", () => {
     beforeEach(() => vi.unstubAllGlobals());
 
+    it.each([
+        { method: "wxpay", device: "pc", kind: "qr" },
+        { method: "alipay", device: "jump", kind: "redirect" },
+    ])("uses the configured channel and presentation for $method", async ({ method, device, kind }) => {
+        const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => Response.json({
+            code: 1, trade_no: "trade-one", qrcode: "weixin://wxpay/bizpayurl?pr=fixture", payurl: "https://pay.example/checkout",
+        }));
+        vi.stubGlobal("fetch", fetchMock);
+        const result = await createProviderCheckout("qixiang", { ...order, currency: "CNY" }, { origin: "https://app.test", method }, {
+            ...config,
+            valuesByEnvName: { VOZEB_PRO_QIXIANG_PID: "5168", VOZEB_PRO_QIXIANG_KEY: "fixture-merchant-key" },
+        });
+        const request = new URLSearchParams(String(fetchMock.mock.calls[0][1].body));
+        expect(request.get("type")).toBe(method);
+        expect(request.get("device")).toBe(device);
+        expect(request.get("return_url")).toBe("https://app.test/wallet?orderId=order-one");
+        expect(result).toMatchObject({ kind, method });
+        expect(result.url).toBe(method === "alipay" ? "https://pay.example/checkout" : undefined);
+        expect(checkoutFromMetadata({ ...order, metadata: { checkout: checkoutMetadata(result) } }, "qixiang")?.method).toBe(method);
+    });
+
     it("uses a stable Stripe idempotency key for one local order", async () => {
         const fetchMock = vi.fn(async () => Response.json({ id: "cs_test_session", url: "https://checkout.stripe.test/session", expires_at: 4070908800 }));
         vi.stubGlobal("fetch", fetchMock);

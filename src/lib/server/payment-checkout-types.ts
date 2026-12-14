@@ -7,6 +7,7 @@ export type PaymentCheckoutResult = {
     orderId: string;
     orderNo: string;
     kind: PaymentCheckoutKind;
+    method?: "wxpay" | "alipay";
     url?: string;
     form?: PaymentForm;
     qrContent?: string;

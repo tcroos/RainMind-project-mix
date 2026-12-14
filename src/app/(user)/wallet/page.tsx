@@ -3,6 +3,7 @@ import { Suspense } from "react";
 
 import { scopeOfSectionParam } from "../profile/account-sections";
 import { AccountCenter } from "../profile/account-center";
+import { PaymentOrderStatus } from "../billing/payment-order-status";
 
 export const metadata = {
     title: "钱包",
@@ -15,11 +16,13 @@ export const metadata = {
 export default async function WalletPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
     const params = await searchParams;
     const section = Array.isArray(params.section) ? params.section[0] : params.section;
+    const orderId = typeof params.orderId === "string" ? params.orderId : "";
     if (scopeOfSectionParam(section) === "profile") {
         redirect(section === "overview" ? "/profile" : `/profile?section=${encodeURIComponent(section || "")}`);
     }
     return (
         <Suspense fallback={null}>
+            {orderId ? <PaymentOrderStatus orderId={orderId} /> : null}
             <AccountCenter scope="wallet" />
         </Suspense>
     );

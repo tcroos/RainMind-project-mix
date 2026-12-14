@@ -22,10 +22,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     const { id } = await context.params;
     try {
-        const body = await readOptionalJsonBody<{ provider?: unknown }>(request);
+        const body = await readOptionalJsonBody<{ provider?: unknown; method?: unknown }>(request);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new BillingInputError("支付参数格式不正确", 400);
+        if (body.method !== undefined && body.method !== "wxpay" && body.method !== "alipay") throw new BillingInputError("支付方式不正确", 400);
         const checkout = await createPaymentCheckoutForOrder(id, {
             userId: currentUser.id,
             provider: body.provider,
+            ...(body.method !== undefined ? { method: body.method } : {}),
             origin: request.nextUrl.origin,
         });
         await safeRecordAuditLog({

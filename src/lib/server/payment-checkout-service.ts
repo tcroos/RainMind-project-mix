@@ -19,7 +19,12 @@ export async function createPaymentCheckoutForOrder(orderId: string, options: Cr
         const provider = resolveCheckoutProvider(order.provider, options.provider);
         if (!isPaymentRuntimeProviderCheckoutReady(paymentConfig, provider)) throw new BillingInputError("该支付渠道未启用或配置不完整", 400);
         const existing = checkoutFromMetadata(order, provider);
-        if (existing) return existing;
+        if (existing) {
+            if (provider === "qixiang" && existing.method !== (options.method ?? "wxpay")) {
+                throw new BillingInputError("此订单已绑定支付方式，请重新下单", 409);
+            }
+            return existing;
+        }
 
         const checkout = await createProviderCheckout(provider, order, options, paymentConfig);
         const metadata = mergeMetadata(order.metadata, { checkout: checkoutMetadata(checkout) });

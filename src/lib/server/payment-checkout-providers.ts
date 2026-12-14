@@ -31,24 +31,31 @@ async function createQixiangCheckout(order: BillingOrderRecord, options: CreateP
         type: method,
         out_trade_no: order.orderNo,
         notify_url: getPaymentRuntimeEnv(paymentConfig, "VOZEB_PRO_QIXIANG_NOTIFY_URL") || `${origin}/api/billing/webhooks/qixiang`,
-        return_url: `${origin}/billing/success?orderId=${encodeURIComponent(order.id)}`,
+        return_url: `${origin}/wallet?orderId=${encodeURIComponent(order.id)}`,
         name: normalizeText(order.subject, "RainMind 订单", 120),
         money: qixiangYuan(order.amountCents),
         clientip: "127.0.0.1",
-        device: "jump",
+        device: method === "wxpay" ? "pc" : "jump",
     };
     params.sign = qixiangSign(params, qixiangKey(paymentConfig));
     params.sign_type = "MD5";
     const payload = await qixiangPostForm(qixiangApiUrl(paymentConfig, "checkout"), params);
     const code = Number(payload.code);
-    const url = normalizeOptionalText(payload.payurl, 2000);
-    if (code !== 1 || !url) throw new BillingInputError(normalizeText(payload.msg, "七相支付下单失败", 300), 502);
+    if (code !== 1) throw new BillingInputError("支付渠道暂时无法创建订单", 502);
+    const qrContent = method === "wxpay" ? normalizeOptionalText(payload.qrcode, 4000) : undefined;
+    const url = method === "alipay" ? normalizeOptionalText(payload.payurl, 2000) : undefined;
+    if (method === "wxpay" && (!qrContent || !/^(?:weixin:\/\/wxpay\/|https:\/\/)/i.test(qrContent))) {
+        throw new BillingInputError("微信支付未返回有效付款码", 502);
+    }
+    if (method === "alipay" && (!url || !/^https:\/\//i.test(url))) throw new BillingInputError("支付宝未返回有效支付地址", 502);
     return {
         provider: "qixiang",
         orderId: order.id,
         orderNo: order.orderNo,
-        kind: "redirect",
+        kind: method === "wxpay" ? "qr" : "redirect",
+        method,
         url,
+        qrContent,
         providerOrderId: normalizeOptionalText(payload.trade_no, 160) || order.orderNo,
         expiresAt: order.expiresAt,
     };
@@ -360,6 +367,7 @@ export function checkoutMetadata(checkout: PaymentCheckoutResult): JsonValue {
     return {
         provider: checkout.provider,
         kind: checkout.kind,
+        method: checkout.method || "",
         url: checkout.url || "",
         form: checkout.form || null,
         qrContent: checkout.qrContent || "",
@@ -384,6 +392,7 @@ export function checkoutFromMetadata(order: BillingOrderRecord, provider: string
         orderId: order.id,
         orderNo: order.orderNo,
         kind,
+        method: item.method === "wxpay" || item.method === "alipay" ? item.method : undefined,
         url: normalizeOptionalText(item.url, 2000),
         form: normalizePaymentForm(item.form),
         qrContent: normalizeOptionalText(item.qrContent, 4000),
