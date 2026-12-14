@@ -13,16 +13,10 @@ import { cn } from "@/lib/utils";
  */
 type Slide = { key: string; tag: string; title: string; subtitle?: string; image: string; href?: string; cta: string };
 
-const SLIDES: Slide[] = [
-    { key: "seedream-26", tag: "模型上新", title: "", image: "/carousel/seedream-2.6.webp", href: "/image", cta: "去生图" },
-    { key: "creator-alliance", tag: "生态活动", title: "", image: "/carousel/creator-alliance.jpg", href: "/community", cta: "了解详情" },
-    { key: "seedance-flash", tag: "极速生成", title: "", image: "/carousel/seedance-2.5-flash.jpg", href: "/video", cta: "去生视频" },
-];
-
 const AUTOPLAY_MS = 5000;
 const REQUEST_TIMEOUT_MS = 8000;
 
-const CACHE_KEY = "rainmind-carousel-slides-v2";
+const CACHE_KEY = "rainmind-carousel-slides-v3";
 
 function subscribeToCarouselCache(onChange: () => void) {
     window.addEventListener("storage", onChange);
@@ -55,7 +49,7 @@ export function CreateBannerCarousel() {
     const [serverSlides, setServerSlides] = useState<Slide[] | null>(null);
     const [requestFailed, setRequestFailed] = useState(false);
     const [broken, setBroken] = useState<Set<string>>(() => new Set());
-    const source = serverSlides ?? cachedSlides ?? (requestFailed ? SLIDES : []);
+    const source = serverSlides ?? (requestFailed ? cachedSlides : null) ?? [];
     const slides = source.filter(slide => slide?.image && !broken.has(slide.image));
     const [active, setActive] = useState(0);
     const pausedRef = useRef(false);
@@ -97,7 +91,7 @@ export function CreateBannerCarousel() {
         return () => window.clearInterval(timer);
     }, [count]);
 
-    if (!count && source.length) return null;
+    if (!count && (source.length || requestFailed)) return null;
     if (!count) {
         return <section className="mt-26 w-full sm:mt-26" aria-roledescription="carousel" aria-label="活动与推荐"><div className="relative mx-auto aspect-[16/7] w-full animate-pulse rounded-[14px] bg-[var(--surface-soft)] sm:aspect-[56/10]" /></section>;
     }
@@ -120,6 +114,16 @@ export function CreateBannerCarousel() {
                         /* 折叠式（对齐 Seko 实测）：中间卡正对，左右卡 rotateY(20°) 并向内平移，
                          * 外侧边缘正好贴住容器边缘，因此圆角完整可见；左右卡与中间卡同高、同宽。 */
                         const rotate = -offset * 20;
+                        const image = (
+                            <>
+                                <img onError={() => {
+                                    setBroken(previous => new Set(previous).add(slide.image));
+                                    setActive(0);
+                                    pausedRef.current = false;
+                                }} src={slide.image} alt={slide.title} draggable={false} className="size-full object-cover" loading={index < 3 ? "eager" : "lazy"} decoding="async" />
+                                <span className={cn("pointer-events-none absolute inset-0 bg-black/40 transition-opacity duration-500", offset === 0 ? "opacity-0" : "opacity-100")} />
+                            </>
+                        );
                         return (
                             <div
                                 key={slide.key}
@@ -132,14 +136,13 @@ export function CreateBannerCarousel() {
                                 style={{ left: "50%", transform: `translateX(calc(-50% + (${offset}) * var(--banner-shift))) rotateY(${rotate}deg)`, zIndex: offset === 0 ? 2 : 1 }}
                                 aria-hidden={offset !== 0}
                             >
-                                <Link href={slide.href || "#"} tabIndex={offset === 0 ? 0 : -1} className="relative block size-full" onClick={(event) => offset !== 0 && (event.preventDefault(), go(index))}>
-                                    <img onError={() => {
-                                        setBroken(previous => new Set(previous).add(slide.image));
-                                        setActive(0);
-                                        pausedRef.current = false;
-                                    }} src={slide.image} alt={slide.title} draggable={false} className="size-full object-cover" loading={index < 3 ? "eager" : "lazy"} decoding="async" />
-                                    <span className={cn("pointer-events-none absolute inset-0 bg-black/40 transition-opacity duration-500", offset === 0 ? "opacity-0" : "opacity-100")} />
-                                </Link>
+                                {offset !== 0 ? (
+                                    <button type="button" tabIndex={-1} className="relative block size-full cursor-pointer" onClick={() => go(index)}>{image}</button>
+                                ) : slide.href ? (
+                                    <Link href={slide.href} className="relative block size-full">{image}</Link>
+                                ) : (
+                                    <div className="relative size-full">{image}</div>
+                                )}
                             </div>
                         );
                     })}
