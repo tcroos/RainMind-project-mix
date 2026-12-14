@@ -6,7 +6,7 @@ import type { EmailCodePurpose } from "./store-types";
 
 export type PostgresEmailCodeConsumption = { ok: true } | { ok: false; error: EmailCodeAttemptError };
 
-export async function consumePostgresEmailCode(client: QueryExecutor, input: { purpose: EmailCodePurpose; email: string; code?: string; userId?: string }): Promise<PostgresEmailCodeConsumption> {
+export async function consumePostgresEmailCode(client: QueryExecutor, input: { purpose: EmailCodePurpose; email: string; code?: string; userId?: string; onVerified?: (id: string) => Promise<void> }): Promise<PostgresEmailCodeConsumption> {
     const code = typeof input.code === "string" ? input.code.trim() : "";
     if (!/^\d{6}$/.test(code)) throw new AuthInputError("请输入 6 位邮箱验证码");
 
@@ -33,6 +33,7 @@ export async function consumePostgresEmailCode(client: QueryExecutor, input: { p
         return { ok: false, error: new EmailCodeAttemptError("邮箱验证码不正确或已过期") };
     }
 
+    await input.onVerified?.(item.id);
     await emailCodes.updateAttempt(item.id, attempts, now.toISOString());
     return { ok: true };
 }

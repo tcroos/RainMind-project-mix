@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { formatAccountId } from "@/lib/account-id";
 import { BillingInputError } from "@/lib/server/billing-errors";
 import { lockAuthMutation } from "@/lib/server/auth-mutation-lock";
+import { recordSignupCode, completeSignup, type SignupProof } from "@/lib/server/signup-guard";
 import { checkSignupEmail } from "@/lib/server/registration-policy-store";
 import { createPostgresRepositories, ensurePostgresSchema, isPostgresDatabaseEnabled, withPostgresTransaction } from "@/lib/server/database";
 import { assertInstallToken, InstallTokenError } from "@/lib/server/install-token";
@@ -34,7 +35,7 @@ import { mutateAuthDb, readAuthDb, readPostgresAuthSettings } from "./store-repo
 import { publicUserFromAuthenticatedRecord, toPublicUser } from "./store-user-projection";
 import { type AuthDatabase, type EmailCodePurpose, type StoredUser, type UserRole, type UserStatus } from "./store-types";
 
-export async function createUser(input: { username: string; email?: string; emailCode?: string; displayName?: string; password: string; policyAccepted: boolean; referralCode?: string; referralSource?: string; referralClientIp?: string }) {
+export async function createUser(input: { signupProof?: SignupProof; username: string; email?: string; emailCode?: string; displayName?: string; password: string; policyAccepted: boolean; referralCode?: string; referralSource?: string; referralClientIp?: string }) {
     const referralCode = normalizeReferralCode(input.referralCode);
     if (referralCode && !isPostgresDatabaseEnabled()) throw new AuthInputError("邀请功能需要启用 PostgreSQL", 501);
     const username = normalizeUsername(input.username);
@@ -53,12 +54,16 @@ export async function createUser(input: { username: string; email?: string; emai
             const settings = await readPostgresAuthSettings(client);
             if ((await repos.users.count()) === 0) throw new AuthInputError("请先通过安装向导创建管理员", 503);
             if (!settings.registrationEnabled) throw new AuthInputError("注册已关闭");
-            await checkSignupEmail(client, settings.emailRegistrationEnabled ? email : "", "signup");
+            const guard = await checkSignupEmail(client, settings.emailRegistrationEnabled ? email : "", "signup");
+            if (!settings.emailRegistrationEnabled && guard?.mode === "enforce") throw new AuthInputError("请联系管理员启用邮箱注册", 503);
             if (!input.policyAccepted) throw new AuthInputError("请先阅读并同意服务条款和隐私政策");
             if (settings.emailRegistrationEnabled && !email) throw new AuthInputError("请填写邮箱地址");
             assertNoIdentityConflict(await repos.users.findIdentityConflict({ username, email: email || undefined }), username, email);
             if (settings.emailRegistrationEnabled) {
-                const consumed = await consumePostgresEmailCode(client, { purpose: "register", email, code: input.emailCode });
+                const consumed = await consumePostgresEmailCode(client, {
+                    purpose: "register", email, code: input.emailCode,
+                    onVerified: id => completeSignup(client, guard, input.signupProof, id),
+                });
                 if (!consumed.ok) return consumed;
             }
 
@@ -354,7 +359,7 @@ export async function authenticateUser(input: { username: string; password: stri
     return toPublicUser({ ...user, lastLoginAt: new Date().toISOString() }, db);
 }
 
-export async function createEmailVerificationCode(input: { purpose: EmailCodePurpose; email: string; userId?: string }) {
+export async function createEmailVerificationCode(input: { signupProof?: SignupProof; purpose: EmailCodePurpose; email: string; userId?: string }) {
     if (isPostgresDatabaseEnabled()) {
         const email = normalizeEmail(input.email);
         validateEmail(email);
@@ -365,11 +370,13 @@ export async function createEmailVerificationCode(input: { purpose: EmailCodePur
             const settings = await readPostgresAuthSettings(client);
             const now = new Date();
 
+            const codeId = randomUUID();
             if (input.purpose === "register") {
                 if (!settings.registrationEnabled) throw new AuthInputError("注册已关闭");
                 if (!settings.emailRegistrationEnabled) throw new AuthInputError("当前未开启邮箱注册");
-                await checkSignupEmail(client, email, "code");
+                const guard = await checkSignupEmail(client, email, "code");
                 if (await repos.users.getByEmail(email)) throw new AuthInputError("邮箱已被注册");
+                await recordSignupCode(client, guard, input.signupProof, codeId);
             }
             if (input.purpose === "email-change") {
                 if (!input.userId) throw new AuthInputError("请先登录");
@@ -383,7 +390,7 @@ export async function createEmailVerificationCode(input: { purpose: EmailCodePur
 
             await repos.emailCodes.deleteUnconsumed({ purpose: input.purpose, email, userId: input.userId });
             await repos.emailCodes.create({
-                id: randomUUID(),
+                id: codeId,
                 purpose: input.purpose,
                 email,
                 userId: input.userId,

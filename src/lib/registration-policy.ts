@@ -2,6 +2,18 @@ export type RegistrationPolicy = {
     mode: "off" | "observe" | "enforce";
     allowed: string[];
     blocked: string[];
+    guard?: SignupGuard;
+};
+
+export type SignupGuard = {
+    mode: "off" | "observe" | "enforce";
+    ipPerHour: number;
+    devicePerDay: number;
+    cooldownMinutes: number;
+};
+
+export const defaultSignupGuard: SignupGuard = {
+    mode: "off", ipPerHour: 3, devicePerDay: 2, cooldownMinutes: 30,
 };
 
 export const defaultRegistrationPolicy: RegistrationPolicy = {
@@ -25,11 +37,18 @@ export function cleanDomains(input: unknown): string[] {
 
 export function parseRegistrationPolicy(raw: unknown): RegistrationPolicy {
     if (!raw || typeof raw !== "object") throw new Error("邮箱规则格式错误");
-    const { mode, allowed, blocked } = raw as RegistrationPolicy;
+    const { mode, allowed, blocked, guard } = raw as RegistrationPolicy;
     if (mode !== "off" && mode !== "observe" && mode !== "enforce") throw new Error("请选择有效的注册模式");
-    const policy = { mode, allowed: cleanDomains(allowed), blocked: cleanDomains(blocked) };
+    const policy: RegistrationPolicy = { mode, allowed: cleanDomains(allowed), blocked: cleanDomains(blocked) };
     if (!policy.allowed.length) throw new Error("请至少保留一个允许的邮箱域名");
     if (policy.allowed.some(d => policy.blocked.includes(d))) throw new Error("相同域名不能同时允许和禁止");
+    if (guard !== undefined) {
+        if (!guard || !["off","observe","enforce"].includes(guard.mode)) throw new Error("请选择有效的人机验证模式");
+        const { ipPerHour, devicePerDay, cooldownMinutes } = guard;
+        if (![ipPerHour, devicePerDay, cooldownMinutes].every(v => Number.isSafeInteger(v) && v > 0) ||
+            ipPerHour > 100 || devicePerDay > 100 || cooldownMinutes > 1440) throw new Error("注册阈值须为 1 到 100，冷却时间须为 1 到 1440 分钟");
+        policy.guard = { mode: guard.mode, ipPerHour, devicePerDay, cooldownMinutes };
+    }
     return policy;
 }
 

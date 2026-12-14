@@ -4,7 +4,10 @@ import { readJsonBody } from "@/lib/auth/request";
 import { getCurrentUser } from "@/lib/auth/session";
 import { createEmailVerificationCode, getAuthSettings, isAuthInputError, type EmailCodePurpose } from "@/lib/auth/store";
 import { sendSmtpMail } from "@/lib/mail/smtp";
-import { checkEmailCodeRateLimit } from "@/lib/server/security";
+import { signupProof } from "@/lib/server/signup-guard";
+import { checkSignupEmail } from "@/lib/server/registration-policy-store";
+import { postgresQuery } from "@/lib/server/database";
+import { checkRateLimit, getClientIp, checkEmailCodeRateLimit } from "@/lib/server/security";
 
 export const runtime = "nodejs";
 
@@ -16,10 +19,18 @@ const purposeText: Record<EmailCodePurpose, string> = {
 
 export async function POST(request: Request) {
     try {
-        const body = await readJsonBody<{ purpose?: unknown; email?: unknown }>(request);
+        const body = await readJsonBody<{ purpose?: unknown; email?: unknown; turnstileToken?: string }>(request);
         const purpose = body.purpose === "email-change" || body.purpose === "password-reset" ? body.purpose : body.purpose === "register" ? body.purpose : null;
         if (!purpose) return NextResponse.json({ error: "验证码用途不正确" }, { status: 400 });
         const emailKey = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+        let proof;
+        if (purpose === "register") {
+            const ip = getClientIp(request);
+            const attempt = await checkRateLimit("signup-challenge:" + ip, { maxRequests: ip === "unknown" ? 600 : 30, windowMs: 60000 });
+            if (!attempt.allowed) return NextResponse.json({ error: "验证请求过于频繁，请稍后重试" }, { status: 429 });
+            const guard = await checkSignupEmail({ query: postgresQuery }, emailKey, "code");
+            proof = await signupProof(guard, request, ip, body.turnstileToken, "signup_code");
+        }
         const limit = await checkEmailCodeRateLimit(`email-code:${purpose}`, request, emailKey, { maxRequests: 5, windowMs: 60 * 60 * 1000, ipMaxRequests: 300 });
         if (!limit.allowed) return NextResponse.json({ error: "验证码发送过于频繁，请稍后重试", retryAfter: Math.ceil((limit.resetAt - Date.now()) / 1000) }, { status: 429 });
 
@@ -28,6 +39,7 @@ export async function POST(request: Request) {
 
         const issued = await createEmailVerificationCode({
             purpose,
+            signupProof: proof,
             email: typeof body.email === "string" ? body.email : "",
             userId: purpose === "email-change" ? currentUser?.id : undefined,
         });

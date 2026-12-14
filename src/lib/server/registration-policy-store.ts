@@ -1,3 +1,4 @@
+import { signupSchema, signupSiteKey } from "./signup-guard";
 import { AuthInputError } from "@/lib/auth/store-foundation";
 import { defaultRegistrationPolicy, parseRegistrationPolicy, registrationDecision, type RegistrationPolicy } from "@/lib/registration-policy";
 import { isPostgresDatabaseEnabled, postgresQuery, withPostgresTransaction, type QueryExecutor } from "@/lib/server/database";
@@ -30,7 +31,12 @@ export async function saveRegistrationPolicy(policy: RegistrationPolicy, revisio
         await db.query("CREATE TABLE IF NOT EXISTS public.vozeb_pro_registration_policy (revision integer PRIMARY KEY, policy jsonb NOT NULL, changed_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())");
         const latest = await getRegistrationPolicy(db);
         if (revision !== latest.revision) throw new AuthInputError("规则已被更新，请刷新后重试", 409);
-        if (policy.mode === "enforce") {
+        if (!policy.guard && latest.policy.guard) policy = { ...policy, guard: latest.policy.guard };
+        if (policy.guard && policy.guard.mode !== "off") {
+            signupSiteKey();
+            for (const sql of signupSchema.split(";")) if (sql.trim()) await db.query(sql);
+        }
+        if (policy.mode === "enforce" || policy.guard?.mode === "enforce") {
             const settings = await db.query("SELECT email_registration_enabled FROM app_settings LIMIT 1");
             if (!settings.rows[0]?.email_registration_enabled) throw new AuthInputError("请先启用邮箱注册并保存系统设置");
         }
@@ -43,9 +49,10 @@ export async function saveRegistrationPolicy(policy: RegistrationPolicy, revisio
 export async function checkSignupEmail(db: QueryExecutor, email: string, stage: "code" | "signup") {
     const { policy, revision } = await getRegistrationPolicy(db);
     const result = registrationDecision(policy, email);
-    if (result === "allow") return;
+    if (result === "allow") return policy.guard;
     console.info("Registration email policy", { revision, stage, result });
     if (result === "reject") {
         throw new AuthInputError("暂不支持该邮箱注册。请使用以下邮箱或联系管理员申请开通：" + policy.allowed.slice(0, 16).join("、"), 403);
     }
+    return policy.guard;
 }

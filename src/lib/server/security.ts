@@ -73,12 +73,12 @@ export function getClientIp(request: Request) {
     return normalizeForwardedIp(request.headers.get("x-real-ip")) || normalizeForwardedIp(request.headers.get("cf-connecting-ip")) || "unknown";
 }
 
-export async function checkAuthRateLimit(scope: string, request: Request, account: unknown, config: RateLimitConfig): Promise<AuthRateLimitResult> {
+export async function checkAuthRateLimit(scope: string, request: Request, account: unknown, config: RateLimitConfig, signedBrowserId?: string): Promise<AuthRateLimitResult> {
     const identities: Array<[AuthRateLimitDimension, string, RateLimitConfig]> = [];
     const ip = getClientIp(request);
     if (ip !== "unknown") identities.push(["ip", ip, config]);
     else identities.push(["global", "unknown-client", { ...config, maxRequests: config.maxRequests * 20 }]);
-    const device = authDeviceFingerprint(request);
+    const device = signedBrowserId || authDeviceFingerprint(request);
     const deviceIdentity = device || "anonymous";
     identities.push(["device", deviceIdentity, config]);
     const normalizedAccount = normalizeAuthIdentity(account);

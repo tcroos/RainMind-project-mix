@@ -89,7 +89,7 @@ function buildContentSecurityPolicy(nonce: string) {
         "font-src 'self' data: https:",
         `connect-src 'self' https:${isDev ? " http: ws: wss:" : ""}`,
         "worker-src 'self' blob:",
-        ["frame-src 'self'", studioOrigin()].filter(Boolean).join(" "),
+        ["frame-src 'self' https://challenges.cloudflare.com", studioOrigin()].filter(Boolean).join(" "),
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",

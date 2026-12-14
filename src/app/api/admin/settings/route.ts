@@ -42,8 +42,9 @@ export async function PATCH(request: Request) {
         if (body.site) patch.site = body.site;
         if (typeof body.registrationEnabled === "boolean") patch.registrationEnabled = body.registrationEnabled;
         if (typeof body.emailRegistrationEnabled === "boolean") {
-            if (!body.emailRegistrationEnabled && currentSettings.emailRegistrationEnabled && (await getRegistrationPolicy()).policy.mode === "enforce") {
-                throw new AuthInputError("请先关闭注册邮箱范围限制，再关闭邮箱注册");
+            if (!body.emailRegistrationEnabled && currentSettings.emailRegistrationEnabled) {
+                const { policy } = await getRegistrationPolicy();
+                if (policy.mode === "enforce" || policy.guard?.mode === "enforce") throw new AuthInputError("请先关闭注册邮箱范围限制和人机验证，再关闭邮箱注册");
             }
             patch.emailRegistrationEnabled = body.emailRegistrationEnabled;
         }
