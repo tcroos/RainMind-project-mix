@@ -107,6 +107,10 @@ describe("model routing config", () => {
         models[0].bindings[0].capabilityProfile = { aspectRatios: ["16:9"], resolutions: ["1K"], sizeFormat: "ratio" };
         const profile = resolveLogicalModelCapabilityProfile(models[0].bindings[0], "image", channels[0], "nano-banana-pro");
         expect(profile?.sizeFormat).toBe("ratio");
+        const saved = normalizeLogicalModelsConfig(models, channels);
+        expect(saved[0].bindings[0].capabilityProfile?.sizeFormat).toBe("ratio");
+        models[0].bindings[0].capabilityProfile = { imageOptions: { resolutions: ["1K", "2K"] } };
+        expect(normalizeLogicalModelsConfig(models, channels)[0].bindings[0].capabilityProfile?.imageOptions?.sizeModes).toEqual(["auto", "ratio"]);
         expect(resolveLogicalModelCapabilityProfile({ capabilityProfile: { sizeFormat: "pixels" } as never }, "image")?.sizeFormat).toBeUndefined();
     });
     it("removes missing, unsupported, and duplicate bindings", () => {

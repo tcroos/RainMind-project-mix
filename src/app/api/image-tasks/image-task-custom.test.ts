@@ -58,7 +58,8 @@ describe("declarative image request size", () => {
                 apiKey: "fixture-key",
                 apiFormat: "gemini",
                 size: "9:16",
-                quality: "4K",
+                quality: "auto",
+                resolution: "4k",
                 advancedConfig: {
                     ...emptyAdvancedConfig(),
                     protocol: "custom",
@@ -77,6 +78,13 @@ describe("declarative image request size", () => {
     });
     it("does not turn Stable Diffusion intelligent requests into a square size", () => {
         expect(resolveDeclarativeImageSize({ quality: "auto", size: "auto", advancedConfig: { ...emptyAdvancedConfig(), protocol: "stable-diffusion" } })).toBe("");
+    });
+
+    it("uses the same tiered dimensions as OpenAI for custom bindings", () => {
+        const options = { sizeModes: ["ratio" as const], resolutions: ["1K", "2K"] };
+        const input = { size: "9:16", sizeMode: "ratio" as const, quality: "auto", resolution: "2K" };
+        expect(resolveDeclarativeImageSize({ ...input, capabilityProfile: { imageOptions: options } })).toBe("1536x2720");
+        expect(resolveDeclarativeImageSize({ ...input, capabilityProfile: { imageOptions: options, sizeFormat: "ratio" } })).toBe("9:16");
     });
 
     it("preserves explicit dimensions and does not invent custom protocol defaults", () => {

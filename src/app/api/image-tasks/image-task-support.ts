@@ -78,7 +78,7 @@ export function sanitizeConfigs(config: ImageTaskConfig | undefined, settings: A
         return {
             ...channel,
             channelId: resolved.channelId,
-            ...resolveImageTaskOptions(config || {}, settings.generationDefaults),
+            ...resolveImageTaskOptions(config || {}, settings.generationDefaults, channel.capabilityProfile?.imageOptions),
             systemPrompt: "",
             advancedConfig: sanitizeAdvancedConfig(channel.advancedConfig),
         };

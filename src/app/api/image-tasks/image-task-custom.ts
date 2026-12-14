@@ -1,6 +1,7 @@
 import type { ImageTask } from "@/lib/server/image-task-store";
 import { GenerationSubmissionSafeFailure, GenerationSubmissionUncertainError } from "@/lib/server/generation-submission-error";
 import { buildProviderRequest, isProviderBusinessError, readProviderError, readProviderString, readProviderValue } from "@/lib/server/provider-task-config";
+import { resolveImageApiRequestSize } from "./image-task-openai-request";
 import { buildYumengImageRequest, resolveYumengImageResolution } from "@/lib/yumeng-model-center";
 import { geminiImageConfig } from "./image-task-gemini-config";
 
@@ -50,6 +51,7 @@ export async function runCustomImageTask(task: ImageTask, origin: string, public
     const maskInstruction = gemini && task.mask ? "\n\n最后一张图片是编辑蒙版：透明区域需要重新生成，白色不透明区域必须保持原图。只补全透明区域，不要把蒙版当作画面内容。" : "";
     const prompt = withSystemPrompt(config, withImageOutputInstructions(config, task.prompt + maskInstruction));
     const content = [{ type: "text", text: prompt }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))];
+    const clarity = config.resolution || config.quality;
     const values = {
         model: config.model,
         prompt,
@@ -58,7 +60,7 @@ export async function runCustomImageTask(task: ImageTask, origin: string, public
         size,
         ratio: imageRequestAspectRatio(config.size || "auto"),
         aspect_ratio: imageRequestAspectRatio(config.size || "auto"),
-        resolution: gemini ? geminiImageConfig(config.size, config.quality).imageSize : advanced.protocol === "yumeng" ? resolveYumengImageResolution(config.model, config.quality) : config.quality || "auto",
+        resolution: gemini ? geminiImageConfig(config.size, clarity).imageSize : advanced.protocol === "yumeng" ? resolveYumengImageResolution(config.model, clarity) : clarity || "auto",
         width,
         height,
         quality: config.quality || "auto",
@@ -77,7 +79,7 @@ export async function runCustomImageTask(task: ImageTask, origin: string, public
             : buildProviderRequest(advanced.requestTemplate, values, values);
     if (gemini) {
         const generationConfig = (payload.generationConfig || {}) as Record<string, unknown>;
-        const imageConfig = geminiImageConfig(config.size, config.quality, generationConfig.imageConfig as Record<string, unknown> | undefined);
+        const imageConfig = geminiImageConfig(config.size, clarity, generationConfig.imageConfig as Record<string, unknown> | undefined);
         payload.generationConfig = { ...generationConfig, ...(Object.keys(imageConfig).length ? { imageConfig } : {}) };
     }
     if (gemini && (images.length || task.mask)) {
@@ -95,7 +97,7 @@ export async function runCustomImageTask(task: ImageTask, origin: string, public
     if (multipartEdit) {
         let formData: FormData;
         try {
-            formData = await buildImageEditFormData(task, config.quality || "", size || undefined, origin, cookie, "url", false);
+            formData = await buildImageEditFormData(task, config.quality === "auto" ? undefined : config.quality, size || undefined, origin, cookie, "url", false);
         } catch (error) {
             throw new GenerationSubmissionSafeFailure(error instanceof Error ? error.message : "参考图读取失败，请重新上传参考图");
         }
@@ -118,7 +120,8 @@ export async function runCustomImageTask(task: ImageTask, origin: string, public
     });
 }
 
-export function resolveDeclarativeImageSize(config: Pick<ImageTask["config"], "quality" | "size" | "advancedConfig">) {
+export function resolveDeclarativeImageSize(config: Pick<ImageTask["config"], "quality" | "size" | "advancedConfig" | "sizeMode" | "resolution" | "capabilityProfile">) {
+    if (config.capabilityProfile?.imageOptions) return resolveImageApiRequestSize(config) || "";
     const size = resolveRequestSize(config.quality, config.size || "auto") || config.size || "";
     return !size || size.toLowerCase() === "auto" ? "" : size;
 }

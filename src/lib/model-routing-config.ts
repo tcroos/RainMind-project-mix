@@ -274,6 +274,7 @@ function normalizeStoredCapabilityProfile(value: unknown): LogicalModelCapabilit
         aspectRatios: normalizeAspectRatios(input.aspectRatios),
         resolutions: normalizeTextOptions(input.resolutions, 20),
         imageOptions: normalizeImageGenerationOptions(input.imageOptions),
+        sizeFormat: input.sizeFormat === "ratio" ? "ratio" : undefined,
         durationSeconds: normalizePositiveIntegers(input.durationSeconds, 64),
         minDurationSeconds: positiveNumber(input.minDurationSeconds),
         maxDurationSeconds: positiveNumber(input.maxDurationSeconds),
@@ -350,6 +351,8 @@ function normalizeImageGenerationOptions(value: unknown): LogicalModelCapability
         moderations: normalizeTextOptions(input.moderations, 20),
         responseFormats: normalizeEnumOptions(input.responseFormats, ["url", "b64_json"]),
     };
+    // A resolution-only binding needs a way to choose its aspect ratio.
+    if (options.resolutions?.length && !options.sizeModes?.length) options.sizeModes = ["auto", "ratio"];
     return Object.values(options).some((items) => items?.length) ? options : undefined;
 }
 

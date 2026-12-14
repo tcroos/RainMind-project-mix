@@ -5,6 +5,15 @@ import { resolveImageGenerationCount, resolveImageTaskOptions } from "./image-ta
 describe("resolveImageTaskOptions", () => {
     const defaults = { imageQuality: "high", imageSize: "9:16" };
 
+    it("keeps tier and renderer quality separate for each routed channel", () => {
+        const input = { size: "16:9", quality: "medium", resolution: "2k" };
+        const tiers = { resolutions: ["1K","2K","4K"] };
+        expect(resolveImageTaskOptions(input, defaults, tiers)).toMatchObject({ quality: "auto", resolution: "2K" });
+        expect(resolveImageTaskOptions({}, defaults, { ...tiers, qualities: ["auto"] })).toMatchObject({ quality: "auto", resolution: "1K" });
+        expect(resolveImageTaskOptions(input, defaults, { ...tiers, qualities: ["auto","medium"] })).toMatchObject({ quality: "medium", resolution: "2K" });
+        expect(resolveImageTaskOptions({ ...input, resolution: "8K" }, defaults, tiers).resolution).toBe("8K");
+    });
+
     it("uses backend defaults when image parameters are missing", () => {
         expect(resolveImageTaskOptions({}, defaults)).toEqual({ quality: "high", size: "9:16", sizeMode: "ratio" });
     });

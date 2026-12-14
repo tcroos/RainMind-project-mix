@@ -58,7 +58,7 @@ export function resolveImageApiSizeMode(config: Pick<ImageTaskConfig, "size" | "
 }
 
 /** 文生图与参考图编辑都必须走同一个尺寸推导，否则编辑请求会漏掉 size。 */
-export function resolveImageApiRequestSize(config: ImageTaskConfig) {
+export function resolveImageApiRequestSize(config: Pick<ImageTaskConfig, "size" | "sizeMode" | "resolution" | "capabilityProfile">) {
     const options = config.capabilityProfile?.imageOptions;
     const sizeMode = resolveImageApiSizeMode(config);
     if (sizeMode === "auto") return undefined;

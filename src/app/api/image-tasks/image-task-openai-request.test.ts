@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { imageApiSize, resolveImageApiQuality, resolveImageApiRequestSize, resolveImageApiSizeMode } from "./image-task-openai-request";
 
-type TaskConfig = Parameters<typeof resolveImageApiRequestSize>[0];
+type TaskConfig = Parameters<typeof resolveImageApiQuality>[0];
 
 const imageOptions = { sizeModes: ["auto", "ratio", "custom"], resolutions: ["1K", "2K", "4K"], qualities: ["auto", "low", "high"] };
 
