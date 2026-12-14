@@ -522,16 +522,30 @@ function BindingEditor({ binding, capability, channels, onChange }: { binding: L
                         <>
                             <div className="sm:col-span-2 lg:col-span-4">
                                 <div className="text-xs font-semibold text-stone-700 dark:text-stone-200">图片请求参数</div>
-                                <div className="mt-1 text-[11px] text-stone-500 dark:text-stone-400">按当前上游 binding 声明可用值；留空表示不在前端提供该选项。</div>
+                                <div className="mt-1 text-[11px] text-stone-500 dark:text-stone-400">常规生图选“自动”和“比例”，再勾选支持的清晰度。只有上游明确要求时才改用比例字符串。</div>
                             </div>
+                            <LabeledControl label="OpenAI 图片尺寸传参">
+                                <Select className="w-full" value={profile.sizeFormat || "pixels"} onChange={(value) => updateProfile({ sizeFormat: value })}
+                                    options={[{ value: "pixels", label: "像素宽高（默认）" }, { value: "ratio", label: "仅传比例，如 16:9" }]} />
+                            </LabeledControl>
                             <LabeledControl label="尺寸模式">
-                                <Input value={profile.imageOptions?.sizeModes?.join(", ") || ""} placeholder="auto, ratio, custom" onChange={(event) => updateImageOptions("sizeModes", event.target.value)} />
+                                <Select className="w-full" mode="multiple" value={profile.imageOptions?.sizeModes || []}
+                                    options={[{ value: "auto", label: "自动" }, { value: "ratio", label: "比例" }, { value: "custom", label: "自定义像素" }]}
+                                    onChange={(values) => updateImageOptions("sizeModes", values.join(","))} />
                             </LabeledControl>
                             <LabeledControl label="图片分辨率">
-                                <Input value={profile.imageOptions?.resolutions?.join(", ") || ""} placeholder="1K, 2K, 4K" onChange={(event) => updateImageOptions("resolutions", event.target.value)} />
+                                <Select className="w-full" mode="tags" tokenSeparators={[",", "，", " "]} placeholder="选择或输入档位"
+                                    value={profile.imageOptions?.resolutions?.map(v => v.toUpperCase()) || []}
+                                    options={["1K", "2K", "4K"].map(value => ({ value, label: value }))}
+                                    onChange={(values: string[]) => updateImageOptions("resolutions", [...new Set(values.map(v => v.trim().toUpperCase()))].join(","))} />
+                                {profile.sizeFormat === "ratio" && (profile.imageOptions?.resolutions?.length || 0) > 1 &&
+                                    <p className="text-xs text-amber-600">仅传比例时，size 不包含清晰度。请确认渠道另有档位映射。</p>}
                             </LabeledControl>
                             <LabeledControl label="生成画质">
-                                <Input value={profile.imageOptions?.qualities?.join(", ") || ""} placeholder="auto, low, medium, high, xhigh, max" onChange={(event) => updateImageOptions("qualities", event.target.value)} />
+                                <Select className="w-full" mode="tags" tokenSeparators={[",", "，", " "]} placeholder="默认自动，特殊渠道可补充"
+                                    value={profile.imageOptions?.qualities || []}
+                                    options={["auto", "low", "medium", "high", "xhigh", "max"].map(value => ({ value, label: value }))}
+                                    onChange={(values: string[]) => updateImageOptions("qualities", values.join(","))} />
                             </LabeledControl>
                             <LabeledControl label="风格">
                                 <Input value={profile.imageOptions?.styles?.join(", ") || ""} placeholder="vivid, natural" onChange={(event) => updateImageOptions("styles", event.target.value)} />
