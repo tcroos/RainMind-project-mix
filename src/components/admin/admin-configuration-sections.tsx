@@ -1,6 +1,7 @@
 "use client";
 
 import { DataLifecyclePanel } from "@/components/admin/admin-data-lifecycle-settings";
+import { RegistrationPolicyPanel } from "@/components/admin/registration-policy-panel";
 import { GenerationConcurrencyPanel, GenerationControlPanel, GenerationCostControlPanel, GenerationDefaultsPanel } from "@/components/admin/admin-generation-settings";
 import { Panel, PanelHeader } from "@/components/admin/admin-panel";
 import { buildAdminSettingsPatch, resolveAdminSettingsAccess } from "@/components/admin/admin-settings-access";
@@ -332,6 +333,7 @@ export function AdminSettingsSection({ controller }: { controller: AdminDashboar
                                                 unCheckedChildren="关闭"
                                                 onChange={(emailRegistrationEnabled) => setSettings((current) => ({ ...current, emailRegistrationEnabled }))}
                                             />
+                                            <RegistrationPolicyPanel />
                                         </div>
                                     </div>
 
